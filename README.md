@@ -25,6 +25,16 @@ Un equipo de IT completo hecho de agentes de IA. Parte de las ideas de [Papercli
 
 - **Pantalla de configuración (admin)**: desde el panel se pueden crear, editar y borrar agentes (cargo, departamento, responsable y su prompt de sistema), editar expertos (tecnología, fuentes, búsqueda web), editar proyectos (descripción y carpeta de trabajo) y conectores (config JSON, webhook de mejoras, variable del secreto), además de gestionar usuarios. Se impide crear ciclos en el organigrama, borrar al responsable raíz o a agentes con equipo, tickets o ejecuciones. El runtime, el modo de permisos y el latido se muestran en solo lectura: se cambian con variables de entorno.
 
+### Fiabilidad y operación
+
+- **Cola de ejecuciones en segundo plano**: `POST /api/tickets/:id/run?async=1` encola y responde al instante (el panel usa este modo; sin `?async=1` se espera al resultado). La cola es **persistente** (tabla `jobs`), limita la concurrencia (`TEAMIT_CONCURRENCY`, 3 por defecto), ejecuta **como mucho un ticket por agente a la vez** y ordena por prioridad del ticket (urgente primero) y luego por llegada. Un trabajo que no puede empezar (auditoría pendiente, presupuesto agotado, agente retirado) falla con el motivo, sin tocar el ticket.
+- **Cancelar**: `POST /api/tickets/:id/cancel` descarta el trabajo en cola o **aborta al agente** si se está ejecutando (el ticket queda Bloqueado con la nota y el agente libre). El tiempo máximo por ejecución es `TEAMIT_RUN_TIMEOUT_MIN` (10).
+- **Recuperación de ejecuciones huérfanas**: si el servidor se cae o se reinicia a mitad de una ejecución, al arrancar (y en cada paso del latido) esas ejecuciones se marcan como falladas, su ticket pasa a **Bloqueado** con una nota —no se reintenta a ciegas para no gastar de nuevo— y, si era una consulta entre agentes, se avisa al ticket que esperaba. Los trabajos que estaban en cola se retoman. El apagado con `SIGINT`/`SIGTERM` es ordenado: aborta lo que corre y lo deja registrado como cancelado.
+- **Latido** (`TEAMIT_AUTORUN=1`): encola los tickets "Por hacer" que se pueden ejecutar y **no reintenta** durante 5 minutos un ticket cuyo último trabajo falló.
+- **Panel en vivo**: `GET /api/stream` (eventos del servidor) hace que el panel se actualice solo cuando cambia algo —otra persona, un agente o la cola— sin pisar lo que estés escribiendo. Muestra "en cola (posición n)" y "ejecutando" en cada ticket. (Los agentes devuelven su resultado al terminar: no hay texto en directo mientras piensan.)
+- **Copias de seguridad**: copia consistente en caliente (`VACUUM INTO`) **sin las sesiones abiertas**, con permisos `0600`. Automática al arrancar y cada 24 h en `data/backups` conservando las últimas 7 (`TEAMIT_BACKUP_EVERY_HOURS`, `TEAMIT_BACKUP_KEEP`, `TEAMIT_BACKUP_DIR`; `0` las desactiva) y descargable desde el panel o con `GET /api/backup` (solo admin, queda en el registro). **Contiene hashes de contraseñas y todos los datos: trátala como secreta.** Restaurar se hace con el servidor parado: `npm run user -- restore-db <fichero>` valida la copia, conserva la base anterior (`.antes-de-restaurar-<fecha>`) y no toca nada si la copia no es válida. También `npm run user -- backup-db [fichero]`.
+- `GET /api/health` (sin sesión) responde `{ok:true}` para supervisión.
+
 ### Auditoría obligatoria de cada proyecto
 
 **Ningún proyecto trabaja hasta que se audita su origen.** Un proyecto nuevo nace `pendiente de auditoría` y sus agentes no ejecutan tickets normales (se pueden crear, pero no ejecutar) hasta que la auditoría inicial se completa o un administrador la exime **con motivo** (queda registrado). Los proyectos que ya existían quedan eximidos con el motivo "anterior a la auditoría obligatoria".
@@ -96,6 +106,9 @@ TEAMIT_RUNTIME=claude npm start
 | `TEAMIT_WORKDIR` | directorio actual | Carpeta desde la que trabajan los agentes. |
 | `TEAMIT_CLAUDE_BIN` | `claude` | Ejecutable de Claude Code. |
 | `TEAMIT_ADMIN_USER` / `TEAMIT_ADMIN_PASSWORD` | `admin` / aleatoria | Primer administrador (solo si no hay usuarios). |
+| `TEAMIT_CONCURRENCY` | `3` | Ejecuciones simultáneas máximas de la cola. |
+| `TEAMIT_RUN_TIMEOUT_MIN` | `10` | Tiempo máximo de una ejecución, en minutos. |
+| `TEAMIT_BACKUP_EVERY_HOURS` / `TEAMIT_BACKUP_KEEP` / `TEAMIT_BACKUP_DIR` | `24` / `7` / `data/backups` | Copias automáticas (0 horas = desactivadas). |
 | `TEAMIT_REQUIRE_AUDIT` | activado | Con `0` se desactiva la puerta de auditoría (solo para pruebas o migraciones; para casos concretos usa la exención con motivo). |
 | `TEAMIT_AUDIT_MAX_AGE_DAYS` | `180` | Días tras los que una auditoría se considera caducada. |
 | `TEAMIT_BUDGET_USD_MONTH` | sin límite | Presupuesto mensual global en USD. |
@@ -141,6 +154,17 @@ Todas las rutas (salvo `POST /api/auth/login`) exigen sesión. Autenticación: `
 | `PATCH /api/improvements/:id` | Cambia el estado: `open`, `accepted`, `rejected`, `done`. |
 | `POST /api/improvements/:id/deliver` | Reintenta la entrega al webhook del conector. |
 | `GET /api/connectors/:id/improvements` | Bandeja de una herramienta concreta. |
+
+### Cola y operación
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `POST /api/tickets/:id/run?async=1` | Encola la ejecución (202 con el trabajo; si ya hay uno activo lo devuelve con `existing: true`). |
+| `POST /api/tickets/:id/cancel` | Cancela el trabajo en cola o aborta la ejecución en curso. |
+| `GET /api/jobs`, `GET /api/jobs/:id` | Trabajos de la cola (`status`, `ticket_id`, `limit`). |
+| `GET /api/stream` | Flujo de eventos (SSE) para que los paneles se actualicen solos. |
+| `GET /api/backup` | Descarga una copia de la base (solo admin). |
+| `GET /api/health` | Comprobación de salud, sin sesión. |
 
 ### Auditoría
 

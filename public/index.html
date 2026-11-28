@@ -213,7 +213,7 @@ function renderBoard() {
     const col = el('div', { class: 'col' }, el('h3', {}, label));
     for (const t of tickets.filter((x) => x.status === key)) {
       col.append(el('div', { class: 'card p-' + t.priority, onclick: () => openTicket(t.id) },
-        t.title, el('small', {}, agentName(t.assignee_id) + ' · ' + PRIO[t.priority])));
+        t.title, el('small', {}, agentName(t.assignee_id) + ' · ' + PRIO[t.priority] + (t.job_status === 'running' ? ' · ejecutando...' : t.job_status === 'queued' ? ' · en cola' : ''))));
     }
     board.append(col);
   }
@@ -234,7 +234,11 @@ async function openTicket(id) {
     el('h3', {}, t.title),
     el('p', {}, t.description || '(sin descripcion)'),
     el('div', { class: 'row' }, 'Asignado a', assignee, 'Estado', status,
-      el('button', { onclick: runIt }, 'Ejecutar con el agente')),
+      ...(t.job ? [el('b', { style: 'color:var(--warn)' }, t.job.status === 'queued' ? 'En cola (posicion ' + t.queue_position + ')' : 'Ejecutando desde las ' + new Date(t.job.started_at).toLocaleTimeString()),
+        el('button', { class: 'secondary', onclick: cancelIt }, 'Cancelar')]
+        : [el('button', { onclick: runIt }, 'Ejecutar con el agente')])),
+    ...(!t.job && t.last_failed_job && (!t.runs.length || t.last_failed_job.finished_at > t.runs[0].started_at)
+      ? [el('p', { style: 'color:var(--bad)' }, (t.last_failed_job.status === 'cancelled' ? 'Cancelada. ' : 'No se pudo ejecutar: ') + (t.last_failed_job.error || ''))] : []),
     ...(t.waiting_on.length ? [el('p', { style: 'color:var(--warn)' }, 'Esperando respuesta de: ' + t.waiting_on.map(agentName).join(', '))] : []),
     ...(t.status === 'review' ? [el('div', { class: 'row' }, 'Tu valoracion ensena al sistema:',
       el('button', { onclick: () => patch({ status: 'done' }) }, 'Aprobar (hecho)'),
@@ -255,10 +259,13 @@ async function openTicket(id) {
   async function patch(body) { try { await api('tickets/' + id, { method: 'PATCH', body }); await load(); await openTicket(id); } catch (e) { fail(e); } }
   async function addComment() { if (!comment.value.trim()) return; try { await api(`tickets/${id}/comments`, { method: 'POST', body: { body: comment.value } }); await openTicket(id); } catch (e) { fail(e); } }
   async function runIt(ev) {
-    ev.target.disabled = true; ev.target.textContent = 'Trabajando...';
-    try { await api(`tickets/${id}/run`, { method: 'POST' }); } catch (e) { fail(e); }
+    ev.target.disabled = true; ev.target.textContent = 'Encolando...';
+    try { await api(`tickets/${id}/run?async=1`, { method: 'POST' }); } catch (e) { fail(e); }
     await load(); await openTicket(id);
   }
+  async function cancelIt() { try { await api(`tickets/${id}/cancel`, { method: 'POST' }); } catch (e) { fail(e); } await load(); await openTicket(id); }
+  // Mientras haya un trabajo activo se vuelve a consultar solo (ademas de los avisos en vivo).
+  if (t.job) setTimeout(() => { if (openId === id) refreshOpen(); }, 3000);
 }
 
 function renderConnectors() {
@@ -435,7 +442,9 @@ function editConnector(c) {
 async function renderSettings() {
   if (!me || me.role !== 'admin') return;
   const st = await api('settings');
-  $('#settings').textContent = `Runtime: ${st.runtime} · Permisos de Claude Code: ${st.permission_mode} · Latido automatico: ${st.autorun ? 'cada ' + st.heartbeat_ms / 1000 + ' s' : 'desactivado'} · Cookie solo HTTPS: ${st.cookie_secure ? 'si' : 'no'}`;
+  const bk = st.last_backup ? new Date(st.last_backup).toLocaleString() : (st.backups_every_hours ? 'aun ninguna' : 'desactivadas');
+  $('#settings').replaceChildren(document.createTextNode(`Cola: ${st.queue.running} ejecutandose, ${st.queue.queued} en espera (max. ${st.queue.concurrency} a la vez) · Tiempo maximo por ejecucion: ${st.run_timeout_min} min · Ultima copia automatica: ${bk} · `),
+    el('a', { href: '/api/backup', download: '' }, 'Descargar copia de seguridad'), document.createElement('br'), document.createTextNode(`Runtime: ${st.runtime} · Permisos de Claude Code: ${st.permission_mode} · Latido automatico: ${st.autorun ? 'cada ' + st.heartbeat_ms / 1000 + ' s' : 'desactivado'} · Cookie solo HTTPS: ${st.cookie_secure ? 'si' : 'no'}`));
 }
 
 // ---- Auditoria del proyecto
@@ -590,10 +599,28 @@ async function refreshLearning() {
   await Promise.all([renderAudit(), renderStats(), renderMemory(), renderGraph(), renderEvents()]);
 }
 
+// ---- Avisos en vivo: el panel se actualiza solo cuando cambia algo (otra persona, un agente, la cola)
+let live = null, liveTimer = null;
+function refreshOpen() {
+  if (!openId) return;
+  const typing = document.querySelector('#detail textarea');
+  if (typing && (typing.value.trim() || document.activeElement === typing)) return; // no pisar lo que se esta escribiendo
+  openTicket(openId).catch(() => {});
+}
+function startLive() {
+  if (live || !window.EventSource) return;
+  live = new EventSource('/api/stream');
+  live.addEventListener('change', () => {
+    clearTimeout(liveTimer);
+    liveTimer = setTimeout(() => { if (me) { load().then(refreshOpen).catch(() => {}); } }, 700);
+  });
+}
+function stopLive() { if (live) { live.close(); live = null; } }
+
 let me = null;
-function showLogin() { me = null; $('#app').style.display = 'none'; $('#login').style.display = 'block'; document.querySelector('header').style.visibility = 'hidden'; }
+function showLogin() { stopLive(); me = null; $('#app').style.display = 'none'; $('#login').style.display = 'block'; document.querySelector('header').style.visibility = 'hidden'; }
 async function showApp(user) {
-  me = user; document.body.classList.toggle('member', user.role !== 'admin'); const gopt = document.querySelector('#newMemory [name=scope] option[value=global]'); if (gopt) gopt.hidden = user.role !== 'admin';
+  me = user; startLive(); document.body.classList.toggle('member', user.role !== 'admin'); const gopt = document.querySelector('#newMemory [name=scope] option[value=global]'); if (gopt) gopt.hidden = user.role !== 'admin';
   $('#login').style.display = 'none'; $('#app').style.display = ''; document.querySelector('header').style.visibility = '';
   $('#who').textContent = user.username + ' (' + (user.role === 'admin' ? 'admin' : 'miembro') + ')';
   await load();
