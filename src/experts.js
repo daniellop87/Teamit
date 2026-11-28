@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { PREAMBLE } from './seed.js';
+import { wouldCycle } from './agents.js';
 
 export class ExpertError extends Error {
   constructor(message, status = 400) {
@@ -68,7 +69,7 @@ export function validateExpert(db, body, current = null) {
   if ('manager_id' in body || !current) {
     const m = body.manager_id ?? 'it-manager';
     if (!db.prepare('SELECT 1 AS x FROM agents WHERE id = ?').get(m)) throw new ExpertError('manager_id no existe');
-    if (current && m === current.id) throw new ExpertError('Un agente no puede ser su propio responsable');
+    if (current && wouldCycle(db, current.id, m)) throw new ExpertError('Ese responsable crearia un ciclo en el organigrama');
     out.manager_id = m;
   }
   return out;

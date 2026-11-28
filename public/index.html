@@ -48,8 +48,14 @@
 <body>
 <header><h1>Teamit</h1><span>Tu equipo de IT hecho de agentes</span>
   <span style="margin-left:auto">Proyecto</span><select id="project"></select>
-  <button class="secondary admin-only" id="newProject">+ Proyecto</button>
+  <button class="secondary admin-only" id="newProject">+ Proyecto</button><button class="secondary admin-only" id="editProject">Editar proyecto</button>
   <span id="who"></span><button class="secondary" id="pwBtn">Contrasena</button><button class="secondary" id="logout">Salir</button></header>
+<dialog id="editor" style="max-width:560px;width:92vw;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px">
+  <form id="editorForm" style="display:grid;gap:8px"><h2 id="editorTitle"></h2><div id="editorFields" style="display:grid;gap:8px"></div>
+    <div class="err" id="editorError"></div>
+    <div class="row"><button>Guardar</button><button type="button" class="secondary" id="editorCancel">Cancelar</button>
+    <button type="button" class="secondary" id="editorDelete" style="margin-left:auto;color:var(--bad)">Borrar</button></div></form>
+</dialog>
 <div id="login" style="display:none;max-width:340px;margin:60px auto;padding:0 16px">
   <section>
     <h2>Iniciar sesion</h2>
@@ -63,7 +69,12 @@
 </div>
 <main id="app" style="display:none">
   <div style="min-width:0">
-  <section><h2>Equipo</h2><div id="team"></div></section>
+  <section><h2>Equipo</h2><div id="team"></div><div class="row admin-only"><button class="secondary" id="newAgent">+ Agente</button></div></section>
+  <section style="margin-top:16px" class="admin-only">
+    <h2>Entorno (solo lectura)</h2>
+    <div id="settings" style="color:var(--muted)"></div>
+    <p style="color:var(--muted);margin-bottom:0">Runtime, modo de permisos y latido se cambian con variables de entorno al arrancar (ver README).</p>
+  </section>
   <section style="margin-top:16px" class="admin-only">
     <h2>Usuarios</h2>
     <div id="users"></div>
@@ -153,7 +164,7 @@ function renderTeam() {
     if (!kids.length) return null;
     const ul = el('ul', { class: 'tree' });
     for (const a of kids) {
-      const li = el('li', {}, el('div', { class: 'agent' }, a.name,
+      const li = el('li', {}, el('div', { class: 'agent' }, a.name, el('button', { class: 'secondary admin-only', style: 'margin-left:8px;padding:1px 6px;font-size:12px', onclick: () => editAgent(a) }, 'Editar'),
         el('small', {}, a.title + (a.kind === 'expert' ? ' · ' + a.sources.length + ' fuentes' : '')), el('small', { class: 'dept' }, DEPT[a.department])));
       const sub = nodes(a.id); if (sub) li.append(sub); ul.append(li);
     }
@@ -218,6 +229,7 @@ function renderConnectors() {
     box.append(el('div', { class: 'row' },
       el('b', {}, c.name), el('small', {}, c.type + (c.secret_env ? ' · ' + c.secret_env : '')), scope,
       el('label', { class: 'admin-only' }, el('input', { type: 'checkbox', checked: c.enabled, onchange: (e) => patchConnector(c.id, { enabled: e.target.checked }) }), ' activo'),
+      el('button', { class: 'secondary admin-only', onclick: () => editConnector(c) }, 'Editar'),
       el('button', { class: 'secondary admin-only', onclick: () => delConnector(c) }, 'Borrar')));
   }
 }
@@ -268,7 +280,7 @@ async function load() {
   projects = await api('projects');
   if (!projects.some((p) => p.id === projectId)) projectId = 'general';
   [agents, tickets, connectors, improvements] = await Promise.all([api('agents'), api('tickets?project_id=' + projectId), api('connectors?project_id=' + projectId), api('improvements?project_id=' + projectId)]);
-  renderProjects(); renderConnectors(); renderImprovements(); renderUsers().catch(() => {}); renderTeam(); renderBoard();
+  renderProjects(); renderConnectors(); renderImprovements(); renderUsers().catch(() => {}); renderSettings().catch(() => {}); renderTeam(); renderBoard();
   const sel = document.querySelector('#newTicket [name=assignee_id]');
   if (!sel.options.length) {
     sel.append(el('option', { value: '' }, 'Sin asignar'));
@@ -284,6 +296,86 @@ $('#newTicket').addEventListener('submit', async (e) => {
     e.target.reset(); await load(); await openTicket(t.id);
   } catch (err) { fail(err); }
 });
+
+// ---- Editor modal generico: fields = [{name,label,type: text|textarea|select|checkbox|json, options?, hint?}]
+function openEditor({ title, fields, values, onSave, onDelete }) {
+  $('#editorTitle').textContent = title; $('#editorError').textContent = '';
+  const box = $('#editorFields'); box.replaceChildren();
+  for (const f of fields) {
+    const v = values[f.name];
+    let input;
+    if (f.type === 'textarea' || f.type === 'json') { input = el('textarea', { name: f.name, rows: f.type === 'json' ? 6 : 5 }); input.value = f.type === 'json' ? JSON.stringify(v ?? {}, null, 2) : (v ?? ''); }
+    else if (f.type === 'select') { input = el('select', { name: f.name }, ...f.options.map(([val, label]) => el('option', { value: val, selected: val === (v ?? '') }, label))); }
+    else if (f.type === 'checkbox') { input = el('input', { type: 'checkbox', name: f.name, checked: !!v }); }
+    else { input = el('input', { name: f.name, value: v ?? '' }); }
+    box.append(el('label', { style: 'display:grid;gap:4px' }, f.label, input, ...(f.hint ? [el('small', { style: 'color:var(--muted)' }, f.hint)] : [])));
+  }
+  const form = $('#editorForm');
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const body = {};
+      for (const f of fields) {
+        const inp = form.elements[f.name];
+        if (f.type === 'checkbox') body[f.name] = inp.checked;
+        else if (f.type === 'json') { try { body[f.name] = JSON.parse(inp.value || '{}'); } catch { throw new Error(f.label + ': JSON no valido'); } }
+        else body[f.name] = inp.value;
+      }
+      await onSave(body); $('#editor').close(); await load();
+    } catch (err) { $('#editorError').textContent = err.message; }
+  };
+  $('#editorCancel').onclick = () => $('#editor').close();
+  const del = $('#editorDelete'); del.style.display = onDelete ? '' : 'none';
+  del.onclick = async () => { if (!confirm('Seguro que quieres borrarlo?')) return; try { await onDelete(); $('#editor').close(); await load(); } catch (err) { $('#editorError').textContent = err.message; } };
+  $('#editor').showModal();
+}
+const managerOptions = (selfId) => agents.filter((a) => a.id !== selfId).map((a) => [a.id, a.name]);
+const DEPT_OPTS = Object.entries(DEPT);
+
+function editAgent(a) {
+  const isRoot = a.manager_id === null;
+  if (a.kind === 'expert') {
+    return openEditor({ title: 'Experto: ' + a.name, values: { ...a, sources: a.sources.map((x) => x.url).join('\n') },
+      fields: [{ name: 'name', label: 'Nombre' }, { name: 'technology', label: 'Tecnologia' },
+        { name: 'sources', label: 'Fuentes oficiales (una URL https por linea)', type: 'textarea', hint: 'Es lo unico que el experto puede leer en la web.' },
+        { name: 'web_search', label: 'Puede ademas buscar en la web', type: 'checkbox' },
+        { name: 'manager_id', label: 'Responsable', type: 'select', options: managerOptions(a.id) }],
+      onSave: (b) => api('experts/' + a.id, { method: 'PATCH', body: { ...b, sources: b.sources.split('\n').map((x) => x.trim()).filter(Boolean) } }),
+      onDelete: () => api('experts/' + a.id, { method: 'DELETE' }) });
+  }
+  openEditor({ title: 'Agente: ' + a.name, values: a,
+    fields: [{ name: 'name', label: 'Nombre' }, { name: 'title', label: 'Cargo' },
+      { name: 'department', label: 'Departamento', type: 'select', options: DEPT_OPTS },
+      ...(isRoot ? [] : [{ name: 'manager_id', label: 'Responsable', type: 'select', options: managerOptions(a.id) }]),
+      { name: 'system_prompt', label: 'Instrucciones del agente (prompt de sistema)', type: 'textarea', hint: 'Define su rol y limites. Conviene mantener la regla de no actuar sin aprobacion humana.' }],
+    onSave: (b) => api('agents/' + a.id, { method: 'PATCH', body: b }),
+    onDelete: isRoot ? null : () => api('agents/' + a.id, { method: 'DELETE' }) });
+}
+$('#newAgent').addEventListener('click', () => openEditor({ title: 'Nuevo agente', values: { department: 'infraestructura', manager_id: 'it-manager' },
+  fields: [{ name: 'name', label: 'Nombre' }, { name: 'title', label: 'Cargo' },
+    { name: 'department', label: 'Departamento', type: 'select', options: DEPT_OPTS },
+    { name: 'manager_id', label: 'Responsable', type: 'select', options: managerOptions(null) },
+    { name: 'role', label: 'Rol (describe que hace)', type: 'textarea', hint: 'Se le anaden automaticamente las reglas de seguridad comunes del equipo.' }],
+  onSave: (b) => api('agents', { method: 'POST', body: b }) }));
+$('#editProject').addEventListener('click', () => {
+  const p = projects.find((x) => x.id === projectId);
+  openEditor({ title: 'Proyecto: ' + p.name, values: p,
+    fields: [{ name: 'name', label: 'Nombre' }, { name: 'description', label: 'Descripcion', type: 'textarea' },
+      { name: 'workdir', label: 'Carpeta de trabajo (relativa, opcional)', hint: 'Subcarpeta de TEAMIT_WORKDIR donde trabajan los agentes de este proyecto.' }],
+    onSave: (b) => api('projects/' + p.id, { method: 'PATCH', body: { ...b, workdir: b.workdir.trim() || null } }) });
+});
+function editConnector(c) {
+  openEditor({ title: 'Conector: ' + c.name, values: c,
+    fields: [{ name: 'name', label: 'Nombre' }, { name: 'type', label: 'Tipo' },
+      { name: 'config', label: 'Configuracion (JSON, sin secretos)', type: 'json', hint: 'Ej.: {"url": "https://...", "improvements_webhook": "https://.../mejoras"}' },
+      { name: 'secret_env', label: 'Variable de entorno del secreto', hint: 'El NOMBRE de la variable (MAYUSCULAS_Y_GUIONES_BAJOS), nunca el secreto.' }],
+    onSave: (b) => api('connectors/' + c.id, { method: 'PATCH', body: { ...b, secret_env: b.secret_env.trim() || null } }) });
+}
+async function renderSettings() {
+  if (!me || me.role !== 'admin') return;
+  const st = await api('settings');
+  $('#settings').textContent = `Runtime: ${st.runtime} · Permisos de Claude Code: ${st.permission_mode} · Latido automatico: ${st.autorun ? 'cada ' + st.heartbeat_ms / 1000 + ' s' : 'desactivado'} · Cookie solo HTTPS: ${st.cookie_secure ? 'si' : 'no'}`;
+}
 
 let me = null;
 function showLogin() { me = null; $('#app').style.display = 'none'; $('#login').style.display = 'block'; document.querySelector('header').style.visibility = 'hidden'; }

@@ -200,3 +200,16 @@ test('arranque: crea el primer admin una sola vez y respeta las variables de ent
   migrate(f);
   await assert.rejects(ensureBootstrapAdmin(f, { TEAMIT_ADMIN_PASSWORD: 'corta' }, () => {}));
 });
+
+test('agentes y ajustes: solo el administrador configura', async () => {
+  const m = client();
+  await m.login('bea', 'nueva-contrasena-1');
+  assert.equal((await m.call('POST', '/api/agents', { name: 'x', title: 'x', department: 'direccion', manager_id: 'it-manager', role: 'r' })).status, 403);
+  assert.equal((await m.call('PATCH', '/api/agents/sysadmin', { title: 'x' })).status, 403);
+  assert.equal((await m.call('DELETE', '/api/agents/sysadmin')).status, 403);
+  assert.equal((await m.call('GET', '/api/settings')).status, 403);
+  assert.equal((await m.call('GET', '/api/agents')).status, 200);
+  const a = client();
+  await a.login('ana');
+  assert.equal((await a.call('GET', '/api/settings')).status, 200);
+});

@@ -22,6 +22,17 @@ if (process.env.TEAMIT_AUTORUN === '1') {
   console.log('Latido automatico activado.');
 }
 
-createApp({ db, runtime, secureCookie: process.env.TEAMIT_COOKIE_SECURE === '1' }).listen(port, host, () => {
+createApp({
+  db,
+  runtime,
+  secureCookie: process.env.TEAMIT_COOKIE_SECURE === '1',
+  settings: {
+    runtime: runtimeName,
+    permission_mode: process.env.TEAMIT_PERMISSION_MODE ?? 'plan',
+    autorun: process.env.TEAMIT_AUTORUN === '1',
+    heartbeat_ms: Number(process.env.TEAMIT_HEARTBEAT_MS ?? 30_000),
+    cookie_secure: process.env.TEAMIT_COOKIE_SECURE === '1',
+  },
+}).listen(port, host, () => {
   console.log(`Teamit en http://${host}:${port} (runtime: ${runtimeName})`);
 });

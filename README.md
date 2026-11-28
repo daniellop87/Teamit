@@ -23,6 +23,8 @@ Un equipo de IT completo hecho de agentes de IA. Parte de las ideas de [Papercli
 
 - **Autenticación**: el panel y la API exigen iniciar sesión. Dos roles: `admin` (configura proyectos, conectores, expertos y usuarios) y `member` (trabaja con tickets: crear, comentar, ejecutar, gestionar mejoras). Contraseñas con scrypt (mín. 12 caracteres), sesiones por cookie `HttpOnly` + `SameSite=Strict` (el token se guarda hasheado, caduca a los 7 días), bloqueo tras 5 intentos fallidos, comprobación de `Origin` contra CSRF y cabeceras de seguridad. Cambiar la contraseña, el rol o desactivar a un usuario cierra sus otras sesiones, y no se puede dejar el sistema sin administradores.
 
+- **Pantalla de configuración (admin)**: desde el panel se pueden crear, editar y borrar agentes (cargo, departamento, responsable y su prompt de sistema), editar expertos (tecnología, fuentes, búsqueda web), editar proyectos (descripción y carpeta de trabajo) y conectores (config JSON, webhook de mejoras, variable del secreto), además de gestionar usuarios. Se impide crear ciclos en el organigrama, borrar al responsable raíz o a agentes con equipo, tickets o ejecuciones. El runtime, el modo de permisos y el latido se muestran en solo lectura: se cambian con variables de entorno.
+
 Todavía no hay presupuestos por agente ni aprobaciones formales.
 
 ## Uso
@@ -70,7 +72,8 @@ Todas las rutas (salvo `POST /api/auth/login`) exigen sesión. Autenticación: `
 
 | Método y ruta | Descripción |
 | --- | --- |
-| `GET /api/agents` | Equipo completo. |
+| `GET /api/agents` | Equipo completo. Solo admin: `POST /api/agents` (`name`, `title`, `department`, `manager_id`, `role` o `system_prompt`), `PATCH`/`DELETE /api/agents/:id`. |
+| `GET /api/settings` | Resumen del entorno (solo lectura, solo admin). |
 | `GET /api/tickets` | Lista de tickets. |
 | `POST /api/tickets` | Crea un ticket (`title`, `description`, `priority`, `assignee_id`). Con agente va a "todo", sin agente a "backlog". |
 | `GET /api/tickets/:id` | Ticket con comentarios, ejecuciones y subtickets. |

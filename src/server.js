@@ -8,6 +8,7 @@ import {
   AuthError, ROLES, createLimiter, createSession, createUser, currentUser, destroySession, destroyUserSessions,
   dummyVerify, cookieHeader, hashPassword, publicUser, sessionToken, validatePassword, verifyPassword,
 } from './auth.js';
+import { AgentError, createAgent, validateAgent } from './agents.js';
 import { ExpertError, createExpert, publicAgent, validateExpert } from './experts.js';
 import {
   IMPROVEMENT_STATUSES, createImprovement, deliverImprovement, publicImprovement,
@@ -75,7 +76,7 @@ const ADMIN_RESOURCES = new Set(['projects', 'connectors', 'experts', 'agents'])
  * `insecureNoAuth` solo existe para los tests: index.js nunca lo activa.
  * `secureCookie` marca la cookie como Secure (ponlo si el panel va detras de HTTPS).
  */
-export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = false, secureCookie = false }) {
+export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = false, secureCookie = false, settings = {} }) {
   const limiter = createLimiter({ max: 5 });
   const ipLimiter = createLimiter({ max: 30 });
   const agentExists = (id) => !!db.prepare('SELECT 1 AS x FROM agents WHERE id = ?').get(id);
@@ -201,8 +202,45 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
       throw new HttpError(403, 'Solo los administradores pueden cambiar la configuracion');
     }
 
-    if (req.method === 'GET' && resource === 'agents' && !id) {
-      return send(res, 200, db.prepare('SELECT * FROM agents ORDER BY created_at, id').all().map(publicAgent));
+    if (resource === 'agents') {
+      const agent = (aid) => {
+        const a = db.prepare('SELECT * FROM agents WHERE id = ?').get(aid);
+        if (!a) throw new HttpError(404, 'Agente no encontrado');
+        return a;
+      };
+      if (!id && req.method === 'GET') {
+        return send(res, 200, db.prepare('SELECT * FROM agents ORDER BY created_at, id').all().map(publicAgent));
+      }
+      if (!id && req.method === 'POST') {
+        const aid = createAgent(db, validateAgent(db, await readJson(req)));
+        return send(res, 201, publicAgent(agent(aid)));
+      }
+      if (id && req.method === 'GET') return send(res, 200, publicAgent(agent(id)));
+      if (id && req.method === 'PATCH') {
+        const cur = agent(id);
+        if (cur.kind === 'expert') throw new HttpError(409, 'Los expertos se editan en /api/experts');
+        const f = validateAgent(db, await readJson(req), cur);
+        const keys = Object.keys(f);
+        if (!keys.length) throw new HttpError(400, 'Nada que actualizar');
+        db.prepare(`UPDATE agents SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => f[k]), id);
+        return send(res, 200, publicAgent(agent(id)));
+      }
+      if (id && req.method === 'DELETE') {
+        const cur = agent(id);
+        if (cur.manager_id === null) throw new HttpError(409, 'No se puede borrar al responsable raiz del organigrama');
+        try {
+          db.prepare('DELETE FROM agents WHERE id = ?').run(id);
+        } catch {
+          throw new HttpError(409, 'El agente tiene equipo a cargo, tickets o ejecuciones: reasignalos antes de borrarlo');
+        }
+        return send(res, 200, { deleted: id });
+      }
+    }
+
+    // Resumen de solo lectura del entorno (se cambia con variables de entorno al arrancar).
+    if (resource === 'settings' && req.method === 'GET') {
+      if (!isAdmin) throw new HttpError(403, 'Solo para administradores');
+      return send(res, 200, settings);
     }
 
     if (resource === 'projects') {
@@ -502,7 +540,7 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
       if (req.method !== 'GET') throw new HttpError(405, 'Metodo no permitido');
       return await staticFile(req, res, url);
     } catch (err) {
-      const status = err instanceof HttpError || err instanceof RunError || err instanceof ConnectorError || err instanceof AuthError || err instanceof ExpertError ? err.status : 500;
+      const status = err instanceof HttpError || err instanceof RunError || err instanceof ConnectorError || err instanceof AuthError || err instanceof AgentError || err instanceof ExpertError ? err.status : 500;
       if (status === 500) console.error(err);
       send(res, status, { error: status === 500 ? 'Error interno' : err.message });
     }

@@ -323,3 +323,54 @@ test('fallo del webhook: la solicitud se guarda y registra el error; se puede re
   assert.equal(retry.delivered, true);
   assert.ok(retry.request.delivered_at);
 });
+
+test('agentes base: alta con rol, edicion de prompt y organigrama sin ciclos', async () => {
+  const a = await call('POST', '/api/agents', { name: 'DBA', title: 'Administrador de bases de datos', department: 'infraestructura', manager_id: 'sysadmin', role: 'Administras bases de datos.' });
+  assert.equal(a.status, 201);
+  assert.match(a.data.system_prompt, /supervision humana/); // hereda el preambulo de seguridad
+  assert.match(a.data.system_prompt, /Administras bases de datos/);
+  assert.equal(a.data.kind, 'core');
+  const b = await call('POST', '/api/agents', { name: 'DBA Jr', title: 'Junior', department: 'infraestructura', manager_id: a.data.id, role: 'Ayudas.' });
+  // ciclo: el DBA no puede colgar de su propio subordinado
+  assert.equal((await call('PATCH', `/api/agents/${a.data.id}`, { manager_id: b.data.id })).status, 400);
+  assert.equal((await call('PATCH', `/api/agents/${a.data.id}`, { manager_id: a.data.id })).status, 400);
+  const upd = await call('PATCH', `/api/agents/${a.data.id}`, { title: 'DBA senior', system_prompt: 'Nuevo prompt.' });
+  assert.equal(upd.data.title, 'DBA senior');
+  assert.equal(upd.data.system_prompt, 'Nuevo prompt.');
+  assert.equal((await call('POST', '/api/agents', { name: 'x', title: 'x', department: 'inventado', manager_id: 'sysadmin', role: 'r' })).status, 400);
+  assert.equal((await call('POST', '/api/agents', { name: 'x', title: 'x', department: 'direccion', manager_id: 'nadie', role: 'r' })).status, 400);
+  // con equipo a cargo no se borra; sin nada si
+  assert.equal((await call('DELETE', `/api/agents/${a.data.id}`)).status, 409);
+  assert.equal((await call('DELETE', `/api/agents/${b.data.id}`)).status, 200);
+  assert.equal((await call('DELETE', `/api/agents/${a.data.id}`)).status, 200);
+});
+
+test('el responsable raiz esta protegido y los expertos no se editan por /agents', async () => {
+  assert.equal((await call('DELETE', '/api/agents/it-manager')).status, 409);
+  assert.equal((await call('PATCH', '/api/agents/it-manager', { manager_id: 'sysadmin' })).status, 400);
+  const e = (await call('POST', '/api/experts', { name: 'Experto Ciclo', technology: 'X', sources: [] })).data;
+  assert.equal((await call('PATCH', `/api/agents/${e.id}`, { title: 'x' })).status, 409);
+  assert.equal((await call('PATCH', `/api/experts/${e.id}`, { manager_id: e.id })).status, 400);
+  const sub = (await call('POST', '/api/experts', { name: 'Sub', technology: 'Y', sources: [], manager_id: e.id })).data;
+  assert.equal((await call('PATCH', `/api/experts/${e.id}`, { manager_id: sub.id })).status, 400);
+  assert.equal((await call('DELETE', `/api/experts/${e.id}`)).status, 409); // tiene un subordinado
+});
+
+test('un agente con tickets no se puede borrar', async () => {
+  const a = (await call('POST', '/api/agents', { name: 'Temporal', title: 't', department: 'direccion', manager_id: 'it-manager', role: 'r' })).data;
+  await call('POST', '/api/tickets', { title: 'Del temporal', assignee_id: a.id });
+  assert.equal((await call('DELETE', `/api/agents/${a.id}`)).status, 409);
+});
+
+test('configuracion editable: proyecto y conector (config, secreto, webhook)', async () => {
+  const p = (await call('POST', '/api/projects', { name: 'Editable' })).data;
+  const up = await call('PATCH', `/api/projects/${p.id}`, { name: 'Editado', description: 'desc', workdir: 'carpeta/sub' });
+  assert.equal(up.data.workdir, 'carpeta/sub');
+  assert.equal((await call('PATCH', `/api/projects/${p.id}`, { workdir: null })).data.workdir, null);
+  const c = (await call('POST', '/api/connectors', { name: 'Conf', type: 'design', scope: 'shared' })).data;
+  const upd = await call('PATCH', `/api/connectors/${c.id}`, { name: 'Conf 2', config: { improvements_webhook: 'https://h.example.com/x', region: 'eu' }, secret_env: 'CONF_TOKEN' });
+  assert.equal(upd.data.config.region, 'eu');
+  assert.equal(upd.data.secret_env, 'CONF_TOKEN');
+  assert.equal((await call('PATCH', `/api/connectors/${c.id}`, { secret_env: null })).data.secret_env, null);
+  assert.equal((await call('PATCH', `/api/connectors/${c.id}`, { config: [] })).status, 400);
+});
