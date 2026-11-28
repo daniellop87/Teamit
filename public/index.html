@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teamit</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --panel: #fff; --text: #1d2330; --muted: #667085; --line: #e3e6ec;
+    --accent: #e8590c; --ok: #2b8a3e; --warn: #b7791f; --bad: #c92a2a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171f; --panel: #1c212c; --text: #e8ebf2; --muted: #98a2b3; --line: #2c3340; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  header { padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); display: flex; align-items: center; gap: 12px; }
+  header h1 { margin: 0; font-size: 18px; } header span { color: var(--muted); }
+  main { display: grid; grid-template-columns: 280px 1fr; gap: 16px; padding: 16px 20px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; padding: 12px 16px; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  h2 { margin: 0 0 10px; font-size: 14px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  ul.tree, ul.tree ul { list-style: none; margin: 0; padding-left: 16px; border-left: 1px dashed var(--line); }
+  ul.tree { padding-left: 0; border: 0; }
+  .agent { padding: 4px 0; } .agent small { display: block; color: var(--muted); }
+  .agent small.dept { color: var(--accent); font-size: 11px; }
+  .board { display: grid; grid-template-columns: repeat(6, minmax(150px, 1fr)); gap: 10px; overflow-x: auto; }
+  .col { background: var(--bg); border-radius: 8px; padding: 8px; min-height: 120px; }
+  .col h3 { margin: 0 0 8px; font-size: 12px; color: var(--muted); text-transform: uppercase; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 6px; padding: 8px; margin-bottom: 8px; cursor: pointer; }
+  .card:hover { border-color: var(--accent); }
+  .card.p-high { border-left-color: var(--warn); } .card.p-urgent { border-left-color: var(--bad); }
+  .card small { color: var(--muted); display: block; margin-top: 4px; }
+  form.new { display: grid; grid-template-columns: 2fr 1fr 1fr auto; gap: 8px; margin-bottom: 14px; }
+  @media (max-width: 700px) { form.new { grid-template-columns: 1fr; } }
+  input, select, textarea, button { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); }
+  textarea { width: 100%; min-height: 70px; }
+  button { cursor: pointer; background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.secondary { background: var(--panel); color: var(--text); border-color: var(--line); }
+  #detail { margin-top: 16px; display: none; }
+  .comment { border-top: 1px solid var(--line); padding: 8px 0; white-space: pre-wrap; }
+  .comment b { color: var(--accent); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+  .err { color: var(--bad); }
+</style>
+</head>
+<body>
+<header><h1>Teamit</h1><span>Tu equipo de IT hecho de agentes</span></header>
+<main>
+  <section><h2>Equipo</h2><div id="team"></div></section>
+  <div style="min-width:0">
+    <section>
+      <h2>Tickets</h2>
+      <form class="new" id="newTicket">
+        <input name="title" placeholder="Nuevo ticket: que hay que hacer" required maxlength="200">
+        <select name="priority">
+          <option value="low">Baja</option><option value="medium" selected>Media</option>
+          <option value="high">Alta</option><option value="urgent">Urgente</option>
+        </select>
+        <select name="assignee_id"></select>
+        <button>Crear</button>
+      </form>
+      <div class="err" id="error"></div>
+      <div class="board" id="board"></div>
+    </section>
+    <section id="detail"></section>
+  </div>
+</main>
+<script>
+const STATUS = { backlog: 'Backlog', todo: 'Por hacer', in_progress: 'En curso', review: 'Revision', done: 'Hecho', blocked: 'Bloqueado' };
+const DEPT = { direccion: 'Direccion y gestion', infraestructura: 'Infraestructura y sistemas', seguridad_soporte: 'Seguridad y soporte' };
+const PRIO = { low: 'Baja', medium: 'Media', high: 'Alta', urgent: 'Urgente' };
+let agents = [], tickets = [], openId = null;
+
+const $ = (s) => document.querySelector(s);
+function el(tag, props = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') n.className = v; else if (k.startsWith('on')) n.addEventListener(k.slice(2), v); else n[k] = v;
+  }
+  for (const kid of kids) n.append(kid);
+  return n;
+}
+async function api(path, opts = {}) {
+  const r = await fetch('/api/' + path, { headers: { 'content-type': 'application/json' }, ...opts, body: opts.body && JSON.stringify(opts.body) });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || 'Error');
+  return data;
+}
+const agentName = (id) => (agents.find((a) => a.id === id) || {}).name || 'Sin asignar';
+function fail(e) { $('#error').textContent = e.message; }
+
+function renderTeam() {
+  const root = $('#team'); root.replaceChildren();
+  const nodes = (parent) => {
+    const kids = agents.filter((a) => a.manager_id === parent);
+    if (!kids.length) return null;
+    const ul = el('ul', { class: 'tree' });
+    for (const a of kids) {
+      const li = el('li', {}, el('div', { class: 'agent' }, a.name,
+        el('small', {}, a.title), el('small', { class: 'dept' }, DEPT[a.department])));
+      const sub = nodes(a.id); if (sub) li.append(sub); ul.append(li);
+    }
+    return ul;
+  };
+  const tree = nodes(null);
+  if (tree) root.append(tree);
+}
+
+function renderBoard() {
+  const board = $('#board'); board.replaceChildren();
+  for (const [key, label] of Object.entries(STATUS)) {
+    const col = el('div', { class: 'col' }, el('h3', {}, label));
+    for (const t of tickets.filter((x) => x.status === key)) {
+      col.append(el('div', { class: 'card p-' + t.priority, onclick: () => openTicket(t.id) },
+        t.title, el('small', {}, agentName(t.assignee_id) + ' · ' + PRIO[t.priority])));
+    }
+    board.append(col);
+  }
+}
+
+async function openTicket(id) {
+  openId = id;
+  const t = await api('tickets/' + id);
+  const box = $('#detail'); box.style.display = 'block'; box.replaceChildren();
+  const assignee = el('select', { onchange: (e) => patch({ assignee_id: e.target.value || null }) },
+    el('option', { value: '' }, 'Sin asignar'),
+    ...agents.map((a) => el('option', { value: a.id, selected: a.id === t.assignee_id }, a.name)));
+  const status = el('select', { onchange: (e) => patch({ status: e.target.value }) },
+    ...Object.entries(STATUS).map(([k, v]) => el('option', { value: k, selected: k === t.status }, v)));
+  const comment = el('textarea', { placeholder: 'Anade un comentario o la decision de la persona...' });
+  box.append(
+    el('h2', {}, 'Ticket'),
+    el('h3', {}, t.title),
+    el('p', {}, t.description || '(sin descripcion)'),
+    el('div', { class: 'row' }, 'Asignado a', assignee, 'Estado', status,
+      el('button', { onclick: runIt }, 'Ejecutar con el agente')),
+    ...t.comments.map((c) => el('div', { class: 'comment' }, el('b', {}, (c.author === 'humano' ? 'Persona' : agentName(c.author)) + ': '), c.body)),
+    comment,
+    el('div', { class: 'row' }, el('button', { class: 'secondary', onclick: addComment }, 'Comentar')),
+  );
+  async function patch(body) { try { await api('tickets/' + id, { method: 'PATCH', body }); await load(); await openTicket(id); } catch (e) { fail(e); } }
+  async function addComment() { if (!comment.value.trim()) return; try { await api(`tickets/${id}/comments`, { method: 'POST', body: { body: comment.value } }); await openTicket(id); } catch (e) { fail(e); } }
+  async function runIt(ev) {
+    ev.target.disabled = true; ev.target.textContent = 'Trabajando...';
+    try { await api(`tickets/${id}/run`, { method: 'POST' }); } catch (e) { fail(e); }
+    await load(); await openTicket(id);
+  }
+}
+
+async function load() {
+  [agents, tickets] = await Promise.all([api('agents'), api('tickets')]);
+  renderTeam(); renderBoard();
+  const sel = document.querySelector('#newTicket [name=assignee_id]');
+  if (!sel.options.length) {
+    sel.append(el('option', { value: '' }, 'Sin asignar'));
+    for (const a of agents) sel.append(el('option', { value: a.id }, a.name));
+  }
+}
+
+$('#newTicket').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('#error').textContent = '';
+  const f = new FormData(e.target);
+  try {
+    const t = await api('tickets', { method: 'POST', body: { title: f.get('title'), priority: f.get('priority'), assignee_id: f.get('assignee_id') || null } });
+    e.target.reset(); await load(); await openTicket(t.id);
+  } catch (err) { fail(err); }
+});
+
+load().catch(fail);
+</script>
+</body>
+</html>
