@@ -69,7 +69,21 @@ Protocolo de bloques que un agente puede añadir al final de su respuesta (los b
 | `hallazgo` | `[{kind: finding\|gap, title, severity, evidence, recommendation}]` | auditores (solo tickets de auditoría) |
 | `inventario` | `[{category, name, details}]` | auditores (solo tickets de auditoría) |
 
-Todavía no hay aprobaciones formales antes de acciones de riesgo (los agentes van en modo `plan`: solo leen y proponen).
+### Aprobación humana antes de actuar
+
+**Un agente nunca sale del modo solo lectura (`plan`) sin una aprobación humana registrada, de un plan concreto y de un solo uso.**
+
+- Cada proyecto tiene el ajuste **`allow_actions`** (solo administradores, desactivado por defecto). Sin él, los agentes solo leen y proponen, siempre.
+- Con él, toda ejecución de un ticket de trabajo empieza en modo `plan`: el agente describe **exactamente** qué haría (comandos, ficheros, orden, riesgo de cada paso y cómo revertirlo) y eso queda como una **aprobación pendiente** (avisa en el panel, en el flujo en vivo y en el registro).
+- Un **administrador o el responsable del proyecto** la **aprueba** (se lanza una segunda ejecución con el modo de actuación, `TEAMIT_ACTION_MODE`, que recibe el plan aprobado y solo puede ejecutar eso), la **rechaza con motivo** (el ticket vuelve a "Por hacer" con el motivo y el sistema lo cuenta como veredicto negativo) o, ya aprobada, la **revoca** antes de usarse.
+- La aprobación es **de un solo uso** (se gasta al empezar a actuar aunque la ejecución falle), **caduca** (`TEAMIT_APPROVAL_TTL_HOURS`, 24 h) y **deja de valer** si el título o la descripción del ticket cambian, si el plan guardado no coincide con su huella, si el proyecto desactiva las acciones o si el ticket se cierra o se devuelve. Un plan nuevo anula el anterior.
+- Quedan fuera (siempre en solo lectura): las **auditorías**, las **consultas entre agentes** y los proyectos sin `allow_actions`. Las tareas delegadas o de subagentes piden su propia aprobación.
+- Cada ejecución guarda su modo (`plan`/`act`) y la aprobación usada; el registro de actividad anota quién aprobó qué plan.
+- **Cambio importante**: `TEAMIT_PERMISSION_MODE` ya no se usa. Antes un valor distinto de `plan` daba permisos a todos los agentes; ahora solo se actúa con aprobación y en proyectos que lo permitan.
+
+### Permisos por proyecto
+
+Los administradores ven y gestionan todo. Un **miembro** solo ve y trabaja en los proyectos en los que está asignado (rol `member` o `manager`); lo demás responde como si no existiera (404), incluidos tickets, memoria, conectores de proyecto, mejoras, hallazgos, inventario, trabajos, aprobaciones, grafo, estadísticas y los avisos en vivo. Los **conectores compartidos**, los **agentes**, los **expertos** y la **memoria global** son visibles para todos (solo un administrador cambia lo global). El **responsable** (`manager`) además aprueba o rechaza las acciones de los agentes. Un usuario nuevo no ve ningún proyecto hasta que se le asigna uno (desde el editor del proyecto o al crearlo); al actualizar, los miembros que ya existían conservan el acceso a los proyectos que ya existían.
 
 ## Uso
 
@@ -102,7 +116,8 @@ TEAMIT_RUNTIME=claude npm start
 | `PORT` / `HOST` | `3000` / `127.0.0.1` | Dónde escucha. Exige login, pero no lo expongas sin HTTPS. |
 | `TEAMIT_DB` | `data/teamit.db` | Fichero SQLite. |
 | `TEAMIT_RUNTIME` | `mock` | `mock` o `claude`. |
-| `TEAMIT_PERMISSION_MODE` | `plan` | Modo de permisos de Claude Code. En `plan` los agentes solo leen y proponen. |
+| `TEAMIT_ACTION_MODE` | `acceptEdits` | Modo de permisos de Claude Code con el que se ejecuta un plan **aprobado** (`acceptEdits`, `auto`, `dontAsk`, `bypassPermissions`). Sin aprobación, siempre `plan`. |
+| `TEAMIT_APPROVAL_TTL_HOURS` | `24` | Horas de validez de una aprobación. |
 | `TEAMIT_WORKDIR` | directorio actual | Carpeta desde la que trabajan los agentes. |
 | `TEAMIT_CLAUDE_BIN` | `claude` | Ejecutable de Claude Code. |
 | `TEAMIT_ADMIN_USER` / `TEAMIT_ADMIN_PASSWORD` | `admin` / aleatoria | Primer administrador (solo si no hay usuarios). |
@@ -155,6 +170,16 @@ Todas las rutas (salvo `POST /api/auth/login`) exigen sesión. Autenticación: `
 | `POST /api/improvements/:id/deliver` | Reintenta la entrega al webhook del conector. |
 | `GET /api/connectors/:id/improvements` | Bandeja de una herramienta concreta. |
 
+### Aprobaciones y acceso
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET /api/approvals` | Aprobaciones (`status`, `project_id`, `ticket_id`), con vista previa del plan. `GET /api/approvals/:id` trae el plan completo. |
+| `POST /api/approvals/:id/approve` (`{note, run}`) · `/reject` (`{reason}`) · `/revoke` | Decidir (administrador o responsable del proyecto). Aprobar lanza la ejecución salvo `run: false`. |
+| `GET/PUT /api/projects/:id/members` | Quién tiene acceso (`[{username, role: member\|manager}]`); PUT sustituye la lista (solo admin). |
+
+Los proyectos aceptan `allow_actions`. `GET /api/projects` devuelve `my_role`, y `GET /api/auth/me` los proyectos accesibles.
+
 ### Cola y operación
 
 | Método y ruta | Descripción |
@@ -198,5 +223,4 @@ SQLite con migraciones SQL versionadas en `migrations/`, escritas en SQL estánd
 
 ## Siguientes pasos
 
-1. Aprobación humana formal antes de acciones de riesgo (hoy los agentes solo leen y proponen).
-2. Integraciones: Microsoft 365, BookStack, el conector de Gestión.
+1. Integraciones: Microsoft 365, BookStack, el conector de Gestión.

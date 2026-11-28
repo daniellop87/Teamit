@@ -98,6 +98,13 @@
   </section>
   </div>
   <div style="min-width:0">
+    <section id="noProjects" style="display:none"><h2>Sin proyectos</h2><p>No tienes acceso a ningun proyecto todavia. Pide a un administrador que te asigne uno.</p></section>
+    <div id="workArea">
+    <section id="approvalsBox" style="display:none;margin-bottom:16px;border-color:var(--warn)">
+      <h2>Aprobaciones pendientes</h2>
+      <p style="color:var(--muted);margin-top:0">Los agentes de este proyecto proponen acciones y esperan tu decision. Hasta que alguien las aprueba, solo leen.</p>
+      <div id="approvals"></div>
+    </section>
     <section id="auditBox">
       <h2>Auditoria del proyecto</h2>
       <div id="auditStatus"></div>
@@ -163,6 +170,7 @@
         <button>Anadir</button>
       </form>
     </section>
+    </div>
   </div>
 </main>
 <script>
@@ -239,12 +247,13 @@ async function openTicket(id) {
         : [el('button', { onclick: runIt }, 'Ejecutar con el agente')])),
     ...(!t.job && t.last_failed_job && (!t.runs.length || t.last_failed_job.finished_at > t.runs[0].started_at)
       ? [el('p', { style: 'color:var(--bad)' }, (t.last_failed_job.status === 'cancelled' ? 'Cancelada. ' : 'No se pudo ejecutar: ') + (t.last_failed_job.error || ''))] : []),
+    ...approvalBox(t),
     ...(t.waiting_on.length ? [el('p', { style: 'color:var(--warn)' }, 'Esperando respuesta de: ' + t.waiting_on.map(agentName).join(', '))] : []),
     ...(t.status === 'review' ? [el('div', { class: 'row' }, 'Tu valoracion ensena al sistema:',
       el('button', { onclick: () => patch({ status: 'done' }) }, 'Aprobar (hecho)'),
       el('button', { class: 'secondary', onclick: () => patch({ status: 'todo' }) }, 'Rehacer'))] : []),
     ...(t.runs.length ? [el('details', {}, el('summary', {}, 'Ejecuciones (' + t.runs.length + ')'), ...t.runs.map((r) =>
-      el('div', { class: 'comment', title: r.route_reason || '' }, agentName(r.agent_id) + ' · ' + (r.model || '-') + (r.effort ? '/' + r.effort : '') + ' · $' + Number(r.cost_usd).toFixed(4) + ' · ' + (r.input_tokens + r.output_tokens) + ' tokens · ' + (r.outcome === 'good' ? 'aprobada' : r.outcome === 'bad' ? 'devuelta' : r.status),
+      el('div', { class: 'comment', title: r.route_reason || '' }, agentName(r.agent_id) + ' · ' + (r.model || '-') + (r.effort ? '/' + r.effort : '') + ' · $' + Number(r.cost_usd).toFixed(4) + ' · ' + (r.input_tokens + r.output_tokens) + ' tokens · ' + (r.mode === 'act' ? 'ACCION (aprobada) · ' : '') + (r.outcome === 'good' ? 'aprobada' : r.outcome === 'bad' ? 'devuelta' : r.status),
         el('small', {}, r.route_reason ? '\n' + r.route_reason : ''))))] : []),
     ...(t.messages.length ? [el('h3', {}, 'Mensajes entre agentes'), ...t.messages.map((m) =>
       el('div', { class: 'comment' }, el('b', {}, agentName(m.from_agent) + ' → ' + agentName(m.to_agent) + ' (' + m.kind + ', ' + m.status + '): '), m.body))] : []),
@@ -327,7 +336,10 @@ $('#newConnector').addEventListener('submit', async (e) => {
 
 async function load() {
   projects = await api('projects');
-  if (!projects.some((p) => p.id === projectId)) projectId = 'general';
+  if (!projects.some((p) => p.id === projectId)) projectId = (projects[0] || {}).id;
+  $('#noProjects').style.display = projectId ? 'none' : 'block';
+  $('#workArea').style.display = projectId ? '' : 'none';
+  if (!projectId) { agents = await api('agents'); renderProjects(); renderTeam(); return; }
   [agents, tickets, connectors, improvements] = await Promise.all([api('agents'), api('tickets?project_id=' + projectId), api('connectors?project_id=' + projectId), api('improvements?project_id=' + projectId)]);
   renderProjects(); renderConnectors(); renderImprovements(); renderUsers().catch(() => {}); renderSettings().catch(() => {}); refreshLearning().catch(fail); renderTeam(); renderBoard();
   const sel = document.querySelector('#newTicket [name=assignee_id]');
@@ -422,15 +434,22 @@ $('#newAgent').addEventListener('click', () => openEditor({ title: 'Nuevo agente
     { name: 'role', label: 'Rol (describe que hace)', type: 'textarea', hint: 'Se le anaden automaticamente las reglas de seguridad comunes del equipo.' },
     { name: 'skills', label: 'Habilidades', type: 'textarea', hint: 'Una por linea, opcionalmente con nivel 0-1 (ej. vpn:0.8).' }, ...tuningFields],
   onSave: (b) => api('agents', { method: 'POST', body: { name: b.name, title: b.title, department: b.department, manager_id: b.manager_id, role: b.role, skills: parseSkills(b.skills), ...tuningBody(b) } }) }));
-$('#editProject').addEventListener('click', () => {
+$('#editProject').addEventListener('click', async () => {
   const p = projects.find((x) => x.id === projectId);
-  openEditor({ title: 'Proyecto: ' + p.name, values: { ...p, budget_usd_month: p.budget_usd_month ?? '', workdir: p.workdir ?? '' },
+  const members = await api('projects/' + p.id + '/members').catch(() => []);
+  openEditor({ title: 'Proyecto: ' + p.name, values: { ...p, members: members.map((m) => m.username + (m.role === 'manager' ? ':manager' : '')).join('\n'), budget_usd_month: p.budget_usd_month ?? '', workdir: p.workdir ?? '' },
     fields: [{ name: 'name', label: 'Nombre' }, { name: 'description', label: 'Descripcion', type: 'textarea' },
       { name: 'workdir', label: 'Carpeta de trabajo (relativa, opcional)', hint: 'Subcarpeta de TEAMIT_WORKDIR donde trabajan los agentes de este proyecto.' },
+      { name: 'allow_actions', label: 'Permitir que los agentes actuen (siempre tras aprobar su plan)', type: 'checkbox' },
+      { name: 'members', label: 'Quien tiene acceso (uno por linea: usuario o usuario:manager)', type: 'textarea', hint: 'Los administradores ven todos los proyectos. El responsable (manager) ademas aprueba o rechaza las acciones de los agentes.' },
       { name: 'origin_type', label: 'Origen del proyecto', type: 'select', options: [['existing', 'Ya existe un entorno/sistema que auditar'], ['new', 'Parte de cero (se audita el origen: requisitos, alcance, dependencias)']] },
       { name: 'origin_notes', label: 'Notas del origen (lo que sepas)', type: 'textarea', hint: 'Dominios, servidores, repositorios, proveedores, contactos... Cuanto mas des, menos lagunas tendra la auditoria.' },
       { name: 'budget_usd_month', label: 'Presupuesto mensual del proyecto (USD, vacio = sin limite)', hint: 'Al acercarse al limite el sistema usa modelos mas baratos; al agotarse deja de ejecutar.' }],
-    onSave: (b) => api('projects/' + p.id, { method: 'PATCH', body: { name: b.name, description: b.description, origin_type: b.origin_type, origin_notes: b.origin_notes, workdir: b.workdir.trim() || null, budget_usd_month: num(b.budget_usd_month) } }) });
+    onSave: async (b) => {
+      const list = b.members.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const [username, role] = l.split(':'); return { username: username.trim(), role: (role || 'member').trim() }; });
+      await api('projects/' + p.id + '/members', { method: 'PUT', body: { members: list } });
+      return api('projects/' + p.id, { method: 'PATCH', body: { allow_actions: b.allow_actions, name: b.name, description: b.description, origin_type: b.origin_type, origin_notes: b.origin_notes, workdir: b.workdir.trim() || null, budget_usd_month: num(b.budget_usd_month) } });
+    } });
 });
 function editConnector(c) {
   openEditor({ title: 'Conector: ' + c.name, values: c,
@@ -443,8 +462,48 @@ async function renderSettings() {
   if (!me || me.role !== 'admin') return;
   const st = await api('settings');
   const bk = st.last_backup ? new Date(st.last_backup).toLocaleString() : (st.backups_every_hours ? 'aun ninguna' : 'desactivadas');
-  $('#settings').replaceChildren(document.createTextNode(`Cola: ${st.queue.running} ejecutandose, ${st.queue.queued} en espera (max. ${st.queue.concurrency} a la vez) · Tiempo maximo por ejecucion: ${st.run_timeout_min} min · Ultima copia automatica: ${bk} · `),
+  $('#settings').replaceChildren(document.createTextNode(`Acciones de agentes: solo con plan aprobado (modo ${st.action_mode}, la aprobacion caduca a las ${st.approval_ttl_hours} h) · Cola: ${st.queue.running} ejecutandose, ${st.queue.queued} en espera (max. ${st.queue.concurrency} a la vez) · Tiempo maximo por ejecucion: ${st.run_timeout_min} min · Ultima copia automatica: ${bk} · `),
     el('a', { href: '/api/backup', download: '' }, 'Descargar copia de seguridad'), document.createElement('br'), document.createTextNode(`Runtime: ${st.runtime} · Permisos de Claude Code: ${st.permission_mode} · Latido automatico: ${st.autorun ? 'cada ' + st.heartbeat_ms / 1000 + ' s' : 'desactivado'} · Cookie solo HTTPS: ${st.cookie_secure ? 'si' : 'no'}`));
+}
+
+// ---- Aprobaciones: nada de lo que modifica se ejecuta sin que una persona apruebe el plan
+const myRole = () => (projects.find((p) => p.id === projectId) || {}).my_role;
+const canDecide = () => myRole() === 'manager';
+function approvalBox(t) {
+  const a = t.approval;
+  if (!a) return [];
+  const mine = canDecide();
+  const when = (ms) => new Date(ms).toLocaleString();
+  if (a.status === 'pending') {
+    return [el('div', { class: 'comment', style: 'border:1px solid var(--warn);border-radius:6px;padding:8px' },
+      el('b', {}, 'Acciones pendientes de aprobacion. '), 'El agente propone el plan del ultimo comentario. Hasta que lo apruebes no ejecuta nada (solo lee).',
+      mine ? el('div', { class: 'row' },
+        el('button', { onclick: () => decide(a.id, 'approve') }, 'Aprobar y ejecutar'),
+        el('button', { class: 'secondary', onclick: () => decide(a.id, 'reject') }, 'Rechazar')) : el('div', { style: 'color:var(--muted)' }, 'Solo un administrador o el responsable del proyecto puede decidir.'))];
+  }
+  if (a.status === 'approved') {
+    return [el('div', { class: 'comment' }, el('b', { style: 'color:var(--ok)' }, 'Plan aprobado'), ' por ' + String(a.decided_by).replace('user:', '') + '. Valido hasta ' + when(a.expires_at) + '. ',
+      mine ? el('button', { class: 'secondary', onclick: () => decide(a.id, 'revoke') }, 'Revocar') : '')];
+  }
+  const label = { consumed: 'Plan aprobado y ejecutado', rejected: 'Plan rechazado', revoked: 'Aprobacion revocada', expired: 'Aprobacion caducada', cancelled: 'Aprobacion anulada' }[a.status];
+  return [el('p', { style: 'color:var(--muted)' }, label + (a.decided_by ? ' (' + String(a.decided_by).replace('user:', '') + ')' : '') + (a.note ? ': ' + a.note : ''))];
+}
+async function decide(id, action) {
+  const body = {};
+  if (action === 'reject') { body.reason = prompt('Motivo del rechazo (el agente lo vera para rehacer el plan):'); if (!body.reason) return; }
+  else if (action === 'revoke') { body.reason = prompt('Motivo de la revocacion:') || 'Revocada'; }
+  else if (!confirm('Vas a autorizar al agente a EJECUTAR exactamente el plan propuesto, una sola vez. Lo has revisado?')) return;
+  try { await api('approvals/' + id + '/' + action, { method: 'POST', body }); await load(); if (openId) await openTicket(openId); } catch (e) { fail(e); }
+}
+async function renderApprovals() {
+  const list = await api('approvals?status=pending&project_id=' + projectId); const box = $('#approvals');
+  $('#approvalsBox').style.display = list.length ? 'block' : 'none';
+  box.replaceChildren();
+  for (const a of list) {
+    box.append(el('div', { class: 'comment' }, el('b', {}, a.ticket_title), el('small', { style: 'color:var(--muted)' }, '  propone ' + agentName(a.agent_id) + ' · ' + new Date(a.created_at).toLocaleString()), '\n' + a.plan_preview + (a.plan_preview.length >= 600 ? '...' : ''),
+      el('div', { class: 'row' }, el('button', { class: 'secondary', onclick: () => openTicket(a.ticket_id) }, 'Abrir ticket'),
+        ...(canDecide() ? [el('button', { onclick: () => decide(a.id, 'approve') }, 'Aprobar y ejecutar'), el('button', { class: 'secondary', onclick: () => decide(a.id, 'reject') }, 'Rechazar')] : []))));
+  }
 }
 
 // ---- Auditoria del proyecto
@@ -529,7 +588,7 @@ async function renderStats() {
   const pr = projects.find((x) => x.id === projectId), spent = (st.by_project.find((x) => x.project_id === projectId) || {}).cost_usd || 0;
   if (pr && pr.budget_usd_month != null) box.append(el('div', {}, 'Presupuesto del proyecto: ' + usd(spent) + ' de ' + usd(pr.budget_usd_month), bar(spent, pr.budget_usd_month || 0.0001)));
   for (const a of st.by_agent.filter((x) => x.budget_usd_month != null)) box.append(el('div', {}, a.name + ': ' + usd(a.cost_usd) + ' de ' + usd(a.budget_usd_month), bar(a.cost_usd, a.budget_usd_month || 0.0001)));
-  box.append(el('p', { style: 'color:var(--muted)' }, 'Memoria: ' + st.memory.active + ' recuerdos activos, ' + st.memory.archived + ' archivados · Subagentes activos: ' + st.subagents.active + ' · Consultas entre agentes pendientes: ' + st.pending_consultas + ' · Proyectos pendientes de auditar: ' + st.audits.pending + ' · Riesgos altos/criticos abiertos: ' + st.audits.open_critical));
+  box.append(el('p', { style: 'color:var(--muted)' }, 'Memoria: ' + st.memory.active + ' recuerdos activos, ' + st.memory.archived + ' archivados · Subagentes activos: ' + st.subagents.active + ' · Consultas entre agentes pendientes: ' + st.pending_consultas + ' · Proyectos pendientes de auditar: ' + st.audits.pending + ' · Riesgos altos/criticos abiertos: ' + st.audits.open_critical + ' · Aprobaciones pendientes: ' + st.approvals.pending));
 }
 async function renderEvents() {
   if (!me || me.role !== 'admin') return;
@@ -596,7 +655,7 @@ async function renderGraph() {
   const l = $('#legend'); l.replaceChildren(...Object.entries(GNAME).map(([k, v]) => el('span', { style: `color:${GCOLOR[k]};margin-right:12px` }, '● ' + v)), document.createTextNode('Mas opaco = mas confianza.'));
 }
 async function refreshLearning() {
-  await Promise.all([renderAudit(), renderStats(), renderMemory(), renderGraph(), renderEvents()]);
+  await Promise.all([renderApprovals(), renderAudit(), renderStats(), renderMemory(), renderGraph(), renderEvents()]);
 }
 
 // ---- Avisos en vivo: el panel se actualiza solo cuando cambia algo (otra persona, un agente, la cola)
