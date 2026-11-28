@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { dirname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RunError, runTicket } from './runner.js';
+import { ConnectorError, availableConnectors, publicConnector, validateConnector } from './connectors.js';
 
 const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const STATUSES = ['backlog', 'todo', 'in_progress', 'review', 'done', 'blocked'];
@@ -70,12 +71,101 @@ export function createApp({ db, runtime }) {
       return send(res, 200, db.prepare('SELECT * FROM agents ORDER BY created_at, id').all());
     }
 
+    if (resource === 'projects') {
+      const project = (pid) => {
+        const p = db.prepare('SELECT * FROM projects WHERE id = ?').get(pid);
+        if (!p) throw new HttpError(404, 'Proyecto no encontrado');
+        return p;
+      };
+      const fields = (body, current) => {
+        const out = {};
+        if (!current || 'name' in body) out.name = requireText(body.name, 'name', 100);
+        if ('description' in body) out.description = String(body.description ?? '').slice(0, 5000);
+        if ('workdir' in body) {
+          const w = body.workdir;
+          if (w !== null && (typeof w !== 'string' || !/^[\w.-]+(\/[\w.-]+)*$/.test(w) || w.split('/').includes('..'))) {
+            throw new HttpError(400, 'workdir debe ser una ruta relativa sin ".."');
+          }
+          out.workdir = w;
+        }
+        return out;
+      };
+      if (!id && req.method === 'GET') {
+        return send(res, 200, db.prepare('SELECT * FROM projects ORDER BY created_at, id').all());
+      }
+      if (!id && req.method === 'POST') {
+        const f = fields(await readJson(req), null);
+        const pid = randomUUID();
+        db.prepare('INSERT INTO projects (id, name, description, workdir, created_at) VALUES (?, ?, ?, ?, ?)').run(
+          pid, f.name, f.description ?? '', f.workdir ?? null, Date.now(),
+        );
+        return send(res, 201, project(pid));
+      }
+      if (id && !sub && req.method === 'GET') return send(res, 200, project(id));
+      if (id && !sub && req.method === 'PATCH') {
+        const cur = project(id);
+        const f = fields(await readJson(req), cur);
+        const keys = Object.keys(f);
+        if (!keys.length) throw new HttpError(400, 'Nada que actualizar');
+        db.prepare(`UPDATE projects SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(
+          ...keys.map((k) => f[k]), id,
+        );
+        return send(res, 200, project(id));
+      }
+      // Conectores efectivos del proyecto: compartidos + propios.
+      if (id && sub === 'connectors' && req.method === 'GET') {
+        project(id);
+        return send(res, 200, availableConnectors(db, id));
+      }
+    }
+
+    if (resource === 'connectors') {
+      const connector = (cid) => {
+        const c = db.prepare('SELECT * FROM connectors WHERE id = ?').get(cid);
+        if (!c) throw new HttpError(404, 'Conector no encontrado');
+        return c;
+      };
+      if (!id && req.method === 'GET') {
+        const pid = url.searchParams.get('project_id');
+        const rows = db.prepare('SELECT * FROM connectors ORDER BY scope DESC, name').all();
+        return send(res, 200, rows.filter((c) => !pid || c.scope === 'shared' || c.project_id === pid).map(publicConnector));
+      }
+      if (!id && req.method === 'POST') {
+        const f = validateConnector(db, await readJson(req));
+        const cid = randomUUID();
+        db.prepare(
+          `INSERT INTO connectors (id, name, type, scope, project_id, config, secret_env, enabled, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(cid, f.name, f.type, f.scope, f.project_id, f.config ?? '{}', f.secret_env ?? null, f.enabled ?? 1, Date.now());
+        return send(res, 201, publicConnector(connector(cid)));
+      }
+      if (id && req.method === 'GET') return send(res, 200, publicConnector(connector(id)));
+      if (id && req.method === 'PATCH') {
+        const cur = connector(id);
+        const f = validateConnector(db, await readJson(req), cur);
+        const keys = Object.keys(f);
+        if (!keys.length) throw new HttpError(400, 'Nada que actualizar');
+        db.prepare(`UPDATE connectors SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(
+          ...keys.map((k) => f[k]), id,
+        );
+        return send(res, 200, publicConnector(connector(id)));
+      }
+      if (id && req.method === 'DELETE') {
+        connector(id);
+        db.prepare('DELETE FROM connectors WHERE id = ?').run(id);
+        return send(res, 200, { deleted: id });
+      }
+    }
+
     if (resource === 'tickets') {
       if (!id && req.method === 'GET') {
+        const pid = url.searchParams.get('project_id');
         return send(
           res,
           200,
-          db.prepare('SELECT * FROM tickets ORDER BY created_at DESC').all(),
+          pid
+            ? db.prepare('SELECT * FROM tickets WHERE project_id = ? ORDER BY created_at DESC').all(pid)
+            : db.prepare('SELECT * FROM tickets ORDER BY created_at DESC').all(),
         );
       }
       if (!id && req.method === 'POST') {
@@ -86,12 +176,16 @@ export function createApp({ db, runtime }) {
         if (!PRIORITIES.includes(priority)) throw new HttpError(400, 'priority no valida');
         const assignee = body.assignee_id ?? null;
         if (assignee !== null && !agentExists(assignee)) throw new HttpError(400, 'assignee_id no existe');
+        const projectId = body.project_id ?? 'general';
+        if (!db.prepare('SELECT 1 AS x FROM projects WHERE id = ?').get(projectId)) {
+          throw new HttpError(400, 'project_id no existe');
+        }
         const now = Date.now();
         const tid = randomUUID();
         db.prepare(
-          `INSERT INTO tickets (id, title, description, status, priority, assignee_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).run(tid, title, description, assignee ? 'todo' : 'backlog', priority, assignee, now, now);
+          `INSERT INTO tickets (id, title, description, status, priority, assignee_id, project_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(tid, title, description, assignee ? 'todo' : 'backlog', priority, assignee, projectId, now, now);
         return send(res, 201, ticketWithDetail(tid));
       }
       if (id && !sub && req.method === 'GET') return send(res, 200, ticketWithDetail(id));
@@ -124,6 +218,13 @@ export function createApp({ db, runtime }) {
           }
           sets.push('assignee_id = ?');
           values.push(body.assignee_id);
+        }
+        if ('project_id' in body) {
+          if (!db.prepare('SELECT 1 AS x FROM projects WHERE id = ?').get(body.project_id)) {
+            throw new HttpError(400, 'project_id no existe');
+          }
+          sets.push('project_id = ?');
+          values.push(body.project_id);
         }
         if (!sets.length) throw new HttpError(400, 'Nada que actualizar');
         sets.push('updated_at = ?');
@@ -171,7 +272,7 @@ export function createApp({ db, runtime }) {
       if (req.method !== 'GET') throw new HttpError(405, 'Metodo no permitido');
       return await staticFile(req, res, url);
     } catch (err) {
-      const status = err instanceof HttpError || err instanceof RunError ? err.status : 500;
+      const status = err instanceof HttpError || err instanceof RunError || err instanceof ConnectorError ? err.status : 500;
       if (status === 500) console.error(err);
       send(res, status, { error: status === 500 ? 'Error interno' : err.message });
     }

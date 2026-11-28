@@ -45,7 +45,9 @@
 </style>
 </head>
 <body>
-<header><h1>Teamit</h1><span>Tu equipo de IT hecho de agentes</span></header>
+<header><h1>Teamit</h1><span>Tu equipo de IT hecho de agentes</span>
+  <span style="margin-left:auto">Proyecto</span><select id="project"></select>
+  <button class="secondary" id="newProject">+ Proyecto</button></header>
 <main>
   <section><h2>Equipo</h2><div id="team"></div></section>
   <div style="min-width:0">
@@ -64,13 +66,25 @@
       <div class="board" id="board"></div>
     </section>
     <section id="detail"></section>
+    <section style="margin-top:16px">
+      <h2>Conectores</h2>
+      <p style="color:var(--muted);margin-top:0">Compartidos: los ven todos los proyectos. De proyecto: solo el proyecto elegido. El secreto es el <i>nombre</i> de una variable de entorno, nunca el valor.</p>
+      <div id="connectors"></div>
+      <form class="new" id="newConnector" style="grid-template-columns:1fr 1fr 1fr 1fr auto">
+        <input name="name" placeholder="Nombre (p. ej. BookStack)" required maxlength="100">
+        <input name="type" placeholder="Tipo (m365, bookstack...)" required maxlength="50">
+        <select name="scope"><option value="shared">Compartido (todos los proyectos)</option><option value="project">Solo este proyecto</option></select>
+        <input name="secret_env" placeholder="Variable del secreto (opcional)" pattern="[A-Z][A-Z0-9_]*">
+        <button>Anadir</button>
+      </form>
+    </section>
   </div>
 </main>
 <script>
 const STATUS = { backlog: 'Backlog', todo: 'Por hacer', in_progress: 'En curso', review: 'Revision', done: 'Hecho', blocked: 'Bloqueado' };
 const DEPT = { direccion: 'Direccion y gestion', infraestructura: 'Infraestructura y sistemas', seguridad_soporte: 'Seguridad y soporte' };
 const PRIO = { low: 'Baja', medium: 'Media', high: 'Alta', urgent: 'Urgente' };
-let agents = [], tickets = [], openId = null;
+let agents = [], tickets = [], projects = [], connectors = [], projectId = localStorage.getItem('project') || 'general', openId = null;
 
 const $ = (s) => document.querySelector(s);
 function el(tag, props = {}, ...kids) {
@@ -152,9 +166,45 @@ async function openTicket(id) {
   }
 }
 
+function renderConnectors() {
+  const box = $('#connectors'); box.replaceChildren();
+  if (!connectors.length) box.append(el('p', {}, 'Sin conectores.'));
+  for (const c of connectors) {
+    const scope = el('select', { onchange: (e) => setScope(c, e.target.value) },
+      el('option', { value: 'shared', selected: c.scope === 'shared' }, 'Compartido'),
+      el('option', { value: 'project', selected: c.scope === 'project' }, 'Solo ' + (projects.find((p) => p.id === (c.project_id || projectId)) || {}).name));
+    box.append(el('div', { class: 'row' },
+      el('b', {}, c.name), el('small', {}, c.type + (c.secret_env ? ' · ' + c.secret_env : '')), scope,
+      el('label', {}, el('input', { type: 'checkbox', checked: c.enabled, onchange: (e) => patchConnector(c.id, { enabled: e.target.checked }) }), ' activo'),
+      el('button', { class: 'secondary', onclick: () => delConnector(c) }, 'Borrar')));
+  }
+}
+async function patchConnector(id, body) { try { await api('connectors/' + id, { method: 'PATCH', body }); await load(); } catch (e) { fail(e); } }
+const setScope = (c, scope) => patchConnector(c.id, scope === 'shared' ? { scope } : { scope, project_id: projectId });
+async function delConnector(c) { if (!confirm('Borrar el conector ' + c.name + '?')) return; try { await api('connectors/' + c.id, { method: 'DELETE' }); await load(); } catch (e) { fail(e); } }
+
+function renderProjects() {
+  const sel = $('#project'); sel.replaceChildren();
+  for (const p of projects) sel.append(el('option', { value: p.id, selected: p.id === projectId }, p.name));
+}
+$('#project').addEventListener('change', (e) => { projectId = e.target.value; localStorage.setItem('project', projectId); $('#detail').style.display = 'none'; load().catch(fail); });
+$('#newProject').addEventListener('click', async () => {
+  const name = prompt('Nombre del proyecto'); if (!name) return;
+  try { const p = await api('projects', { method: 'POST', body: { name } }); projectId = p.id; localStorage.setItem('project', p.id); await load(); } catch (e) { fail(e); }
+});
+$('#newConnector').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('#error').textContent = '';
+  const f = new FormData(e.target), scope = f.get('scope');
+  const body = { name: f.get('name'), type: f.get('type'), scope, secret_env: f.get('secret_env') || null };
+  if (scope === 'project') body.project_id = projectId;
+  try { await api('connectors', { method: 'POST', body }); e.target.reset(); await load(); } catch (err) { fail(err); }
+});
+
 async function load() {
-  [agents, tickets] = await Promise.all([api('agents'), api('tickets')]);
-  renderTeam(); renderBoard();
+  projects = await api('projects');
+  if (!projects.some((p) => p.id === projectId)) projectId = 'general';
+  [agents, tickets, connectors] = await Promise.all([api('agents'), api('tickets?project_id=' + projectId), api('connectors?project_id=' + projectId)]);
+  renderProjects(); renderConnectors(); renderTeam(); renderBoard();
   const sel = document.querySelector('#newTicket [name=assignee_id]');
   if (!sel.options.length) {
     sel.append(el('option', { value: '' }, 'Sin asignar'));
@@ -166,7 +216,7 @@ $('#newTicket').addEventListener('submit', async (e) => {
   e.preventDefault(); $('#error').textContent = '';
   const f = new FormData(e.target);
   try {
-    const t = await api('tickets', { method: 'POST', body: { title: f.get('title'), priority: f.get('priority'), assignee_id: f.get('assignee_id') || null } });
+    const t = await api('tickets', { method: 'POST', body: { title: f.get('title'), project_id: projectId, priority: f.get('priority'), assignee_id: f.get('assignee_id') || null } });
     e.target.reset(); await load(); await openTicket(t.id);
   } catch (err) { fail(err); }
 });

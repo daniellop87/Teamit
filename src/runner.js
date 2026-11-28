@@ -1,11 +1,13 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
+import { resolve, sep } from 'node:path';
+import { availableConnectors, connectorEnv } from './connectors.js';
 
 const execFileAsync = promisify(execFile);
 
 /** Runtime de pruebas: no llama a ningun modelo ni gasta tokens. */
-export async function mockRuntime(_prompt, agent) {
+export async function mockRuntime(_prompt, agent, _ctx) {
   return `[mock] ${agent.name} ha revisado el ticket. Configura TEAMIT_RUNTIME=claude para usar agentes reales.`;
 }
 
@@ -14,14 +16,30 @@ export async function mockRuntime(_prompt, agent) {
  * Por defecto va en modo "plan" (solo lee y propone, no modifica nada).
  * Se puede cambiar con TEAMIT_PERMISSION_MODE, bajo tu responsabilidad.
  */
-export async function claudeRuntime(prompt, agent) {
+export async function claudeRuntime(prompt, agent, ctx = {}) {
   const mode = process.env.TEAMIT_PERMISSION_MODE ?? 'plan';
   const { stdout } = await execFileAsync(
     process.env.TEAMIT_CLAUDE_BIN ?? 'claude',
     ['-p', prompt, '--append-system-prompt', agent.system_prompt, '--permission-mode', mode],
-    { timeout: 10 * 60 * 1000, maxBuffer: 10 * 1024 * 1024, cwd: process.env.TEAMIT_WORKDIR ?? process.cwd() },
+    {
+      timeout: 10 * 60 * 1000,
+      maxBuffer: 10 * 1024 * 1024,
+      cwd: projectWorkdir(ctx.project),
+      // Solo los secretos de los conectores de ESTE proyecto llegan al agente.
+      env: { ...process.env, ...(ctx.env ?? {}) },
+    },
   );
   return stdout.trim();
+}
+
+/** Carpeta de trabajo de un proyecto: subcarpeta de TEAMIT_WORKDIR; nunca fuera de ella. */
+export function projectWorkdir(project, base = process.env.TEAMIT_WORKDIR ?? process.cwd()) {
+  if (!project?.workdir) return base;
+  const dir = resolve(base, project.workdir);
+  if (dir !== resolve(base) && !dir.startsWith(resolve(base) + sep)) {
+    throw new Error('workdir del proyecto fuera de TEAMIT_WORKDIR');
+  }
+  return dir;
 }
 
 export function getRuntime(name = process.env.TEAMIT_RUNTIME ?? 'mock') {
@@ -74,8 +92,8 @@ export function createSubtickets(db, ticket, agent, plan) {
   );
   const priorities = ['low', 'medium', 'high', 'urgent'];
   const insert = db.prepare(
-    `INSERT INTO tickets (id, title, description, status, priority, assignee_id, parent_id, created_at, updated_at)
-     VALUES (?, ?, ?, 'todo', ?, ?, ?, ?, ?)`,
+    `INSERT INTO tickets (id, title, description, status, priority, assignee_id, parent_id, project_id, created_at, updated_at)
+     VALUES (?, ?, ?, 'todo', ?, ?, ?, ?, ?, ?)`,
   );
   const created = [];
   const now = Date.now();
@@ -90,6 +108,7 @@ export function createSubtickets(db, ticket, agent, plan) {
       priorities.includes(item.priority) ? item.priority : ticket.priority,
       item.assignee_id,
       ticket.id,
+      ticket.project_id,
       now,
       now,
     );
@@ -98,11 +117,23 @@ export function createSubtickets(db, ticket, agent, plan) {
   return created;
 }
 
-function buildPrompt(ticket, comments, reports = []) {
+function buildPrompt(ticket, comments, reports = [], project = null, connectors = []) {
   const history = comments.length
     ? comments.map((c) => `- ${c.author}: ${c.body}`).join('\n')
     : '(sin comentarios)';
+  const connectorLines = connectors.length
+    ? connectors.map(
+        (c) =>
+          `- ${c.name} (${c.type}, ${c.scope === 'shared' ? 'compartido' : 'del proyecto'})` +
+          (Object.keys(c.config).length ? ` config: ${JSON.stringify(c.config)}` : '') +
+          (c.secret_env ? ` credencial en la variable de entorno ${c.secret_env}` : ''),
+      )
+    : ['(ninguno)'];
   return [
+    ...(project ? [`Proyecto: ${project.name}`, project.description, ''] : []),
+    'Conectores disponibles en este proyecto (usa solo estos):',
+    ...connectorLines,
+    '',
     `Ticket: ${ticket.title}`,
     `Prioridad: ${ticket.priority}`,
     '',
@@ -145,6 +176,10 @@ export async function runTicket(db, runtime, ticketId) {
     .prepare('SELECT author, body FROM ticket_comments WHERE ticket_id = ? ORDER BY created_at')
     .all(ticketId);
   const reports = db.prepare('SELECT id, title FROM agents WHERE manager_id = ?').all(agent.id);
+  const project = ticket.project_id
+    ? db.prepare('SELECT * FROM projects WHERE id = ?').get(ticket.project_id)
+    : null;
+  const connectors = availableConnectors(db, ticket.project_id ?? 'general');
   const runId = randomUUID();
   db.prepare(
     "INSERT INTO runs (id, ticket_id, agent_id, status, started_at) VALUES (?, ?, ?, 'running', ?)",
@@ -157,7 +192,11 @@ export async function runTicket(db, runtime, ticketId) {
   let output;
   let ok = true;
   try {
-    output = await runtime(buildPrompt(ticket, comments, reports), agent);
+    output = await runtime(buildPrompt(ticket, comments, reports, project, connectors), agent, {
+      project,
+      connectors,
+      env: connectorEnv(connectors),
+    });
   } catch (err) {
     ok = false;
     output = `Error del agente: ${err.message}`;
