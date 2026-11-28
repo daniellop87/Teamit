@@ -25,7 +25,29 @@ Un equipo de IT completo hecho de agentes de IA. Parte de las ideas de [Papercli
 
 - **Pantalla de configuración (admin)**: desde el panel se pueden crear, editar y borrar agentes (cargo, departamento, responsable y su prompt de sistema), editar expertos (tecnología, fuentes, búsqueda web), editar proyectos (descripción y carpeta de trabajo) y conectores (config JSON, webhook de mejoras, variable del secreto), además de gestionar usuarios. Se impide crear ciclos en el organigrama, borrar al responsable raíz o a agentes con equipo, tickets o ejecuciones. El runtime, el modo de permisos y el latido se muestran en solo lectura: se cambian con variables de entorno.
 
-Todavía no hay presupuestos por agente ni aprobaciones formales.
+### Aprendizaje, memoria y coordinación
+
+- **Memoria en grafo**: los recuerdos (`hecho`, `leccion`, `procedimiento`, `decision`, `entidad`) son nodos enlazados entre sí (enlaces explícitos, automáticos por similitud y derivados de autor/etiquetas/habilidades/conectores). Antes de cada ejecución se recuperan los más útiles (relevancia × confianza × frescura, ampliados un salto por el grafo, con tope de tamaño) y se inyectan como **datos, no instrucciones**. Cada proyecto tiene su memoria aislada; la memoria **global** solo la crean los administradores. Los agentes solo escriben en la memoria de su proyecto, con confianza inicial 0,5; repetir un recuerdo lo refuerza en vez de duplicarlo, y se neutralizan los bloques ```` ``` ```` en lo almacenado.
+- **Cómo aprende**: la señal es el **veredicto humano**. Al cerrar un ticket tras revisión (`Aprobar`) se refuerzan los recuerdos usados, las habilidades ejercitadas y el nivel de modelo que se usó; al devolverlo de Revisión a Por hacer/Bloqueado (`Rehacer`) se debilitan. Un mantenimiento sin coste de modelo (cada 6 h con el latido) hace decaer lo que no se usa en 60 días y archiva lo dudoso (lo fijado no decae).
+- **Habilidades por agente**: declaradas por una persona (con nivel 0–1) o aprendidas cuando el agente dice qué ha ejercitado; su nivel sube o baja con los veredictos. El responsable las ve al delegar, para repartir mejor.
+- **Elección de modelo y esfuerzo**: por cada ejecución se puntúa la complejidad (prioridad, extensión, temas sensibles, experto, planificación, hilo largo, fallos previos, devoluciones, habilidad del agente) y se elige `haiku`, `sonnet` u `opus` y el esfuerzo (`low`/`medium`/`high`). La decisión y su motivo se guardan en cada ejecución. **Aprende**: si un nivel más barato acierta ≥85 % en ≥5 tareas parecidas se usa; si el actual acierta <50 % se escala. Un agente puede fijar su modelo y esfuerzo. `haiku` no recibe `--effort`. Los alias se pueden cambiar con `TEAMIT_MODEL_HAIKU/SONNET/OPUS`.
+- **Costes y presupuestos**: cada ejecución con el runtime `claude` registra tokens y coste reales (`--output-format json`) y recibe un tope duro (`--max-budget-usd`). Presupuesto mensual opcional por agente (incluye a sus subagentes), por proyecto y global (`TEAMIT_BUDGET_USD_MONTH`): por debajo del 20 % restante se limita a `sonnet`, por debajo del 5 % a `haiku`, y al agotarse no se ejecuta (el ticket queda como estaba y se avisa una vez en el registro).
+- **Agentes que hablan entre sí**: un agente puede enviar una **consulta** (crea un ticket para el destinatario; el origen espera y, cuando llega la respuesta, vuelve a *Por hacer* para continuar; si la consulta falla queda *Bloqueado*) o un **aviso** (se entrega en la siguiente ejecución del destinatario). Límites: 5 mensajes por respuesta, 3 consultas por ticket y 4 niveles de profundidad.
+- **Subagentes**: un responsable o un experto puede crear subagentes temporales con una tarea (máx. 2 por respuesta, 3 activos por creador, 15 en total; los subagentes no crean subagentes). Heredan siempre el preámbulo de seguridad, el modo de permisos y los conectores del proyecto, y no tienen herramientas web. Se retiran al cerrar sus tickets, a mano, o tras 7 días sin actividad.
+- **Control**: panel con gasto del mes, tokens, modelos usados y su tasa de acierto, barras de presupuesto, memoria, subagentes y consultas pendientes; **registro de actividad** (solo admin) de ejecuciones, delegaciones, mensajes, subagentes, memoria, veredictos y todos los cambios hechos por personas (sin cuerpos de petición, nunca secretos).
+
+Protocolo de bloques que un agente puede añadir al final de su respuesta (los bloques se quitan del comentario del ticket, pero la salida completa queda en la ejecución):
+
+| Bloque | Contenido | Quién |
+| --- | --- | --- |
+| `delegar` | `[{assignee_id, title, description, priority}]` | quien tenga equipo a cargo |
+| `memoria` | `[{kind, title, body, tags, relates}]` | todos |
+| `habilidades` | `["tema", ...]` | todos |
+| `mensaje` | `[{to, body, kind: consulta\|aviso, wait}]` | todos |
+| `subagente` | `[{name, role, skills, task:{title, description, priority}}]` | responsables y expertos |
+| `mejora` | `[{connector, title, description, rationale, sources, priority}]` | expertos |
+
+Todavía no hay aprobaciones formales antes de acciones de riesgo (los agentes van en modo `plan`: solo leen y proponen).
 
 ## Uso
 
@@ -62,6 +84,10 @@ TEAMIT_RUNTIME=claude npm start
 | `TEAMIT_WORKDIR` | directorio actual | Carpeta desde la que trabajan los agentes. |
 | `TEAMIT_CLAUDE_BIN` | `claude` | Ejecutable de Claude Code. |
 | `TEAMIT_ADMIN_USER` / `TEAMIT_ADMIN_PASSWORD` | `admin` / aleatoria | Primer administrador (solo si no hay usuarios). |
+| `TEAMIT_BUDGET_USD_MONTH` | sin límite | Presupuesto mensual global en USD. |
+| `TEAMIT_RUN_MAX_USD` | `1` | Tope de gasto por ejecución (se reduce si queda menos presupuesto). |
+| `TEAMIT_MODEL_HAIKU` / `_SONNET` / `_OPUS` | alias del mismo nombre | Modelo real que usa cada nivel. |
+| `TEAMIT_MAX_SUBAGENTS` / `TEAMIT_MAX_SUBAGENTS_TOTAL` | `3` / `15` | Subagentes activos por creador / en total. |
 | `TEAMIT_COOKIE_SECURE` | desactivado | Con `1`, la cookie de sesión solo viaja por HTTPS. |
 | `TEAMIT_AUTORUN` | desactivado | Con `1`, activa el latido. |
 | `TEAMIT_HEARTBEAT_MS` | `30000` | Intervalo del latido. |
@@ -102,12 +128,25 @@ Todas las rutas (salvo `POST /api/auth/login`) exigen sesión. Autenticación: `
 | `POST /api/improvements/:id/deliver` | Reintenta la entrega al webhook del conector. |
 | `GET /api/connectors/:id/improvements` | Bandeja de una herramienta concreta. |
 
+### Memoria, grafo, control
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET /api/memory` | Memoria (`project_id`, `status`, `q` para búsqueda por relevancia). `POST` crea (global solo admin); `PATCH /api/memory/:id` edita, fija, archiva o cambia confianza; `DELETE` (admin). |
+| `POST /api/memory/edges`, `DELETE /api/memory/edges/:id` | Enlaces entre recuerdos. |
+| `GET /api/graph?project_id=` | Grafo de proyecto, agentes, habilidades, conectores y memoria. |
+| `GET /api/stats?project_id=` | Gasto, tokens, modelos, calidad, memoria, subagentes. |
+| `GET /api/events` | Registro de actividad (solo admin; filtros `type`, `actor`, `project_id`, `limit`). |
+| `GET/PUT /api/agents/:id/skills` | Habilidades (PUT solo admin). `POST /api/agents/:id/retire` retira un subagente. |
+| `POST /api/tickets/:id/verdict` | Veredicto explícito `{good: true\|false}` (también se infiere al cambiar de estado). |
+
+Los agentes aceptan además `model_mode` (`auto`\|`fixed`), `model`, `effort` y `budget_usd_month`; los proyectos, `budget_usd_month`.
+
 ## Base de datos
 
 SQLite con migraciones SQL versionadas en `migrations/`, escritas en SQL estándar para poder pasar a PostgreSQL sin reescribir consultas. Ids de texto, fechas como milisegundos Unix en UTC. El fichero `.db` no se versiona.
 
 ## Siguientes pasos
 
-1. Presupuesto de tokens por agente y aprobación humana antes de acciones de riesgo.
-2. Autenticación del panel.
-3. Integraciones: Microsoft 365, BookStack, el conector de Gestión.
+1. Aprobación humana formal antes de acciones de riesgo (hoy los agentes solo leen y proponen).
+2. Integraciones: Microsoft 365, BookStack, el conector de Gestión.

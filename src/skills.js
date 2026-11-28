@@ -60,7 +60,7 @@ export function recordSkillOutcome(db, agentId, skills, good) {
   for (const raw of skills) {
     const row = db.prepare('SELECT * FROM agent_skills WHERE agent_id = ? AND skill = ?').get(agentId, raw);
     if (!row) continue;
-    const level = row.level + LEARN_RATE * ((good ? 1 : 0) - row.level);
+    const level = Math.round((row.level + LEARN_RATE * ((good ? 1 : 0) - row.level)) * 100) / 100;
     db.prepare(
       `UPDATE agent_skills SET level = ?, uses = uses + 1, successes = successes + ?, failures = failures + ?, updated_at = ?
        WHERE agent_id = ? AND skill = ?`,

@@ -114,6 +114,28 @@
     </section>
     <section id="detail"></section>
     <section style="margin-top:16px">
+      <h2>Control</h2>
+      <div id="stats"></div>
+      <details class="admin-only" style="margin-top:8px"><summary>Registro de actividad</summary><div id="events" style="max-height:260px;overflow:auto"></div></details>
+    </section>
+    <section style="margin-top:16px">
+      <h2>Memoria y grafo del equipo</h2>
+      <p style="color:var(--muted);margin-top:0">Lo que el equipo aprende. Los agentes solo escriben en la memoria de su proyecto; lo que apruebas o devuelves ajusta la confianza de cada recuerdo.</p>
+      <div class="row"><input id="memQ" placeholder="Buscar en la memoria..." style="flex:1"><button class="secondary" id="memSearch">Buscar</button>
+        <label><input type="checkbox" id="memArchived"> ver archivados</label></div>
+      <div id="memory"></div>
+      <form class="new" id="newMemory" style="grid-template-columns:1fr 1fr 2fr auto">
+        <select name="kind"><option value="leccion">Leccion</option><option value="hecho">Hecho</option><option value="procedimiento">Procedimiento</option><option value="decision">Decision</option></select>
+        <select name="scope"><option value="project">Este proyecto</option><option value="global">Global (todos)</option></select>
+        <input name="title" placeholder="Titulo del recuerdo" required maxlength="200">
+        <button>Guardar</button>
+        <textarea name="body" placeholder="Detalle" style="grid-column:1/-1;min-height:50px"></textarea>
+      </form>
+      <h3>Grafo</h3>
+      <svg id="graph" viewBox="0 0 900 520" style="width:100%;background:var(--bg);border-radius:8px"></svg>
+      <div id="legend" style="color:var(--muted)"></div>
+    </section>
+    <section style="margin-top:16px">
       <h2>Solicitudes de mejora de herramientas</h2>
       <p style="color:var(--muted);margin-top:0">Lo que los expertos detectan sobre cada herramienta conectada. Si el conector tiene <code>config.improvements_webhook</code>, se envia ahi automaticamente.</p>
       <div id="improvements"></div>
@@ -160,12 +182,12 @@ function fail(e) { $('#error').textContent = e.message; }
 function renderTeam() {
   const root = $('#team'); root.replaceChildren();
   const nodes = (parent) => {
-    const kids = agents.filter((a) => a.manager_id === parent);
+    const kids = agents.filter((a) => a.manager_id === parent && !a.retired_at);
     if (!kids.length) return null;
     const ul = el('ul', { class: 'tree' });
     for (const a of kids) {
       const li = el('li', {}, el('div', { class: 'agent' }, a.name, el('button', { class: 'secondary admin-only', style: 'margin-left:8px;padding:1px 6px;font-size:12px', onclick: () => editAgent(a) }, 'Editar'),
-        el('small', {}, a.title + (a.kind === 'expert' ? ' · ' + a.sources.length + ' fuentes' : '')), el('small', { class: 'dept' }, DEPT[a.department])));
+        el('small', {}, a.title + (a.kind === 'expert' ? ' · ' + a.sources.length + ' fuentes' : a.kind === 'sub' ? ' · subagente temporal' : '')), el('small', { class: 'dept' }, DEPT[a.department])));
       const sub = nodes(a.id); if (sub) li.append(sub); ul.append(li);
     }
     return ul;
@@ -192,7 +214,7 @@ async function openTicket(id) {
   const box = $('#detail'); box.style.display = 'block'; box.replaceChildren();
   const assignee = el('select', { onchange: (e) => patch({ assignee_id: e.target.value || null }) },
     el('option', { value: '' }, 'Sin asignar'),
-    ...agents.map((a) => el('option', { value: a.id, selected: a.id === t.assignee_id }, a.name)));
+    ...agents.filter((a) => !a.retired_at || a.id === t.assignee_id).map((a) => el('option', { value: a.id, selected: a.id === t.assignee_id }, a.name)));
   const status = el('select', { onchange: (e) => patch({ status: e.target.value }) },
     ...Object.entries(STATUS).map(([k, v]) => el('option', { value: k, selected: k === t.status }, v)));
   const comment = el('textarea', { placeholder: 'Anade un comentario o la decision de la persona...' });
@@ -202,6 +224,15 @@ async function openTicket(id) {
     el('p', {}, t.description || '(sin descripcion)'),
     el('div', { class: 'row' }, 'Asignado a', assignee, 'Estado', status,
       el('button', { onclick: runIt }, 'Ejecutar con el agente')),
+    ...(t.waiting_on.length ? [el('p', { style: 'color:var(--warn)' }, 'Esperando respuesta de: ' + t.waiting_on.map(agentName).join(', '))] : []),
+    ...(t.status === 'review' ? [el('div', { class: 'row' }, 'Tu valoracion ensena al sistema:',
+      el('button', { onclick: () => patch({ status: 'done' }) }, 'Aprobar (hecho)'),
+      el('button', { class: 'secondary', onclick: () => patch({ status: 'todo' }) }, 'Rehacer'))] : []),
+    ...(t.runs.length ? [el('details', {}, el('summary', {}, 'Ejecuciones (' + t.runs.length + ')'), ...t.runs.map((r) =>
+      el('div', { class: 'comment', title: r.route_reason || '' }, agentName(r.agent_id) + ' · ' + (r.model || '-') + (r.effort ? '/' + r.effort : '') + ' · $' + Number(r.cost_usd).toFixed(4) + ' · ' + (r.input_tokens + r.output_tokens) + ' tokens · ' + (r.outcome === 'good' ? 'aprobada' : r.outcome === 'bad' ? 'devuelta' : r.status),
+        el('small', {}, r.route_reason ? '\n' + r.route_reason : ''))))] : []),
+    ...(t.messages.length ? [el('h3', {}, 'Mensajes entre agentes'), ...t.messages.map((m) =>
+      el('div', { class: 'comment' }, el('b', {}, agentName(m.from_agent) + ' → ' + agentName(m.to_agent) + ' (' + m.kind + ', ' + m.status + '): '), m.body))] : []),
     ...(t.subtickets.length ? [el('h3', {}, 'Subtickets'), ...t.subtickets.map((s) =>
       el('div', { class: 'comment', style: 'cursor:pointer', onclick: () => openTicket(s.id) },
         s.title, el('small', {}, ' · ' + agentName(s.assignee_id) + ' · ' + STATUS[s.status])))] : []),
@@ -280,11 +311,11 @@ async function load() {
   projects = await api('projects');
   if (!projects.some((p) => p.id === projectId)) projectId = 'general';
   [agents, tickets, connectors, improvements] = await Promise.all([api('agents'), api('tickets?project_id=' + projectId), api('connectors?project_id=' + projectId), api('improvements?project_id=' + projectId)]);
-  renderProjects(); renderConnectors(); renderImprovements(); renderUsers().catch(() => {}); renderSettings().catch(() => {}); renderTeam(); renderBoard();
+  renderProjects(); renderConnectors(); renderImprovements(); renderUsers().catch(() => {}); renderSettings().catch(() => {}); refreshLearning().catch(fail); renderTeam(); renderBoard();
   const sel = document.querySelector('#newTicket [name=assignee_id]');
   if (!sel.options.length) {
     sel.append(el('option', { value: '' }, 'Sin asignar'));
-    for (const a of agents) sel.append(el('option', { value: a.id }, a.name));
+    for (const a of agents.filter((x) => !x.retired_at)) sel.append(el('option', { value: a.id }, a.name));
   }
 }
 
@@ -298,7 +329,7 @@ $('#newTicket').addEventListener('submit', async (e) => {
 });
 
 // ---- Editor modal generico: fields = [{name,label,type: text|textarea|select|checkbox|json, options?, hint?}]
-function openEditor({ title, fields, values, onSave, onDelete }) {
+function openEditor({ title, fields, values, onSave, onDelete, deleteLabel = 'Borrar' }) {
   $('#editorTitle').textContent = title; $('#editorError').textContent = '';
   const box = $('#editorFields'); box.replaceChildren();
   for (const f of fields) {
@@ -325,44 +356,61 @@ function openEditor({ title, fields, values, onSave, onDelete }) {
     } catch (err) { $('#editorError').textContent = err.message; }
   };
   $('#editorCancel').onclick = () => $('#editor').close();
-  const del = $('#editorDelete'); del.style.display = onDelete ? '' : 'none';
-  del.onclick = async () => { if (!confirm('Seguro que quieres borrarlo?')) return; try { await onDelete(); $('#editor').close(); await load(); } catch (err) { $('#editorError').textContent = err.message; } };
+  const del = $('#editorDelete'); del.style.display = onDelete ? '' : 'none'; del.textContent = deleteLabel;
+  del.onclick = async () => { if (!confirm('Seguro?')) return; try { await onDelete(); $('#editor').close(); await load(); } catch (err) { $('#editorError').textContent = err.message; } };
   $('#editor').showModal();
 }
-const managerOptions = (selfId) => agents.filter((a) => a.id !== selfId).map((a) => [a.id, a.name]);
+const managerOptions = (selfId) => agents.filter((a) => a.id !== selfId && !a.retired_at).map((a) => [a.id, a.name]);
 const DEPT_OPTS = Object.entries(DEPT);
+const EFFORT_OPTS = [['', 'Automatico (lo decide el sistema)'], ['low', 'Bajo'], ['medium', 'Medio'], ['high', 'Alto'], ['xhigh', 'Muy alto'], ['max', 'Maximo']];
+const num = (v) => (String(v).trim() === '' ? null : Number(v));
+const skillsText = (a) => a.skills.filter((x) => x.source === 'declared').map((x) => x.skill + ':' + Number(x.level).toFixed(2)).join('\n');
+const parseSkills = (t) => t.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const [skill, lv] = l.split(':'); return lv !== undefined && lv.trim() !== '' && !isNaN(Number(lv)) ? { skill: skill.trim(), level: Number(lv) } : skill.trim(); });
+const learnedHint = (a) => { const l = a.skills.filter((x) => x.source === 'learned'); return 'Una por linea, opcionalmente con nivel 0-1 (ej. vpn:0.8). ' + (l.length ? 'Aprendidas por el sistema: ' + l.map((x) => x.skill + ' ' + x.level.toFixed(2)).join(', ') + '.' : ''); };
+const tuningFields = [
+  { name: 'model_mode', label: 'Eleccion de modelo', type: 'select', options: [['auto', 'Automatica (barato si basta, potente si hace falta)'], ['fixed', 'Fijar un modelo']] },
+  { name: 'model', label: 'Modelo fijo (solo si lo fijas)', hint: 'Ej.: haiku, sonnet, opus o un identificador completo.' },
+  { name: 'effort', label: 'Esfuerzo', type: 'select', options: EFFORT_OPTS },
+  { name: 'budget_usd_month', label: 'Presupuesto mensual (USD, vacio = sin limite)', hint: 'Cuenta tambien lo que gasten sus subagentes.' },
+];
+const tuningBody = (b) => ({ model_mode: b.model_mode, model: b.model.trim() || null, effort: b.effort || null, budget_usd_month: num(b.budget_usd_month) });
 
 function editAgent(a) {
   const isRoot = a.manager_id === null;
   if (a.kind === 'expert') {
-    return openEditor({ title: 'Experto: ' + a.name, values: { ...a, sources: a.sources.map((x) => x.url).join('\n') },
+    return openEditor({ title: 'Experto: ' + a.name, values: { ...a, sources: a.sources.map((x) => x.url).join('\n'), skills: skillsText(a), budget_usd_month: a.budget_usd_month ?? '', effort: a.effort ?? '', model: a.model ?? '' },
       fields: [{ name: 'name', label: 'Nombre' }, { name: 'technology', label: 'Tecnologia' },
         { name: 'sources', label: 'Fuentes oficiales (una URL https por linea)', type: 'textarea', hint: 'Es lo unico que el experto puede leer en la web.' },
         { name: 'web_search', label: 'Puede ademas buscar en la web', type: 'checkbox' },
-        { name: 'manager_id', label: 'Responsable', type: 'select', options: managerOptions(a.id) }],
-      onSave: (b) => api('experts/' + a.id, { method: 'PATCH', body: { ...b, sources: b.sources.split('\n').map((x) => x.trim()).filter(Boolean) } }),
+        { name: 'manager_id', label: 'Responsable', type: 'select', options: managerOptions(a.id) },
+        { name: 'skills', label: 'Habilidades', type: 'textarea', hint: learnedHint(a) }, ...tuningFields],
+      onSave: (b) => api('experts/' + a.id, { method: 'PATCH', body: { name: b.name, technology: b.technology, web_search: b.web_search, manager_id: b.manager_id, skills: parseSkills(b.skills), ...tuningBody(b), sources: b.sources.split('\n').map((x) => x.trim()).filter(Boolean) } }),
       onDelete: () => api('experts/' + a.id, { method: 'DELETE' }) });
   }
-  openEditor({ title: 'Agente: ' + a.name, values: a,
+  openEditor({ title: (a.kind === 'sub' ? 'Subagente: ' : 'Agente: ') + a.name, values: { ...a, skills: skillsText(a), budget_usd_month: a.budget_usd_month ?? '', effort: a.effort ?? '', model: a.model ?? '' },
     fields: [{ name: 'name', label: 'Nombre' }, { name: 'title', label: 'Cargo' },
       { name: 'department', label: 'Departamento', type: 'select', options: DEPT_OPTS },
       ...(isRoot ? [] : [{ name: 'manager_id', label: 'Responsable', type: 'select', options: managerOptions(a.id) }]),
-      { name: 'system_prompt', label: 'Instrucciones del agente (prompt de sistema)', type: 'textarea', hint: 'Define su rol y limites. Conviene mantener la regla de no actuar sin aprobacion humana.' }],
-    onSave: (b) => api('agents/' + a.id, { method: 'PATCH', body: b }),
-    onDelete: isRoot ? null : () => api('agents/' + a.id, { method: 'DELETE' }) });
+      { name: 'system_prompt', label: 'Instrucciones del agente (prompt de sistema)', type: 'textarea', hint: 'Define su rol y limites. Conviene mantener la regla de no actuar sin aprobacion humana.' },
+      { name: 'skills', label: 'Habilidades', type: 'textarea', hint: learnedHint(a) }, ...tuningFields],
+    onSave: (b) => api('agents/' + a.id, { method: 'PATCH', body: { name: b.name, title: b.title, department: b.department, ...(isRoot ? {} : { manager_id: b.manager_id }), system_prompt: b.system_prompt, skills: parseSkills(b.skills), ...tuningBody(b) } }),
+    deleteLabel: a.kind === 'sub' ? 'Retirar' : 'Borrar',
+    onDelete: isRoot ? null : a.kind === 'sub' ? () => api('agents/' + a.id + '/retire', { method: 'POST' }) : () => api('agents/' + a.id, { method: 'DELETE' }) });
 }
-$('#newAgent').addEventListener('click', () => openEditor({ title: 'Nuevo agente', values: { department: 'infraestructura', manager_id: 'it-manager' },
+$('#newAgent').addEventListener('click', () => openEditor({ title: 'Nuevo agente', values: { department: 'infraestructura', manager_id: 'it-manager', model_mode: 'auto', effort: '', budget_usd_month: '', model: '' },
   fields: [{ name: 'name', label: 'Nombre' }, { name: 'title', label: 'Cargo' },
     { name: 'department', label: 'Departamento', type: 'select', options: DEPT_OPTS },
     { name: 'manager_id', label: 'Responsable', type: 'select', options: managerOptions(null) },
-    { name: 'role', label: 'Rol (describe que hace)', type: 'textarea', hint: 'Se le anaden automaticamente las reglas de seguridad comunes del equipo.' }],
-  onSave: (b) => api('agents', { method: 'POST', body: b }) }));
+    { name: 'role', label: 'Rol (describe que hace)', type: 'textarea', hint: 'Se le anaden automaticamente las reglas de seguridad comunes del equipo.' },
+    { name: 'skills', label: 'Habilidades', type: 'textarea', hint: 'Una por linea, opcionalmente con nivel 0-1 (ej. vpn:0.8).' }, ...tuningFields],
+  onSave: (b) => api('agents', { method: 'POST', body: { name: b.name, title: b.title, department: b.department, manager_id: b.manager_id, role: b.role, skills: parseSkills(b.skills), ...tuningBody(b) } }) }));
 $('#editProject').addEventListener('click', () => {
   const p = projects.find((x) => x.id === projectId);
-  openEditor({ title: 'Proyecto: ' + p.name, values: p,
+  openEditor({ title: 'Proyecto: ' + p.name, values: { ...p, budget_usd_month: p.budget_usd_month ?? '', workdir: p.workdir ?? '' },
     fields: [{ name: 'name', label: 'Nombre' }, { name: 'description', label: 'Descripcion', type: 'textarea' },
-      { name: 'workdir', label: 'Carpeta de trabajo (relativa, opcional)', hint: 'Subcarpeta de TEAMIT_WORKDIR donde trabajan los agentes de este proyecto.' }],
-    onSave: (b) => api('projects/' + p.id, { method: 'PATCH', body: { ...b, workdir: b.workdir.trim() || null } }) });
+      { name: 'workdir', label: 'Carpeta de trabajo (relativa, opcional)', hint: 'Subcarpeta de TEAMIT_WORKDIR donde trabajan los agentes de este proyecto.' },
+      { name: 'budget_usd_month', label: 'Presupuesto mensual del proyecto (USD, vacio = sin limite)', hint: 'Al acercarse al limite el sistema usa modelos mas baratos; al agotarse deja de ejecutar.' }],
+    onSave: (b) => api('projects/' + p.id, { method: 'PATCH', body: { name: b.name, description: b.description, workdir: b.workdir.trim() || null, budget_usd_month: num(b.budget_usd_month) } }) });
 });
 function editConnector(c) {
   openEditor({ title: 'Conector: ' + c.name, values: c,
@@ -377,10 +425,95 @@ async function renderSettings() {
   $('#settings').textContent = `Runtime: ${st.runtime} · Permisos de Claude Code: ${st.permission_mode} · Latido automatico: ${st.autorun ? 'cada ' + st.heartbeat_ms / 1000 + ' s' : 'desactivado'} · Cookie solo HTTPS: ${st.cookie_secure ? 'si' : 'no'}`;
 }
 
+// ---- Control (estadisticas y auditoria)
+const usd = (n) => '$' + Number(n).toFixed(n < 1 ? 3 : 2);
+function bar(spent, limit) {
+  const pct = Math.min(100, (spent / limit) * 100);
+  return el('div', { style: 'background:var(--bg);border-radius:4px;height:8px;margin:2px 0 6px' }, el('div', { style: `height:8px;border-radius:4px;width:${pct}%;background:${pct > 90 ? 'var(--bad)' : pct > 70 ? 'var(--warn)' : 'var(--ok)'}` }));
+}
+async function renderStats() {
+  const st = await api('stats?project_id=' + projectId); const box = $('#stats'); box.replaceChildren();
+  const q = st.quality;
+  box.append(el('p', {}, 'Este mes (' + (projects.find((p) => p.id === projectId) || {}).name + '): ', el('b', {}, usd(st.cost_usd)), ' · ' + st.runs + ' ejecuciones (' + st.failed + ' fallidas) · ' + (st.input_tokens + st.output_tokens).toLocaleString() + ' tokens · coste medio ' + usd(st.avg_cost_per_run),
+    ' · valoradas ' + q.rated + ': ' + q.good + ' aprobadas, ' + q.bad + ' devueltas'));
+  if (st.by_model.length) box.append(el('p', {}, 'Modelos usados: ' + st.by_model.map((m) => m.model + ' ' + m.runs + ' (' + usd(m.cost_usd) + (m.good + m.bad ? ', ' + m.good + '/' + (m.good + m.bad) + ' bien' : '') + ')').join(' · ')));
+  const pr = projects.find((x) => x.id === projectId), spent = (st.by_project.find((x) => x.project_id === projectId) || {}).cost_usd || 0;
+  if (pr && pr.budget_usd_month != null) box.append(el('div', {}, 'Presupuesto del proyecto: ' + usd(spent) + ' de ' + usd(pr.budget_usd_month), bar(spent, pr.budget_usd_month || 0.0001)));
+  for (const a of st.by_agent.filter((x) => x.budget_usd_month != null)) box.append(el('div', {}, a.name + ': ' + usd(a.cost_usd) + ' de ' + usd(a.budget_usd_month), bar(a.cost_usd, a.budget_usd_month || 0.0001)));
+  box.append(el('p', { style: 'color:var(--muted)' }, 'Memoria: ' + st.memory.active + ' recuerdos activos, ' + st.memory.archived + ' archivados · Subagentes activos: ' + st.subagents.active + ' · Consultas entre agentes pendientes: ' + st.pending_consultas));
+}
+async function renderEvents() {
+  if (!me || me.role !== 'admin') return;
+  const ev = await api('events?limit=60'); const box = $('#events'); box.replaceChildren();
+  const who = (a) => a.startsWith('agent:') ? agentName(a.slice(6)) : a.replace('user:', '').replace('anon:', '? ');
+  for (const e of ev) box.append(el('div', { class: 'comment', style: 'padding:3px 0' }, new Date(e.at).toLocaleString() + ' · ' + who(e.actor) + ' · ' + e.type));
+  if (!ev.length) box.append(el('p', {}, 'Sin actividad.'));
+}
+
+// ---- Memoria y grafo
+async function renderMemory() {
+  const q = $('#memQ').value.trim(), archived = $('#memArchived').checked;
+  const list = await api('memory?project_id=' + projectId + (q ? '&q=' + encodeURIComponent(q) : '&status=' + (archived ? 'archived' : 'active')));
+  const box = $('#memory'); box.replaceChildren();
+  if (!list.length) box.append(el('p', {}, q ? 'Sin resultados.' : 'La memoria esta vacia: se ira llenando a medida que el equipo trabaje.'));
+  for (const m of list) {
+    box.append(el('div', { class: 'comment' },
+      el('b', {}, '[' + m.kind + '] ' + m.title), el('small', { style: 'color:var(--muted)' }, '  confianza ' + m.confidence.toFixed(2) + ' · ' + (m.scope === 'global' ? 'global' : 'proyecto') + ' · ' + (m.author === 'humano' ? 'Persona' : agentName(m.author)) + ' · usada ' + m.uses + ' veces' + (m.pinned ? ' · fijada' : '')),
+      m.body ? '\n' + m.body : '',
+      el('div', { class: 'row' },
+        el('button', { class: 'secondary', onclick: () => patchMem(m.id, { pinned: !m.pinned }) }, m.pinned ? 'Soltar' : 'Fijar'),
+        el('button', { class: 'secondary', onclick: () => patchMem(m.id, { status: m.status === 'active' ? 'archived' : 'active' }) }, m.status === 'active' ? 'Archivar' : 'Restaurar'),
+        el('button', { class: 'secondary admin-only', onclick: () => delMem(m) }, 'Borrar'))));
+  }
+}
+async function patchMem(id, body) { try { await api('memory/' + id, { method: 'PATCH', body }); await refreshLearning(); } catch (e) { fail(e); } }
+async function delMem(m) { if (!confirm('Borrar este recuerdo?')) return; try { await api('memory/' + m.id, { method: 'DELETE' }); await refreshLearning(); } catch (e) { fail(e); } }
+$('#memSearch').addEventListener('click', () => renderMemory().catch(fail));
+$('#memQ').addEventListener('keydown', (e) => { if (e.key === 'Enter') renderMemory().catch(fail); });
+$('#memArchived').addEventListener('change', () => renderMemory().catch(fail));
+$('#newMemory').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('#error').textContent = '';
+  const f = new FormData(e.target);
+  try { await api('memory', { method: 'POST', body: { kind: f.get('kind'), scope: f.get('scope'), project_id: projectId, title: f.get('title'), body: f.get('body') } }); e.target.reset(); await refreshLearning(); } catch (err) { fail(err); }
+});
+
+const NS = 'http://www.w3.org/2000/svg';
+const svgEl = (tag, attrs = {}, text) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); if (text) n.textContent = text; return n; };
+const GCOLOR = { project: '#e8590c', agent: '#3b82f6', skill: '#10b981', memory: '#a855f7', connector: '#f59e0b' };
+const GNAME = { project: 'proyecto', agent: 'agente', skill: 'habilidad', memory: 'recuerdo', connector: 'conector' };
+async function renderGraph() {
+  const g = await api('graph?project_id=' + projectId); const svg = $('#graph'); svg.replaceChildren();
+  const W = 900, H = 520;
+  const nodes = g.nodes.map((n, i) => ({ ...n, x: W / 2 + Math.cos(i * 2.4) * (60 + i * 3), y: H / 2 + Math.sin(i * 2.4) * (40 + i * 2), vx: 0, vy: 0 }));
+  const idx = new Map(nodes.map((n) => [n.id, n]));
+  const edges = g.edges.map((e) => ({ ...e, a: idx.get(e.from), b: idx.get(e.to) })).filter((e) => e.a && e.b);
+  for (let it = 0; it < 220; it++) {
+    for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+      const a = nodes[i], b = nodes[j]; let dx = a.x - b.x, dy = a.y - b.y; const d2 = dx * dx + dy * dy + 0.01, d = Math.sqrt(d2), f = 2200 / d2;
+      dx /= d; dy /= d; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
+    }
+    for (const e of edges) { const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, d = Math.sqrt(dx * dx + dy * dy) + 0.01, f = (d - 70) * 0.02; e.a.vx += dx / d * f; e.a.vy += dy / d * f; e.b.vx -= dx / d * f; e.b.vy -= dy / d * f; }
+    for (const n of nodes) { n.vx += (W / 2 - n.x) * 0.002; n.vy += (H / 2 - n.y) * 0.002; n.x = Math.min(W - 20, Math.max(20, n.x + n.vx)); n.y = Math.min(H - 20, Math.max(20, n.y + n.vy)); n.vx *= 0.6; n.vy *= 0.6; }
+  }
+  for (const e of edges) svg.append(svgEl('line', { x1: e.a.x, y1: e.a.y, x2: e.b.x, y2: e.b.y, stroke: '#98a2b3', 'stroke-opacity': 0.5, 'stroke-width': 0.6 + (e.weight || 1) }), );
+  for (const n of nodes) {
+    const r = n.type === 'project' ? 11 : n.type === 'agent' ? 8 : n.type === 'memory' ? 4 + 4 * (n.confidence || 0.5) : 6;
+    const grp = svgEl('g'); grp.append(svgEl('title', {}, GNAME[n.type] + ': ' + n.label + (n.type === 'memory' ? ' (confianza ' + n.confidence.toFixed(2) + ')' : '')));
+    grp.append(svgEl('circle', { cx: n.x, cy: n.y, r, fill: GCOLOR[n.type], 'fill-opacity': n.type === 'memory' ? 0.5 + 0.5 * n.confidence : 1 }));
+    if (n.type !== 'memory') grp.append(svgEl('text', { x: n.x + r + 3, y: n.y + 3, 'font-size': 10, fill: 'currentColor' }, n.label.slice(0, 22)));
+    svg.append(grp);
+  }
+  $('#legend').textContent = Object.entries(GNAME).map(([k, v]) => '● ' + v).join('   ') + '  (los recuerdos mas opacos tienen mas confianza)';
+  const l = $('#legend'); l.replaceChildren(...Object.entries(GNAME).map(([k, v]) => el('span', { style: `color:${GCOLOR[k]};margin-right:12px` }, '● ' + v)), document.createTextNode('Mas opaco = mas confianza.'));
+}
+async function refreshLearning() {
+  await Promise.all([renderStats(), renderMemory(), renderGraph(), renderEvents()]);
+}
+
 let me = null;
 function showLogin() { me = null; $('#app').style.display = 'none'; $('#login').style.display = 'block'; document.querySelector('header').style.visibility = 'hidden'; }
 async function showApp(user) {
-  me = user; document.body.classList.toggle('member', user.role !== 'admin');
+  me = user; document.body.classList.toggle('member', user.role !== 'admin'); const gopt = document.querySelector('#newMemory [name=scope] option[value=global]'); if (gopt) gopt.hidden = user.role !== 'admin';
   $('#login').style.display = 'none'; $('#app').style.display = ''; document.querySelector('header').style.visibility = '';
   $('#who').textContent = user.username + ' (' + (user.role === 'admin' ? 'admin' : 'miembro') + ')';
   await load();
