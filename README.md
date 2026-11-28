@@ -18,6 +18,9 @@ Un equipo de IT completo hecho de agentes de IA. Parte de las ideas de [Papercli
 - **Proyectos independientes**: cada ticket pertenece a un proyecto (por defecto `General`) y los agentes trabajan en la subcarpeta del proyecto (`workdir`, relativa a `TEAMIT_WORKDIR` y nunca fuera de ella). Los subtickets heredan el proyecto.
 - **Conectores compartidos e individuales**: cada conector se configura con su alcance, `shared` (disponible en todos los proyectos) o `project` (solo en uno), y se puede cambiar o desactivar en cualquier momento. El agente solo ve en su prompt los conectores de su proyecto y solo recibe en su entorno los secretos de esos conectores. Un conector no guarda el secreto: guarda el **nombre** de la variable de entorno que lo contiene (`secret_env`).
 
+- **Expertos por tecnología**: se añaden desde el panel o la API con su tecnología y una lista de **fuentes oficiales** (solo `https`). Su prompt les obliga a consultar la documentación oficial antes de responder, comprobar versión vigente, deprecaciones y avisos de seguridad, seguir las buenas prácticas del fabricante, citar URL y versión/fecha, y marcar como "no verificado" lo que no puedan contrastar. Con el runtime `claude` solo pueden leer la web en los dominios de sus fuentes (`WebFetch(domain:...)`), y buscar en general solo si se activa `web_search`. Cuelgan del IT Manager (o del responsable que se indique), que puede delegarles tickets. Con el runtime `mock` no consultan nada.
+- **Canal de mejoras para herramientas**: si un experto detecta algo que mejoraría una herramienta conectada (p. ej. tu herramienta de diseño), cierra su respuesta con un bloque ```` ```mejora ```` y Teamit registra una solicitud sobre ese conector. Solo puede apuntar a conectores visibles en el proyecto del ticket, y se descartan duplicados abiertos. El responsable de la herramienta las consume por API (`GET /api/connectors/:id/improvements`) o por **webhook**: si el conector tiene `config.improvements_webhook`, cada solicitud se envía por POST (con `Authorization: Bearer` si el conector tiene `secret_env`) y queda registrado si la entrega funcionó, con reintento manual.
+
 Todavía no hay presupuestos por agente, aprobaciones formales ni autenticación.
 
 ## Uso
@@ -69,6 +72,17 @@ TEAMIT_RUNTIME=claude npm start
 | `GET/POST /api/connectors` | Lista (`?project_id=` filtra) y alta. Campos: `name`, `type`, `scope` (`shared`\|`project`), `project_id`, `config` (JSON sin secretos), `secret_env`, `enabled`. |
 | `GET/PATCH/DELETE /api/connectors/:id` | Cambiar alcance, config o activarlo/desactivarlo; borrar. |
 | `GET /api/tickets?project_id=` | Tickets de un proyecto. `POST /api/tickets` acepta `project_id`. |
+
+### Expertos y mejoras
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET/POST /api/experts`, `GET/PATCH/DELETE /api/experts/:id` | Expertos (`name`, `technology`, `sources`, `web_search`, `manager_id`). |
+| `GET /api/improvements` | Solicitudes de mejora; filtros `connector_id`, `project_id`, `status`. |
+| `POST /api/improvements` | Solicitud de una persona (`connector_id`, `title`, `description`, `rationale`, `sources`, `priority`). |
+| `PATCH /api/improvements/:id` | Cambia el estado: `open`, `accepted`, `rejected`, `done`. |
+| `POST /api/improvements/:id/deliver` | Reintenta la entrega al webhook del conector. |
+| `GET /api/connectors/:id/improvements` | Bandeja de una herramienta concreta. |
 
 ## Base de datos
 

@@ -211,3 +211,115 @@ test('workdir de proyecto: relativo y nunca fuera de la base', async () => {
   assert.equal(projectWorkdir({ workdir: 'a/b' }, '/base'), '/base/a/b');
   assert.throws(() => projectWorkdir({ workdir: '../x' }, '/base'));
 });
+
+async function appWith(runtime, fetchImpl) {
+  const app = createApp({ db, runtime, fetch: fetchImpl });
+  await new Promise((r) => app.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${app.address().port}`;
+  const run = async (id) => (await fetch(`${url}/api/tickets/${id}/run`, { method: 'POST' })).json();
+  return { app, run };
+}
+
+test('alta de expertos: fuentes https, prompt con reglas y departamento expertos', async () => {
+  const r = await call('POST', '/api/experts', {
+    name: 'Experto PostgreSQL', technology: 'PostgreSQL',
+    sources: [{ name: 'Docs', url: 'https://www.postgresql.org/docs/' }, 'https://wiki.postgresql.org/'],
+  });
+  assert.equal(r.status, 201);
+  assert.equal(r.data.department, 'expertos');
+  assert.equal(r.data.kind, 'expert');
+  assert.equal(r.data.manager_id, 'it-manager');
+  assert.equal(r.data.sources.length, 2);
+  assert.match(r.data.system_prompt, /documentacion oficial/);
+  assert.match(r.data.system_prompt, /postgresql\.org/);
+  assert.equal((await call('POST', '/api/experts', { name: 'x', technology: 'y', sources: ['http://inseguro.com'] })).status, 400);
+  assert.equal((await call('POST', '/api/experts', { name: 'x', technology: 'y', sources: ['no-url'] })).status, 400);
+  assert.equal((await call('POST', '/api/experts', { name: 'x' })).status, 400);
+  const upd = await call('PATCH', `/api/experts/${r.data.id}`, { web_search: true });
+  assert.equal(upd.data.web_search, true);
+  assert.equal((await call('GET', '/api/experts')).data.some((e) => e.id === r.data.id), true);
+  assert.equal((await call('PATCH', '/api/experts/sysadmin', { web_search: true })).status, 404); // no es experto
+});
+
+test('el experto recibe fuentes, fecha y solo permisos web de sus dominios oficiales', async () => {
+  const e = (await call('POST', '/api/experts', { name: 'Experto Figma', technology: 'Figma', sources: ['https://help.figma.com/'], web_search: true })).data;
+  let seen;
+  const { app, run } = await appWith(async (prompt, agent, ctx) => ((seen = { prompt, agent, ctx }), 'ok'));
+  const t = await call('POST', '/api/tickets', { title: 'Revisar tokens', assignee_id: e.id });
+  await run(t.data.id);
+  app.close();
+  assert.match(seen.prompt, new RegExp(new Date().toISOString().slice(0, 10)));
+  assert.match(seen.prompt, /help\.figma\.com/);
+  assert.deepEqual(seen.ctx.tools, ['WebFetch(domain:help.figma.com)', 'WebSearch']);
+  // un agente normal no recibe herramientas web
+  let core;
+  const second = await appWith(async (_p, _a, ctx) => ((core = ctx), 'ok'));
+  const t2 = await call('POST', '/api/tickets', { title: 'x', assignee_id: 'sysadmin' });
+  await second.run(t2.data.id);
+  second.app.close();
+  assert.deepEqual(core.tools, []);
+});
+
+test('canal de mejoras: el experto propone, solo sobre conectores de su proyecto, sin duplicados y con entrega por webhook', async () => {
+  const pa = (await call('POST', '/api/projects', { name: 'Diseno A' })).data;
+  const pb = (await call('POST', '/api/projects', { name: 'Diseno B' })).data;
+  process.env.DISENO_TOKEN = 'tok-123';
+  const tool = (await call('POST', '/api/connectors', {
+    name: 'Herramienta Diseno', type: 'design', scope: 'project', project_id: pa.id,
+    secret_env: 'DISENO_TOKEN', config: { improvements_webhook: 'https://diseno.example.com/hooks/mejoras' },
+  })).data;
+  const other = (await call('POST', '/api/connectors', { name: 'Herramienta B', type: 'design', scope: 'project', project_id: pb.id })).data;
+  const e = (await call('POST', '/api/experts', { name: 'Experto UX', technology: 'Accesibilidad web', sources: ['https://www.w3.org/WAI/'] })).data;
+  const plan = [
+    { connector: 'Herramienta Diseno', title: 'Exportar tokens de color', description: 'd', rationale: 'WCAG 2.2', sources: ['https://www.w3.org/TR/WCAG22/', 'http://mal.example.com'], priority: 'high' },
+    { connector: 'Herramienta Diseno', title: '  exportar TOKENS de color ' }, // duplicado
+    { connector: other.id, title: 'No visible en este proyecto' },
+    { connector: 'inexistente', title: 'Nada' },
+  ];
+  const text = 'Informe.\n```mejora\n' + JSON.stringify(plan) + '\n```';
+  const calls = [];
+  const fakeFetch = async (url, init) => (calls.push({ url, init }), { ok: true, status: 200 });
+  const { app, run } = await appWith(async () => text, fakeFetch);
+  const t = await call('POST', '/api/tickets', { title: 'Auditar la herramienta', assignee_id: e.id, project_id: pa.id });
+  const res = await run(t.data.id);
+  app.close();
+  assert.equal(res.improvements.length, 1);
+  const list = (await call('GET', `/api/connectors/${tool.id}/improvements`)).data;
+  assert.equal(list.length, 1);
+  assert.equal(list[0].author, e.id);
+  assert.equal(list[0].priority, 'high');
+  assert.deepEqual(list[0].sources, ['https://www.w3.org/TR/WCAG22/']);
+  assert.equal(list[0].ticket_id, t.data.id);
+  assert.ok(list[0].delivered_at);
+  assert.equal((await call('GET', `/api/connectors/${other.id}/improvements`)).data.length, 0);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://diseno.example.com/hooks/mejoras');
+  assert.equal(calls[0].init.headers.authorization, 'Bearer tok-123');
+  assert.equal(JSON.parse(calls[0].init.body).request.title, 'Exportar tokens de color');
+  // las personas tambien pueden solicitar y cambiar el estado
+  const done = await call('PATCH', `/api/improvements/${list[0].id}`, { status: 'done' });
+  assert.equal(done.data.status, 'done');
+  assert.equal((await call('PATCH', `/api/improvements/${list[0].id}`, { status: 'raro' })).status, 400);
+  assert.equal((await call('GET', `/api/improvements?status=open&connector_id=${tool.id}`)).data.length, 0);
+});
+
+test('fallo del webhook: la solicitud se guarda y registra el error; se puede reintentar', async () => {
+  const c = (await call('POST', '/api/connectors', { name: 'Tool Hook', type: 'design', scope: 'shared', config: { improvements_webhook: 'https://x.example.com/h' } })).data;
+  assert.equal((await call('POST', '/api/connectors', { name: 'm', type: 'd', config: { improvements_webhook: 'ftp://x' } })).status, 400);
+  const bad = createApp({ db, runtime: mockRuntime, fetch: async () => ({ ok: false, status: 500 }) });
+  await new Promise((r) => bad.listen(0, '127.0.0.1', r));
+  const u = `http://127.0.0.1:${bad.address().port}`;
+  const r = await (await fetch(`${u}/api/improvements`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ connector_id: c.id, title: 'Atajos de teclado' }) })).json();
+  assert.equal(r.delivered_at, null);
+  assert.equal(r.delivery_error, 'HTTP 500');
+  assert.equal(r.author, 'humano');
+  const dup = await fetch(`${u}/api/improvements`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ connector_id: c.id, title: 'atajos de teclado' }) });
+  assert.equal(dup.status, 409);
+  bad.close();
+  const good = createApp({ db, runtime: mockRuntime, fetch: async () => ({ ok: true, status: 200 }) });
+  await new Promise((x) => good.listen(0, '127.0.0.1', x));
+  const retry = await (await fetch(`http://127.0.0.1:${good.address().port}/api/improvements/${r.id}/deliver`, { method: 'POST' })).json();
+  good.close();
+  assert.equal(retry.delivered, true);
+  assert.ok(retry.request.delivered_at);
+});

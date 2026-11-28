@@ -4,6 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { dirname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RunError, runTicket } from './runner.js';
+import { ExpertError, createExpert, publicAgent, validateExpert } from './experts.js';
+import {
+  IMPROVEMENT_STATUSES, createImprovement, deliverImprovement, publicImprovement,
+} from './improvements.js';
 import { ConnectorError, availableConnectors, publicConnector, validateConnector } from './connectors.js';
 
 const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -47,7 +51,7 @@ function requireText(value, field, max) {
 }
 
 /** Crea el servidor HTTP (API + panel). No lo arranca: lo hace quien lo llama. */
-export function createApp({ db, runtime }) {
+export function createApp({ db, runtime, fetch: fetchImpl }) {
   const agentExists = (id) => !!db.prepare('SELECT 1 AS x FROM agents WHERE id = ?').get(id);
 
   function ticketWithDetail(id) {
@@ -68,7 +72,7 @@ export function createApp({ db, runtime }) {
     const [resource, id, sub] = parts;
 
     if (req.method === 'GET' && resource === 'agents' && !id) {
-      return send(res, 200, db.prepare('SELECT * FROM agents ORDER BY created_at, id').all());
+      return send(res, 200, db.prepare('SELECT * FROM agents ORDER BY created_at, id').all().map(publicAgent));
     }
 
     if (resource === 'projects') {
@@ -119,6 +123,84 @@ export function createApp({ db, runtime }) {
       }
     }
 
+    if (resource === 'experts') {
+      const expert = (eid) => {
+        const a = db.prepare("SELECT * FROM agents WHERE id = ? AND kind = 'expert'").get(eid);
+        if (!a) throw new HttpError(404, 'Experto no encontrado');
+        return a;
+      };
+      if (!id && req.method === 'GET') {
+        return send(res, 200, db.prepare("SELECT * FROM agents WHERE kind = 'expert' ORDER BY created_at, id").all().map(publicAgent));
+      }
+      if (!id && req.method === 'POST') {
+        const eid = createExpert(db, validateExpert(db, await readJson(req)));
+        return send(res, 201, publicAgent(expert(eid)));
+      }
+      if (id && req.method === 'GET') return send(res, 200, publicAgent(expert(id)));
+      if (id && req.method === 'PATCH') {
+        const cur = expert(id);
+        const f = validateExpert(db, await readJson(req), cur);
+        const keys = Object.keys(f);
+        if (!keys.length) throw new HttpError(400, 'Nada que actualizar');
+        db.prepare(`UPDATE agents SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => f[k]), id);
+        return send(res, 200, publicAgent(expert(id)));
+      }
+      if (id && req.method === 'DELETE') {
+        expert(id);
+        try {
+          db.prepare('DELETE FROM agents WHERE id = ?').run(id);
+        } catch {
+          throw new HttpError(409, 'El experto tiene tickets o ejecuciones asociados: reasigna sus tickets antes de borrarlo');
+        }
+        return send(res, 200, { deleted: id });
+      }
+    }
+
+    // Canal de solicitudes de mejora para las herramientas (conectores).
+    if (resource === 'improvements') {
+      const imp = (iid) => {
+        const r = db.prepare('SELECT * FROM improvement_requests WHERE id = ?').get(iid);
+        if (!r) throw new HttpError(404, 'Solicitud no encontrada');
+        return r;
+      };
+      if (!id && req.method === 'GET') {
+        const where = [];
+        const args = [];
+        for (const [param, col] of [['connector_id', 'connector_id'], ['project_id', 'project_id'], ['status', 'status']]) {
+          const v = url.searchParams.get(param);
+          if (v) { where.push(`${col} = ?`); args.push(v); }
+        }
+        const rows = db.prepare(`SELECT * FROM improvement_requests ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC`).all(...args);
+        return send(res, 200, rows.map(publicImprovement));
+      }
+      if (!id && req.method === 'POST') {
+        const body = await readJson(req);
+        const c = db.prepare('SELECT * FROM connectors WHERE id = ?').get(body.connector_id);
+        if (!c) throw new HttpError(400, 'connector_id no existe');
+        if (body.project_id && c.scope === 'project' && c.project_id !== body.project_id) {
+          throw new HttpError(400, 'Ese conector no esta disponible en el proyecto indicado');
+        }
+        requireText(body.title, 'title', 200);
+        const iid = createImprovement(db, { ...body, author: 'humano', ticket_id: null });
+        if (!iid) throw new HttpError(409, 'Ya existe una solicitud abierta con ese titulo para esta herramienta');
+        await deliverImprovement(db, iid, { fetchImpl });
+        return send(res, 201, publicImprovement(imp(iid)));
+      }
+      if (id && !sub && req.method === 'GET') return send(res, 200, publicImprovement(imp(id)));
+      if (id && !sub && req.method === 'PATCH') {
+        imp(id);
+        const body = await readJson(req);
+        if (!IMPROVEMENT_STATUSES.includes(body.status)) throw new HttpError(400, 'status no valido');
+        db.prepare('UPDATE improvement_requests SET status = ?, updated_at = ? WHERE id = ?').run(body.status, Date.now(), id);
+        return send(res, 200, publicImprovement(imp(id)));
+      }
+      if (id && sub === 'deliver' && req.method === 'POST') {
+        imp(id);
+        const ok = await deliverImprovement(db, id, { fetchImpl });
+        return send(res, 200, { delivered: ok, request: publicImprovement(imp(id)) });
+      }
+    }
+
     if (resource === 'connectors') {
       const connector = (cid) => {
         const c = db.prepare('SELECT * FROM connectors WHERE id = ?').get(cid);
@@ -139,8 +221,16 @@ export function createApp({ db, runtime }) {
         ).run(cid, f.name, f.type, f.scope, f.project_id, f.config ?? '{}', f.secret_env ?? null, f.enabled ?? 1, Date.now());
         return send(res, 201, publicConnector(connector(cid)));
       }
-      if (id && req.method === 'GET') return send(res, 200, publicConnector(connector(id)));
-      if (id && req.method === 'PATCH') {
+      if (id && sub === 'improvements' && req.method === 'GET') {
+        connector(id);
+        const st = url.searchParams.get('status');
+        const rows = st
+          ? db.prepare('SELECT * FROM improvement_requests WHERE connector_id = ? AND status = ? ORDER BY created_at DESC').all(id, st)
+          : db.prepare('SELECT * FROM improvement_requests WHERE connector_id = ? ORDER BY created_at DESC').all(id);
+        return send(res, 200, rows.map(publicImprovement));
+      }
+      if (id && !sub && req.method === 'GET') return send(res, 200, publicConnector(connector(id)));
+      if (id && !sub && req.method === 'PATCH') {
         const cur = connector(id);
         const f = validateConnector(db, await readJson(req), cur);
         const keys = Object.keys(f);
@@ -150,7 +240,7 @@ export function createApp({ db, runtime }) {
         );
         return send(res, 200, publicConnector(connector(id)));
       }
-      if (id && req.method === 'DELETE') {
+      if (id && !sub && req.method === 'DELETE') {
         connector(id);
         db.prepare('DELETE FROM connectors WHERE id = ?').run(id);
         return send(res, 200, { deleted: id });
@@ -243,7 +333,7 @@ export function createApp({ db, runtime }) {
         return send(res, 201, ticketWithDetail(id));
       }
       if (id && sub === 'run' && req.method === 'POST') {
-        const result = await runTicket(db, runtime, id);
+        const result = await runTicket(db, runtime, id, { fetch: fetchImpl });
         return send(res, 200, { ...result, ticket: ticketWithDetail(id) });
       }
     }
@@ -272,7 +362,7 @@ export function createApp({ db, runtime }) {
       if (req.method !== 'GET') throw new HttpError(405, 'Metodo no permitido');
       return await staticFile(req, res, url);
     } catch (err) {
-      const status = err instanceof HttpError || err instanceof RunError || err instanceof ConnectorError ? err.status : 500;
+      const status = err instanceof HttpError || err instanceof RunError || err instanceof ConnectorError || err instanceof ExpertError ? err.status : 500;
       if (status === 500) console.error(err);
       send(res, status, { error: status === 500 ? 'Error interno' : err.message });
     }

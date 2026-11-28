@@ -49,7 +49,20 @@
   <span style="margin-left:auto">Proyecto</span><select id="project"></select>
   <button class="secondary" id="newProject">+ Proyecto</button></header>
 <main>
+  <div style="min-width:0">
   <section><h2>Equipo</h2><div id="team"></div></section>
+  <section style="margin-top:16px">
+    <h2>Anadir experto</h2>
+    <form id="newExpert" style="display:grid;gap:8px">
+      <input name="name" placeholder="Nombre (p. ej. Experto PostgreSQL)" required maxlength="100">
+      <input name="technology" placeholder="Tecnologia (p. ej. PostgreSQL)" required maxlength="100">
+      <textarea name="sources" placeholder="Fuentes oficiales, una URL https por linea" required></textarea>
+      <label><input type="checkbox" name="web_search"> Puede ademas buscar en la web</label>
+      <button>Anadir experto</button>
+    </form>
+    <p style="color:var(--muted)">El experto solo lee la web en los dominios de sus fuentes, cita lo que consulta y sigue las buenas practicas oficiales.</p>
+  </section>
+  </div>
   <div style="min-width:0">
     <section>
       <h2>Tickets</h2>
@@ -67,6 +80,11 @@
     </section>
     <section id="detail"></section>
     <section style="margin-top:16px">
+      <h2>Solicitudes de mejora de herramientas</h2>
+      <p style="color:var(--muted);margin-top:0">Lo que los expertos detectan sobre cada herramienta conectada. Si el conector tiene <code>config.improvements_webhook</code>, se envia ahi automaticamente.</p>
+      <div id="improvements"></div>
+    </section>
+    <section style="margin-top:16px">
       <h2>Conectores</h2>
       <p style="color:var(--muted);margin-top:0">Compartidos: los ven todos los proyectos. De proyecto: solo el proyecto elegido. El secreto es el <i>nombre</i> de una variable de entorno, nunca el valor.</p>
       <div id="connectors"></div>
@@ -82,9 +100,9 @@
 </main>
 <script>
 const STATUS = { backlog: 'Backlog', todo: 'Por hacer', in_progress: 'En curso', review: 'Revision', done: 'Hecho', blocked: 'Bloqueado' };
-const DEPT = { direccion: 'Direccion y gestion', infraestructura: 'Infraestructura y sistemas', seguridad_soporte: 'Seguridad y soporte' };
+const DEPT = { direccion: 'Direccion y gestion', infraestructura: 'Infraestructura y sistemas', seguridad_soporte: 'Seguridad y soporte', expertos: 'Expertos en tecnologia' };
 const PRIO = { low: 'Baja', medium: 'Media', high: 'Alta', urgent: 'Urgente' };
-let agents = [], tickets = [], projects = [], connectors = [], projectId = localStorage.getItem('project') || 'general', openId = null;
+let agents = [], tickets = [], projects = [], connectors = [], improvements = [], projectId = localStorage.getItem('project') || 'general', openId = null;
 
 const $ = (s) => document.querySelector(s);
 function el(tag, props = {}, ...kids) {
@@ -112,7 +130,7 @@ function renderTeam() {
     const ul = el('ul', { class: 'tree' });
     for (const a of kids) {
       const li = el('li', {}, el('div', { class: 'agent' }, a.name,
-        el('small', {}, a.title), el('small', { class: 'dept' }, DEPT[a.department])));
+        el('small', {}, a.title + (a.kind === 'expert' ? ' · ' + a.sources.length + ' fuentes' : '')), el('small', { class: 'dept' }, DEPT[a.department])));
       const sub = nodes(a.id); if (sub) li.append(sub); ul.append(li);
     }
     return ul;
@@ -183,6 +201,28 @@ async function patchConnector(id, body) { try { await api('connectors/' + id, { 
 const setScope = (c, scope) => patchConnector(c.id, scope === 'shared' ? { scope } : { scope, project_id: projectId });
 async function delConnector(c) { if (!confirm('Borrar el conector ' + c.name + '?')) return; try { await api('connectors/' + c.id, { method: 'DELETE' }); await load(); } catch (e) { fail(e); } }
 
+const IMP = { open: 'Abierta', accepted: 'Aceptada', rejected: 'Rechazada', done: 'Hecha' };
+function renderImprovements() {
+  const box = $('#improvements'); box.replaceChildren();
+  if (!improvements.length) box.append(el('p', {}, 'Sin solicitudes.'));
+  for (const r of improvements) {
+    const tool = (connectors.find((c) => c.id === r.connector_id) || {}).name || '?';
+    const st = el('select', { onchange: (e) => setImp(r.id, e.target.value) },
+      ...Object.entries(IMP).map(([k, v]) => el('option', { value: k, selected: k === r.status }, v)));
+    box.append(el('div', { class: 'comment' },
+      el('b', {}, tool + ': '), r.title + ' ', el('small', {}, '(' + PRIO[r.priority] + ' · ' + (r.author === 'humano' ? 'Persona' : agentName(r.author)) + (r.delivery_error ? ' · fallo de entrega: ' + r.delivery_error : r.delivered_at ? ' · entregada' : '') + ')'),
+      r.description ? '\n' + r.description : '', r.rationale ? '\nPor que: ' + r.rationale : '',
+      ...r.sources.map((u) => el('div', {}, el('a', { href: u, target: '_blank', rel: 'noopener noreferrer' }, u))), el('div', { class: 'row' }, st)));
+  }
+}
+async function setImp(id, status) { try { await api('improvements/' + id, { method: 'PATCH', body: { status } }); await load(); } catch (e) { fail(e); } }
+$('#newExpert').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('#error').textContent = '';
+  const f = new FormData(e.target);
+  const sources = f.get('sources').split('\n').map((x) => x.trim()).filter(Boolean);
+  try { await api('experts', { method: 'POST', body: { name: f.get('name'), technology: f.get('technology'), sources, web_search: !!f.get('web_search') } }); e.target.reset(); await load(); } catch (err) { fail(err); }
+});
+
 function renderProjects() {
   const sel = $('#project'); sel.replaceChildren();
   for (const p of projects) sel.append(el('option', { value: p.id, selected: p.id === projectId }, p.name));
@@ -203,8 +243,8 @@ $('#newConnector').addEventListener('submit', async (e) => {
 async function load() {
   projects = await api('projects');
   if (!projects.some((p) => p.id === projectId)) projectId = 'general';
-  [agents, tickets, connectors] = await Promise.all([api('agents'), api('tickets?project_id=' + projectId), api('connectors?project_id=' + projectId)]);
-  renderProjects(); renderConnectors(); renderTeam(); renderBoard();
+  [agents, tickets, connectors, improvements] = await Promise.all([api('agents'), api('tickets?project_id=' + projectId), api('connectors?project_id=' + projectId), api('improvements?project_id=' + projectId)]);
+  renderProjects(); renderConnectors(); renderImprovements(); renderTeam(); renderBoard();
   const sel = document.querySelector('#newTicket [name=assignee_id]');
   if (!sel.options.length) {
     sel.append(el('option', { value: '' }, 'Sin asignar'));

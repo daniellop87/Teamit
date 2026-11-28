@@ -1,11 +1,11 @@
-const PREAMBLE = [
+export const PREAMBLE = [
   'Eres un miembro de un equipo de IT formado por agentes de IA que trabaja bajo supervision humana.',
   'Responde siempre en espanol, de forma concisa y accionable.',
   'No ejecutes cambios en produccion ni acciones irreversibles: propon el plan, los comandos y los riesgos,',
   'y deja la decision final a una persona. Si te falta informacion, di exactamente cual.',
 ].join(' ');
 
-function prompt(role) {
+export function prompt(role) {
   return `${PREAMBLE}\n\nTu rol: ${role}`;
 }
 

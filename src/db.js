@@ -30,9 +30,17 @@ export function migrate(db) {
   const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
   for (const file of files) {
     if (applied.has(file)) continue;
+    const sql = readFileSync(join(MIGRATIONS_DIR, file), 'utf8');
+    // Las migraciones que reconstruyen tablas necesitan claves foraneas apagadas (no se puede dentro de una transaccion).
+    const noFk = sql.startsWith('-- teamit:no-fk');
+    if (noFk) db.exec('PRAGMA foreign_keys = OFF');
     db.exec('BEGIN');
     try {
-      db.exec(readFileSync(join(MIGRATIONS_DIR, file), 'utf8'));
+      db.exec(sql);
+      if (noFk) {
+        const bad = db.prepare('PRAGMA foreign_key_check').all();
+        if (bad.length) throw new Error(`integridad referencial rota tras migrar (${bad.length} filas)`);
+      }
       db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(
         file,
         Date.now(),
@@ -41,6 +49,8 @@ export function migrate(db) {
     } catch (err) {
       db.exec('ROLLBACK');
       throw new Error(`Fallo en la migracion ${file}: ${err.message}`);
+    } finally {
+      if (noFk) db.exec('PRAGMA foreign_keys = ON');
     }
   }
 }

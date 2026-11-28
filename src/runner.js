@@ -3,6 +3,8 @@ import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { resolve, sep } from 'node:path';
 import { availableConnectors, connectorEnv } from './connectors.js';
+import { expertPrompt, webTools } from './experts.js';
+import { createImprovementsFromPlan, deliverImprovement, parseImprovements } from './improvements.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -20,7 +22,11 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
   const mode = process.env.TEAMIT_PERMISSION_MODE ?? 'plan';
   const { stdout } = await execFileAsync(
     process.env.TEAMIT_CLAUDE_BIN ?? 'claude',
-    ['-p', prompt, '--append-system-prompt', agent.system_prompt, '--permission-mode', mode],
+    [
+      '-p', prompt, '--append-system-prompt', agent.system_prompt, '--permission-mode', mode,
+      // Expertos: solo pueden leer la web en los dominios de sus fuentes oficiales (y buscar si esta activado).
+      ...(ctx.tools?.length ? ['--allowedTools', ctx.tools.join(',')] : []),
+    ],
     {
       timeout: 10 * 60 * 1000,
       maxBuffer: 10 * 1024 * 1024,
@@ -117,7 +123,7 @@ export function createSubtickets(db, ticket, agent, plan) {
   return created;
 }
 
-function buildPrompt(ticket, comments, reports = [], project = null, connectors = []) {
+function buildPrompt(ticket, comments, reports = [], project = null, connectors = [], agent = {}) {
   const history = comments.length
     ? comments.map((c) => `- ${c.author}: ${c.body}`).join('\n')
     : '(sin comentarios)';
@@ -129,7 +135,26 @@ function buildPrompt(ticket, comments, reports = [], project = null, connectors 
           (c.secret_env ? ` credencial en la variable de entorno ${c.secret_env}` : ''),
       )
     : ['(ninguno)'];
+  const sources = JSON.parse(agent.sources ?? '[]');
+  const expertLines =
+    agent.kind === 'expert'
+      ? [
+          `Fecha actual: ${new Date().toISOString().slice(0, 10)}. Contrasta con la documentacion oficial actual antes de responder.`,
+          sources.length
+            ? 'Fuentes oficiales a consultar: ' + sources.map((x) => `${x.name} (${x.url})`).join('; ') + '.'
+            : 'No tienes fuentes oficiales configuradas: indica que tus respuestas no estan verificadas.',
+          ...(connectors.length
+            ? [
+                'Si al trabajar detectas mejoras que aportarian valor a alguna de las herramientas conectadas, anade al final un bloque ```mejora',
+                'con un array JSON de {"connector" (nombre o id), "title", "description", "rationale" (por que, buena practica), "sources" (URLs https), "priority"}.',
+                'Solo para estos conectores: ' + connectors.map((c) => c.name).join(', ') + '. Propon solo mejoras concretas y justificadas.',
+              ]
+            : []),
+          '',
+        ]
+      : [];
   return [
+    ...expertLines,
     ...(project ? [`Proyecto: ${project.name}`, project.description, ''] : []),
     'Conectores disponibles en este proyecto (usa solo estos):',
     ...connectorLines,
@@ -160,13 +185,15 @@ function buildPrompt(ticket, comments, reports = [], project = null, connectors 
  * Deja el resultado como comentario y el ticket en "review" (revision humana),
  * o en "blocked" si el agente falla.
  */
-export async function runTicket(db, runtime, ticketId) {
+export async function runTicket(db, runtime, ticketId, opts = {}) {
   const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(ticketId);
   if (!ticket) throw new RunError('Ticket no encontrado', 404);
   if (!ticket.assignee_id) throw new RunError('El ticket no tiene agente asignado', 409);
   if (ticket.status === 'done') throw new RunError('El ticket ya esta cerrado', 409);
 
-  const agent = db.prepare('SELECT * FROM agents WHERE id = ?').get(ticket.assignee_id);
+  let agent = db.prepare('SELECT * FROM agents WHERE id = ?').get(ticket.assignee_id);
+  // El prompt del experto se regenera en cada ejecucion para reflejar sus fuentes actuales.
+  if (agent.kind === 'expert') agent = { ...agent, system_prompt: expertPrompt(agent) };
   const busy = db
     .prepare("SELECT 1 AS x FROM runs WHERE agent_id = ? AND status = 'running'")
     .get(agent.id);
@@ -192,8 +219,9 @@ export async function runTicket(db, runtime, ticketId) {
   let output;
   let ok = true;
   try {
-    output = await runtime(buildPrompt(ticket, comments, reports, project, connectors), agent, {
+    output = await runtime(buildPrompt(ticket, comments, reports, project, connectors, agent), agent, {
       project,
+      tools: webTools(agent),
       connectors,
       env: connectorEnv(connectors),
     });
@@ -223,7 +251,17 @@ export async function runTicket(db, runtime, ticketId) {
       'INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)',
     ).run(randomUUID(), ticketId, agent.id, `Delegados ${subtickets.length} subtickets.`, Date.now());
   }
-  return { runId, status: ok ? 'succeeded' : 'failed', output, subtickets };
+  let improvements = [];
+  if (ok && agent.kind === 'expert') {
+    improvements = createImprovementsFromPlan(db, { ticket, agent, connectors, plan: parseImprovements(output) });
+    if (improvements.length) {
+      db.prepare(
+        'INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)',
+      ).run(randomUUID(), ticketId, agent.id, `Registradas ${improvements.length} solicitudes de mejora para las herramientas.`, Date.now());
+      await Promise.allSettled(improvements.map((id) => deliverImprovement(db, id, { fetchImpl: opts.fetch })));
+    }
+  }
+  return { runId, status: ok ? 'succeeded' : 'failed', output, subtickets, improvements };
 }
 
 /**

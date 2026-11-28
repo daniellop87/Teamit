@@ -52,6 +52,12 @@ export function validateConnector(db, body, current = null) {
     }
     const json = JSON.stringify(body.config);
     if (json.length > 20000) throw new ConnectorError('config demasiado grande');
+    const hook = body.config.improvements_webhook;
+    if (hook !== undefined) {
+      let u;
+      try { u = new URL(hook); } catch { throw new ConnectorError('config.improvements_webhook no es una URL valida'); }
+      if (!['https:', 'http:'].includes(u.protocol)) throw new ConnectorError('config.improvements_webhook debe ser http(s)');
+    }
     out.config = json;
   }
   if ('secret_env' in body) {
