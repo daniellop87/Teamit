@@ -215,13 +215,20 @@ function renderTeam() {
   if (tree) root.append(tree);
 }
 
+function dueTag(t) {
+  if (!t.due_at || t.status === 'done') return [];
+  const late = t.due_at < Date.now();
+  return [el('small', { style: late ? 'color:var(--bad);font-weight:600' : '' }, (late ? 'SLA vencido · ' : 'Vence ') + new Date(t.due_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }))];
+}
+const toLocalInput = (ms) => { if (!ms) return ''; const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
+
 function renderBoard() {
   const board = $('#board'); board.replaceChildren();
   for (const [key, label] of Object.entries(STATUS)) {
     const col = el('div', { class: 'col' }, el('h3', {}, label));
     for (const t of tickets.filter((x) => x.status === key)) {
       col.append(el('div', { class: 'card p-' + t.priority, onclick: () => openTicket(t.id) },
-        t.title, el('small', {}, agentName(t.assignee_id) + ' · ' + PRIO[t.priority] + (t.job_status === 'running' ? ' · ejecutando...' : t.job_status === 'queued' ? ' · en cola' : ''))));
+        t.title, el('small', {}, agentName(t.assignee_id) + ' · ' + PRIO[t.priority] + (t.job_status === 'running' ? ' · ejecutando...' : t.job_status === 'queued' ? ' · en cola' : '')), ...dueTag(t)));
     }
     board.append(col);
   }
@@ -247,6 +254,8 @@ async function openTicket(id) {
         : [el('button', { onclick: runIt }, 'Ejecutar con el agente')])),
     ...(!t.job && t.last_failed_job && (!t.runs.length || t.last_failed_job.finished_at > t.runs[0].started_at)
       ? [el('p', { style: 'color:var(--bad)' }, (t.last_failed_job.status === 'cancelled' ? 'Cancelada. ' : 'No se pudo ejecutar: ') + (t.last_failed_job.error || ''))] : []),
+    el('div', { class: 'row' }, 'Fecha limite', el('input', { type: 'datetime-local', value: toLocalInput(t.due_at), onchange: (e) => patch({ due_at: e.target.value ? new Date(e.target.value).toISOString() : null }) }),
+      ...(t.sla_breached_at && t.status !== 'done' ? [el('b', { style: 'color:var(--bad)' }, 'SLA vencido')] : [])),
     ...approvalBox(t),
     ...(t.waiting_on.length ? [el('p', { style: 'color:var(--warn)' }, 'Esperando respuesta de: ' + t.waiting_on.map(agentName).join(', '))] : []),
     ...(t.status === 'review' ? [el('div', { class: 'row' }, 'Tu valoracion ensena al sistema:',
@@ -458,12 +467,18 @@ function editConnector(c) {
       { name: 'secret_env', label: 'Variable de entorno del secreto', hint: 'El NOMBRE de la variable (MAYUSCULAS_Y_GUIONES_BAJOS), nunca el secreto.' }],
     onSave: (b) => api('connectors/' + c.id, { method: 'PATCH', body: { ...b, secret_env: b.secret_env.trim() || null } }) });
 }
+async function testNotify() {
+  try { await api('notifications/test', { method: 'POST' }); alert('Mensaje de prueba enviado.'); } catch (e) { fail(e); }
+  renderSettings().catch(() => {});
+}
 async function renderSettings() {
   if (!me || me.role !== 'admin') return;
   const st = await api('settings');
   const bk = st.last_backup ? new Date(st.last_backup).toLocaleString() : (st.backups_every_hours ? 'aun ninguna' : 'desactivadas');
   $('#settings').replaceChildren(document.createTextNode(`Acciones de agentes: solo con plan aprobado (modo ${st.action_mode}, la aprobacion caduca a las ${st.approval_ttl_hours} h) · Cola: ${st.queue.running} ejecutandose, ${st.queue.queued} en espera (max. ${st.queue.concurrency} a la vez) · Tiempo maximo por ejecucion: ${st.run_timeout_min} min · Ultima copia automatica: ${bk} · `),
-    el('a', { href: '/api/backup', download: '' }, 'Descargar copia de seguridad'), document.createElement('br'), document.createTextNode(`Runtime: ${st.runtime} · Permisos de Claude Code: ${st.permission_mode} · Latido automatico: ${st.autorun ? 'cada ' + st.heartbeat_ms / 1000 + ' s' : 'desactivado'} · Cookie solo HTTPS: ${st.cookie_secure ? 'si' : 'no'}`));
+    el('a', { href: '/api/backup', download: '' }, 'Descargar copia de seguridad'), document.createElement('br'),
+    document.createTextNode(st.notifications.enabled ? `Avisos por webhook a ${st.notifications.host}: ${st.notifications.sent} enviados` + (st.notifications.last_error ? ` (ultimo error: ${st.notifications.last_error})` : '') + ' · ' : 'Avisos por webhook: desactivados (TEAMIT_NOTIFY_WEBHOOK_URL) '),
+    ...(st.notifications.enabled ? [el('button', { class: 'secondary', onclick: testNotify }, 'Enviar prueba')] : []), document.createElement('br'), document.createTextNode(`Runtime: ${st.runtime} · Permisos de Claude Code: ${st.permission_mode} · Latido automatico: ${st.autorun ? 'cada ' + st.heartbeat_ms / 1000 + ' s' : 'desactivado'} · Cookie solo HTTPS: ${st.cookie_secure ? 'si' : 'no'}`));
 }
 
 // ---- Aprobaciones: nada de lo que modifica se ejecuta sin que una persona apruebe el plan
@@ -588,7 +603,7 @@ async function renderStats() {
   const pr = projects.find((x) => x.id === projectId), spent = (st.by_project.find((x) => x.project_id === projectId) || {}).cost_usd || 0;
   if (pr && pr.budget_usd_month != null) box.append(el('div', {}, 'Presupuesto del proyecto: ' + usd(spent) + ' de ' + usd(pr.budget_usd_month), bar(spent, pr.budget_usd_month || 0.0001)));
   for (const a of st.by_agent.filter((x) => x.budget_usd_month != null)) box.append(el('div', {}, a.name + ': ' + usd(a.cost_usd) + ' de ' + usd(a.budget_usd_month), bar(a.cost_usd, a.budget_usd_month || 0.0001)));
-  box.append(el('p', { style: 'color:var(--muted)' }, 'Memoria: ' + st.memory.active + ' recuerdos activos, ' + st.memory.archived + ' archivados · Subagentes activos: ' + st.subagents.active + ' · Consultas entre agentes pendientes: ' + st.pending_consultas + ' · Proyectos pendientes de auditar: ' + st.audits.pending + ' · Riesgos altos/criticos abiertos: ' + st.audits.open_critical + ' · Aprobaciones pendientes: ' + st.approvals.pending));
+  box.append(el('p', { style: 'color:var(--muted)' }, 'Memoria: ' + st.memory.active + ' recuerdos activos, ' + st.memory.archived + ' archivados · Subagentes activos: ' + st.subagents.active + ' · Consultas entre agentes pendientes: ' + st.pending_consultas + ' · Proyectos pendientes de auditar: ' + st.audits.pending + ' · Riesgos altos/criticos abiertos: ' + st.audits.open_critical + ' · Aprobaciones pendientes: ' + st.approvals.pending + ' · SLA vencidos: ' + st.sla.overdue + ' (vencen en 24 h: ' + st.sla.due_soon + ')'));
 }
 async function renderEvents() {
   if (!me || me.role !== 'admin') return;

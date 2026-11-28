@@ -1,3 +1,5 @@
+import { assertSafeUrl } from './netsafe.js';
+
 /** Conectores y proyectos: validacion y resolucion de que conectores ve cada proyecto. */
 
 export const SCOPES = ['shared', 'project'];
@@ -54,9 +56,7 @@ export function validateConnector(db, body, current = null) {
     if (json.length > 20000) throw new ConnectorError('config demasiado grande');
     const hook = body.config.improvements_webhook;
     if (hook !== undefined) {
-      let u;
-      try { u = new URL(hook); } catch { throw new ConnectorError('config.improvements_webhook no es una URL valida'); }
-      if (!['https:', 'http:'].includes(u.protocol)) throw new ConnectorError('config.improvements_webhook debe ser http(s)');
+      try { assertSafeUrl(hook); } catch (err) { throw new ConnectorError(`config.improvements_webhook: ${err.message}`); }
     }
     out.config = json;
   }

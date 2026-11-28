@@ -147,6 +147,8 @@ export function createLimiter({ max = 5, windowMs = 15 * 60 * 1000 } = {}) {
     },
     fail(key) {
       fails.set(key, [...live(key), Date.now()]);
+      // Evita que el mapa crezca sin limite con claves que ya no tienen fallos vigentes.
+      if (fails.size > 1000) for (const k of fails.keys()) if (!live(k).length) fails.delete(k);
     },
     reset(key) {
       fails.delete(key);

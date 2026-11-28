@@ -505,6 +505,45 @@ export function runnable(db, ticket, env = process.env) {
   return { ok: true };
 }
 
+/** SLA por prioridad desde TEAMIT_SLA_HOURS ("urgent:4,high:24,medium:72,low:168"). null = sin SLA por defecto. */
+export function slaHours(priority, env = process.env) {
+  const map = Object.fromEntries(String(env.TEAMIT_SLA_HOURS ?? '').split(',').map((x) => x.trim().split(':')).filter((p) => p.length === 2).map(([k, v]) => [k, Number(v)]));
+  const h = map[priority];
+  return Number.isFinite(h) && h > 0 ? h : null;
+}
+
+/** Marca (una sola vez) los tickets abiertos cuya fecha limite ya paso: comentario, evento y aviso. Devuelve cuantos. */
+export function escalateOverdue(db, now = Date.now()) {
+  const rows = db.prepare("SELECT * FROM tickets WHERE status != 'done' AND due_at IS NOT NULL AND due_at < ? AND sla_breached_at IS NULL").all(now);
+  for (const t of rows) {
+    db.prepare('UPDATE tickets SET sla_breached_at = ? WHERE id = ?').run(now, t.id);
+    db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), t.id, 'sistema', `SLA vencido: la fecha limite era ${new Date(t.due_at).toISOString().slice(0, 16).replace('T', ' ')} UTC.`, now);
+    logEvent(db, { actor: 'system', type: 'sla_breached', entity_type: 'ticket', entity_id: t.id, project_id: t.project_id, detail: { due_at: t.due_at, priority: t.priority } });
+  }
+  return rows.length;
+}
+
+/**
+ * Un paso del vigilante (siempre activo, con o sin latido): recupera ejecuciones huerfanas, marca los SLA vencidos y,
+ * cada 6 horas, hace el mantenimiento de memoria y subagentes.
+ */
+let lastMaintenance = 0;
+export function watchdogOnce(db, now = Date.now()) {
+  const recovered = recoverOrphans(db, now);
+  const overdue = escalateOverdue(db, now);
+  if (now - lastMaintenance > 6 * 3_600_000) {
+    lastMaintenance = now;
+    try { runMaintenance(db, now); } catch { /* el mantenimiento nunca debe parar al vigilante */ }
+  }
+  return { recovered, overdue };
+}
+
+export function startWatchdog(db, intervalMs = 60_000) {
+  const timer = setInterval(() => { try { watchdogOnce(db); } catch { /* idem */ } }, intervalMs);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
 /** Mantenimiento sin modelo: decaimiento de memoria y retirada de subagentes inactivos. */
 export function runMaintenance(db, now = Date.now()) {
   const memory = maintainMemory(db, now);
@@ -536,15 +575,10 @@ export function heartbeatOnce(db, worker, { backoffMs = 5 * 60_000, now = Date.n
   return enqueued;
 }
 
-/** Latido periodico (TEAMIT_AUTORUN=1): cada 6 horas hace ademas el mantenimiento. */
+/** Latido periodico (TEAMIT_AUTORUN=1): encola lo que se puede ejecutar. */
 export function startHeartbeat(db, worker, intervalMs = 30_000) {
-  let lastMaintenance = 0;
   const tick = () => {
-    if (Date.now() - lastMaintenance > 6 * 3_600_000) {
-      lastMaintenance = Date.now();
-      try { runMaintenance(db); } catch { /* el mantenimiento nunca debe parar el latido */ }
-    }
-    try { heartbeatOnce(db, worker); } catch { /* idem */ }
+    try { heartbeatOnce(db, worker); } catch { /* un fallo no debe parar el latido */ }
   };
   const timer = setInterval(tick, intervalMs);
   timer.unref();

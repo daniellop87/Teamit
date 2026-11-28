@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { dirname, join, normalize } from 'node:path';
+import { dirname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RunError, runTicket } from './runner.js';
 import {
@@ -20,6 +20,7 @@ import { AuditError, assertCanClose, publicProject } from './audit.js';
 import { auditApi } from './api_audit.js';
 import { backupName, backupTo } from './backups.js';
 import { logEvent } from './events.js';
+import { slaHours } from './runner.js';
 import { createWorker } from './queue.js';
 import { onTicketStatusChange } from './learning.js';
 import { learningApi } from './api_learning.js';
@@ -81,6 +82,15 @@ async function readJson(req) {
   }
 }
 
+/** Fecha limite: milisegundos o fecha ISO. null la quita. Devuelve ms o null; lanza 400 si no es valida. */
+function parseDue(v, { mustBeFuture = false } = {}) {
+  if (v === null || v === undefined || v === '') return null;
+  const ms = typeof v === 'number' ? v : Date.parse(v);
+  if (!Number.isFinite(ms) || ms > Date.now() + 10 * 365 * 86_400_000 || ms < 0) throw new HttpError(400, 'due_at no es una fecha valida');
+  if (mustBeFuture && ms < Date.now() - 60_000) throw new HttpError(400, 'La fecha limite ya ha pasado');
+  return Math.round(ms);
+}
+
 function requireText(value, field, max) {
   if (typeof value !== 'string' || !value.trim()) throw new HttpError(400, `${field} es obligatorio`);
   if (value.length > max) throw new HttpError(400, `${field} supera ${max} caracteres`);
@@ -89,7 +99,7 @@ function requireText(value, field, max) {
 
 /** Crea el servidor HTTP (API + panel). No lo arranca: lo hace quien lo llama. */
 // Rutas de configuracion: solo administradores (lectura abierta a todos los usuarios, salvo usuarios).
-const ADMIN_RESOURCES = new Set(['projects', 'connectors', 'experts', 'agents']);
+const ADMIN_RESOURCES = new Set(['projects', 'connectors', 'experts', 'agents', 'notifications']);
 
 /**
  * `insecureNoAuth` solo existe para los tests: index.js nunca lo activa.
@@ -97,7 +107,7 @@ const ADMIN_RESOURCES = new Set(['projects', 'connectors', 'experts', 'agents'])
  */
 export function createApp({
   db, runtime, fetch: fetchImpl, insecureNoAuth = false, secureCookie = false, settings = {},
-  bus, worker, concurrency, lastBackup = () => null,
+  bus, worker, concurrency, lastBackup = () => null, streamPingMs = 25_000, notifier = null,
 }) {
   // `bus` reparte los avisos de cambio a los paneles abiertos (flujo /api/stream); `worker` es la cola de ejecuciones.
   const events = bus ?? new EventEmitter();
@@ -307,7 +317,7 @@ export function createApp({
     // Resumen de solo lectura del entorno (se cambia con variables de entorno al arrancar).
     if (resource === 'settings' && req.method === 'GET') {
       if (!isAdmin) throw new HttpError(403, 'Solo para administradores');
-      return send(res, 200, { ...settings, queue: jobs.status(), last_backup: lastBackup() });
+      return send(res, 200, { ...settings, queue: jobs.status(), last_backup: lastBackup(), notifications: notifier ? notifier.status() : { enabled: false } });
     }
 
     if (resource === 'projects') {
@@ -457,9 +467,20 @@ export function createApp({
         res.write(`event: change\ndata: ${JSON.stringify(e)}\n\n`);
       };
       events.on('event', onEvent);
-      const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
+      // Cada ping se vuelve a comprobar la sesion: si caduco, se cerro o el usuario se desactivo, el flujo se corta.
+      const ping = setInterval(() => {
+        if (!insecureNoAuth && !currentUser(db, req)) { res.end(); return; }
+        res.write(': ping\n\n');
+      }, streamPingMs);
       req.on('close', () => { events.off('event', onEvent); clearInterval(ping); });
       return undefined;
+    }
+
+    // Prueba del canal de avisos (solo admin): manda un mensaje de prueba.
+    if (resource === 'notifications' && id === 'test' && req.method === 'POST') {
+      if (!notifier) throw new HttpError(409, 'No hay canal de notificaciones configurado (TEAMIT_NOTIFY_WEBHOOK_URL)');
+      const r = await notifier.test();
+      return send(res, r.ok ? 200 : 502, r);
     }
 
     if (resource === 'experts') {
@@ -619,10 +640,13 @@ export function createApp({
         }
         const now = Date.now();
         const tid = randomUUID();
+        // Fecha limite: la que indique la persona o, si hay SLA configurado para esa prioridad, ahora + sus horas.
+        const sla = slaHours(priority);
+        const due = parseDue(body.due_at, { mustBeFuture: true }) ?? (sla ? now + sla * 3_600_000 : null);
         db.prepare(
-          `INSERT INTO tickets (id, title, description, status, priority, assignee_id, project_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).run(tid, title, description, assignee ? 'todo' : 'backlog', priority, assignee, projectId, now, now);
+          `INSERT INTO tickets (id, title, description, status, priority, assignee_id, project_id, due_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(tid, title, description, assignee ? 'todo' : 'backlog', priority, assignee, projectId, due, now, now);
         return send(res, 201, ticketWithDetail(tid));
       }
       if (id && !sub && req.method === 'GET') return send(res, 200, ticketWithDetail(id));
@@ -656,6 +680,13 @@ export function createApp({
           }
           sets.push('assignee_id = ?');
           values.push(body.assignee_id);
+        }
+        if ('due_at' in body) {
+          const due = parseDue(body.due_at);
+          sets.push('due_at = ?');
+          values.push(due);
+          // al mover la fecha al futuro, el SLA vuelve a vigilarse
+          if (due === null || due > Date.now()) sets.push('sla_breached_at = NULL');
         }
         if ('project_id' in body) {
           if (!access.can(body.project_id)) throw new HttpError(404, 'Proyecto no encontrado');
@@ -706,7 +737,7 @@ export function createApp({
   async function staticFile(req, res, url) {
     const rel = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
     const file = normalize(join(PUBLIC_DIR, rel));
-    if (!file.startsWith(PUBLIC_DIR)) throw new HttpError(403, 'Prohibido');
+    if (file !== PUBLIC_DIR && !file.startsWith(PUBLIC_DIR + sep)) throw new HttpError(403, 'Prohibido');
     try {
       const data = await readFile(file);
       const ext = file.slice(file.lastIndexOf('.'));

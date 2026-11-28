@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import { assertSafeUrl, canSendSecret } from './netsafe.js';
+
 const PRIORITIES = ['low', 'medium', 'high', 'urgent'];
 export const IMPROVEMENT_STATUSES = ['open', 'accepted', 'rejected', 'done'];
 const MAX_PER_RUN = 5;
@@ -91,9 +93,14 @@ export async function deliverImprovement(db, id, { fetchImpl = globalThis.fetch,
   if (!url) return false;
   let error = null;
   try {
+    const target = assertSafeUrl(url);
     const headers = { 'content-type': 'application/json' };
-    if (connector.secret_env && env[connector.secret_env]) headers.authorization = `Bearer ${env[connector.secret_env]}`;
+    if (connector.secret_env && env[connector.secret_env]) {
+      if (!canSendSecret(target)) throw new Error('no se envia la credencial por http: usa https');
+      headers.authorization = `Bearer ${env[connector.secret_env]}`;
+    }
     const res = await fetchImpl(url, {
+      redirect: 'error', // un webhook no puede redirigir el envio a otro destino
       method: 'POST',
       headers,
       body: JSON.stringify({ event: 'improvement_request', tool: connector.name, request: publicImprovement(row) }),

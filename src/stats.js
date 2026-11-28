@@ -63,6 +63,10 @@ export function stats(db, { projectId = null, env = process.env, now = Date.now(
       pending: count("SELECT COUNT(*) AS n FROM approvals WHERE status = 'pending' AND (? IS NULL OR project_id = ?)", projectId, projectId),
       approved_waiting: count("SELECT COUNT(*) AS n FROM approvals WHERE status = 'approved' AND (? IS NULL OR project_id = ?)", projectId, projectId),
     },
+    sla: {
+      overdue: count("SELECT COUNT(*) AS n FROM tickets WHERE status != 'done' AND due_at IS NOT NULL AND due_at < ? AND (? IS NULL OR project_id = ?)", now, projectId, projectId),
+      due_soon: count("SELECT COUNT(*) AS n FROM tickets WHERE status != 'done' AND due_at IS NOT NULL AND due_at BETWEEN ? AND ? AND (? IS NULL OR project_id = ?)", now, now + 86_400_000, projectId, projectId),
+    },
     pending_consultas: count("SELECT COUNT(*) AS n FROM messages m JOIN tickets t ON t.id = m.ticket_id WHERE m.kind = 'consulta' AND m.status = 'pending' AND (? IS NULL OR t.project_id = ?)", projectId, projectId),
   };
 }

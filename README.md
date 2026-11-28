@@ -69,6 +69,13 @@ Protocolo de bloques que un agente puede añadir al final de su respuesta (los b
 | `hallazgo` | `[{kind: finding\|gap, title, severity, evidence, recommendation}]` | auditores (solo tickets de auditoría) |
 | `inventario` | `[{category, name, details}]` | auditores (solo tickets de auditoría) |
 
+### Avisos, SLA y vigilancia
+
+- **Notificaciones por webhook** (`TEAMIT_NOTIFY_WEBHOOK_URL`): el JSON lleva `text` y `content`, así que sirve para Slack, Teams, Mattermost y Discord. Por defecto avisa de: aprobaciones pendientes, ejecuciones interrumpidas, presupuesto agotado, auditorías completadas, hallazgos **críticos o altos**, SLA vencidos, ejecuciones fallidas, trabajos que no pudieron empezar y 5 intentos de acceso fallidos seguidos para un usuario (`TEAMIT_NOTIFY_EVENTS` elige otros; `TEAMIT_PUBLIC_URL` añade el enlace al panel). Nunca incluye planes, comentarios, secretos ni contraseñas: solo títulos, proyectos y motivos breves. Máximo 30 avisos por 10 minutos (el exceso se resume), sin repetir el mismo en 5 minutos, sin seguir redirecciones; la URL (suele llevar un token) no se muestra en el panel. Hay un botón **Enviar prueba** en el panel (admin).
+- **Fechas límite y SLA**: cada ticket puede tener fecha límite (`due_at`, fecha ISO o milisegundos; se edita en el ticket). Con `TEAMIT_SLA_HOURS="urgent:4,high:24,medium:72,low:168"` los tickets nuevos reciben una fecha según su prioridad (sin la variable no hay SLA por defecto). Cuando una fecha vence, el ticket se marca **una sola vez** (comentario, evento y aviso); si se amplía la fecha vuelve a vigilarse. El panel muestra "SLA vencido" y los vencidos y próximos a vencer en Control.
+- **Vigilante siempre activo** (cada 60 s, `TEAMIT_WATCHDOG_MS`), con o sin latido: recupera ejecuciones huérfanas, marca los SLA vencidos y hace el mantenimiento de memoria y subagentes cada 6 h.
+- **Endurecimiento**: el flujo en vivo se corta cuando la sesión deja de ser válida; los webhooks (de mejoras y de avisos) no pueden apuntar a metadatos de nube ni a direcciones link-local (incluidas las disfrazadas de número), no siguen redirecciones y no reciben una credencial por `http` salvo en loopback; las pruebas comprueban que el JavaScript del panel compila y que no se inserta HTML con datos (`innerHTML`). Hay una integración continua en `.github/workflows/test.yml` que ejecuta `npm test`.
+
 ### Aprobación humana antes de actuar
 
 **Un agente nunca sale del modo solo lectura (`plan`) sin una aprobación humana registrada, de un plan concreto y de un solo uso.**
@@ -121,6 +128,9 @@ TEAMIT_RUNTIME=claude npm start
 | `TEAMIT_WORKDIR` | directorio actual | Carpeta desde la que trabajan los agentes. |
 | `TEAMIT_CLAUDE_BIN` | `claude` | Ejecutable de Claude Code. |
 | `TEAMIT_ADMIN_USER` / `TEAMIT_ADMIN_PASSWORD` | `admin` / aleatoria | Primer administrador (solo si no hay usuarios). |
+| `TEAMIT_NOTIFY_WEBHOOK_URL` / `TEAMIT_NOTIFY_EVENTS` / `TEAMIT_PUBLIC_URL` | desactivado | Avisos por webhook, qué eventos (lista separada por comas) y enlace al panel. |
+| `TEAMIT_SLA_HOURS` | sin SLA | Horas de SLA por prioridad, p. ej. `urgent:4,high:24,medium:72,low:168`. |
+| `TEAMIT_WATCHDOG_MS` | `60000` | Cada cuánto se ejecuta el vigilante. |
 | `TEAMIT_CONCURRENCY` | `3` | Ejecuciones simultáneas máximas de la cola. |
 | `TEAMIT_RUN_TIMEOUT_MIN` | `10` | Tiempo máximo de una ejecución, en minutos. |
 | `TEAMIT_BACKUP_EVERY_HOURS` / `TEAMIT_BACKUP_KEEP` / `TEAMIT_BACKUP_DIR` | `24` / `7` / `data/backups` | Copias automáticas (0 horas = desactivadas). |
@@ -179,6 +189,14 @@ Todas las rutas (salvo `POST /api/auth/login`) exigen sesión. Autenticación: `
 | `GET/PUT /api/projects/:id/members` | Quién tiene acceso (`[{username, role: member\|manager}]`); PUT sustituye la lista (solo admin). |
 
 Los proyectos aceptan `allow_actions`. `GET /api/projects` devuelve `my_role`, y `GET /api/auth/me` los proyectos accesibles.
+
+### Avisos
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `POST /api/notifications/test` | Envía un mensaje de prueba al canal de avisos (solo admin). |
+
+Los tickets aceptan `due_at` al crearse y editarse (`null` la quita) y devuelven `sla_breached_at`.
 
 ### Cola y operación
 

@@ -2,10 +2,11 @@ import { EventEmitter } from 'node:events';
 import { dirname, join } from 'node:path';
 import { openDb, migrate } from './db.js';
 import { seedDefaultTeam } from './seed.js';
-import { getRuntime, recoverOrphans, startHeartbeat } from './runner.js';
+import { getRuntime, recoverOrphans, startHeartbeat, startWatchdog } from './runner.js';
 import { createApp } from './server.js';
 import { createWorker } from './queue.js';
 import { startBackups } from './backups.js';
+import { createNotifier, DEFAULT_NOTIFY_EVENTS } from './notify.js';
 import { ensureBootstrapAdmin } from './auth.js';
 import { ensureAuditTeam } from './audit.js';
 import { actionMode } from './approvals.js';
@@ -40,6 +41,25 @@ const backups = startBackups(db, {
   log: console.log,
 });
 
+// Avisos por webhook (Slack, Teams, Mattermost, Discord...). La URL puede llevar un token: no se muestra en el panel.
+let notifier = null;
+if (process.env.TEAMIT_NOTIFY_WEBHOOK_URL) {
+  try {
+    const list = process.env.TEAMIT_NOTIFY_EVENTS;
+    notifier = createNotifier(db, {
+      url: process.env.TEAMIT_NOTIFY_WEBHOOK_URL,
+      events: !list ? DEFAULT_NOTIFY_EVENTS : list.split(',').map((x) => x.trim()).filter(Boolean),
+      publicUrl: process.env.TEAMIT_PUBLIC_URL ?? '',
+    });
+    console.log('Notificaciones por webhook activadas.');
+  } catch (err) {
+    console.error(`TEAMIT_NOTIFY_WEBHOOK_URL no es valida (${err.message}): notificaciones desactivadas.`);
+  }
+}
+
+// Vigilante siempre activo: recupera ejecuciones huerfanas, marca SLA vencidos y hace el mantenimiento.
+const stopWatchdog = startWatchdog(db, Number(process.env.TEAMIT_WATCHDOG_MS ?? 60_000));
+
 if (process.env.TEAMIT_AUTORUN === '1') {
   startHeartbeat(db, worker, Number(process.env.TEAMIT_HEARTBEAT_MS ?? 30_000));
   console.log('Latido automatico activado.');
@@ -51,6 +71,7 @@ const server = createApp({
   worker,
   bus,
   lastBackup: backups.last,
+  notifier,
   secureCookie: process.env.TEAMIT_COOKIE_SECURE === '1',
   settings: {
     runtime: runtimeName,
@@ -80,6 +101,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     console.log(`\nApagando (${sig})...`);
     await worker.shutdown();
     backups.stop();
+    stopWatchdog();
     server.close();
     server.closeAllConnections();
     process.exit(0);
