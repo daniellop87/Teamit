@@ -11,18 +11,21 @@ import { stats } from './stats.js';
  * Rutas de memoria, grafo, estadisticas, auditoria, habilidades, subagentes y veredictos.
  * Devuelve true si ha atendido la peticion. `h` trae los ayudantes del servidor (send, readJson, HttpError...).
  */
-export async function learningApi({ db, req, res, url, user, parts, env, h }) {
+export async function learningApi({ db, req, res, url, user, parts, env, h, access }) {
   const [resource, id, sub, subId] = parts;
   const isAdmin = user.role === 'admin';
   const actor = `user:${user.username}`;
   const q = (name) => url.searchParams.get(name);
 
+  if ((resource === 'graph' || resource === 'stats') && !access.admin && !q('project_id')) {
+    throw new h.HttpError(400, 'project_id es obligatorio');
+  }
   if (resource === 'graph' && req.method === 'GET') {
     h.send(res, 200, buildGraph(db, { projectId: q('project_id') }));
     return true;
   }
   if (resource === 'stats' && req.method === 'GET') {
-    h.send(res, 200, stats(db, { projectId: q('project_id'), env }));
+    h.send(res, 200, stats(db, { projectId: q('project_id'), env, restricted: !access.admin }));
     return true;
   }
   if (resource === 'events' && req.method === 'GET') {
@@ -83,9 +86,10 @@ export async function learningApi({ db, req, res, url, user, parts, env, h }) {
         h.send(res, 200, retrieve(db, { projectId: pid, query: q('q'), limit: 50, maxChars: 200000 }).map(publicMemory));
         return true;
       }
+      const scope = access.sql('project_id');
       const rows = db
-        .prepare("SELECT * FROM memory_nodes WHERE status = ? AND (? IS NULL OR scope = 'global' OR project_id = ?) ORDER BY confidence DESC, updated_at DESC LIMIT 500")
-        .all(status, pid, pid);
+        .prepare(`SELECT * FROM memory_nodes WHERE status = ? AND (? IS NULL OR scope = 'global' OR project_id = ?) AND (scope = 'global' OR ${scope.clause}) ORDER BY confidence DESC, updated_at DESC LIMIT 500`)
+        .all(status, pid, pid, ...scope.args);
       h.send(res, 200, rows.map(publicMemory));
       return true;
     }
@@ -93,6 +97,7 @@ export async function learningApi({ db, req, res, url, user, parts, env, h }) {
       const body = await h.readJson(req);
       const scope = body.scope === 'global' ? 'global' : 'project';
       if (scope === 'global' && !isAdmin) throw new h.HttpError(403, 'Solo los administradores crean memoria global');
+      if (scope === 'project' && !access.can(body.project_id)) throw new h.HttpError(404, 'Proyecto no encontrado');
       if (scope === 'project' && !db.prepare('SELECT 1 AS x FROM projects WHERE id = ?').get(body.project_id)) {
         throw new h.HttpError(400, 'project_id no existe');
       }
@@ -105,7 +110,9 @@ export async function learningApi({ db, req, res, url, user, parts, env, h }) {
     if (id === 'edges') {
       if (req.method === 'POST') {
         const b = await h.readJson(req);
-        node(b.from_id); node(b.to_id);
+        const a = node(b.from_id);
+        const c = node(b.to_id);
+        for (const n of [a, c]) if (!access.admin && n.scope === 'project' && !access.can(n.project_id)) throw new h.HttpError(404, 'Recuerdo no encontrado');
         if (b.from_id === b.to_id) throw new h.HttpError(400, 'No se puede enlazar un recuerdo consigo mismo');
         const eid = randomUUID();
         db.prepare('INSERT OR IGNORE INTO memory_edges (id, from_id, to_id, relation, weight, created_at) VALUES (?, ?, ?, ?, 1, ?)').run(
@@ -115,6 +122,13 @@ export async function learningApi({ db, req, res, url, user, parts, env, h }) {
         return true;
       }
       if (req.method === 'DELETE' && sub) {
+        const e = db.prepare('SELECT * FROM memory_edges WHERE id = ?').get(sub);
+        if (e && !access.admin) {
+          for (const nid of [e.from_id, e.to_id]) {
+            const n = db.prepare('SELECT scope, project_id FROM memory_nodes WHERE id = ?').get(nid);
+            if (n && n.scope === 'project' && !access.can(n.project_id)) throw new h.HttpError(404, 'Enlace no encontrado');
+          }
+        }
         db.prepare('DELETE FROM memory_edges WHERE id = ?').run(sub);
         h.send(res, 200, { deleted: sub });
         return true;

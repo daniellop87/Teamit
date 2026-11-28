@@ -1,7 +1,7 @@
 import { monthStart } from './router.js';
 
 /** Resumen de control: gasto, modelos usados, calidad percibida, memoria, subagentes y consultas pendientes. */
-export function stats(db, { projectId = null, env = process.env, now = Date.now() } = {}) {
+export function stats(db, { projectId = null, env = process.env, now = Date.now(), restricted = false } = {}) {
   const since = monthStart(now);
   const where = projectId ? 'AND t.project_id = ?' : '';
   const args = projectId ? [since, projectId] : [since];
@@ -47,18 +47,18 @@ export function stats(db, { projectId = null, env = process.env, now = Date.now(
     avg_cost_per_run: runs.length ? sum(runs, 'cost_usd') / runs.length : 0,
     quality: { rated: rated.length, good: rated.filter((r) => r.outcome === 'good').length, bad: rated.filter((r) => r.outcome === 'bad').length },
     by_model, by_agent, by_project,
-    global_budget_usd_month: env.TEAMIT_BUDGET_USD_MONTH ? Number(env.TEAMIT_BUDGET_USD_MONTH) : null,
+    global_budget_usd_month: !restricted && env.TEAMIT_BUDGET_USD_MONTH ? Number(env.TEAMIT_BUDGET_USD_MONTH) : null,
     memory: { active: mem('active'), archived: mem('archived'), edges: count('SELECT COUNT(*) AS n FROM memory_edges') },
-    subagents: { active: count("SELECT COUNT(*) AS n FROM agents WHERE kind = 'sub' AND retired_at IS NULL"), retired: count("SELECT COUNT(*) AS n FROM agents WHERE kind = 'sub' AND retired_at IS NOT NULL") },
+    subagents: restricted ? null : { active: count("SELECT COUNT(*) AS n FROM agents WHERE kind = 'sub' AND retired_at IS NULL"), retired: count("SELECT COUNT(*) AS n FROM agents WHERE kind = 'sub' AND retired_at IS NOT NULL") },
     audits: {
-      pending: count("SELECT COUNT(*) AS n FROM projects WHERE audit_status = 'pending'"),
-      in_progress: count("SELECT COUNT(*) AS n FROM projects WHERE audit_status = 'in_progress'"),
+      pending: count("SELECT COUNT(*) AS n FROM projects WHERE audit_status = 'pending' AND (? IS NULL OR id = ?)", projectId, projectId),
+      in_progress: count("SELECT COUNT(*) AS n FROM projects WHERE audit_status = 'in_progress' AND (? IS NULL OR id = ?)", projectId, projectId),
       open_critical: count("SELECT COUNT(*) AS n FROM audit_findings WHERE kind = 'finding' AND severity IN ('critical', 'high') AND status IN ('open', 'accepted') AND (? IS NULL OR project_id = ?)", projectId, projectId),
     },
     jobs: {
-      queued: count("SELECT COUNT(*) AS n FROM jobs WHERE status = 'queued'"),
-      running: count("SELECT COUNT(*) AS n FROM jobs WHERE status = 'running'"),
+      queued: count("SELECT COUNT(*) AS n FROM jobs j JOIN tickets t ON t.id = j.ticket_id WHERE j.status = 'queued' AND (? IS NULL OR t.project_id = ?)", projectId, projectId),
+      running: count("SELECT COUNT(*) AS n FROM jobs j JOIN tickets t ON t.id = j.ticket_id WHERE j.status = 'running' AND (? IS NULL OR t.project_id = ?)", projectId, projectId),
     },
-    pending_consultas: count("SELECT COUNT(*) AS n FROM messages WHERE kind = 'consulta' AND status = 'pending'"),
+    pending_consultas: count("SELECT COUNT(*) AS n FROM messages m JOIN tickets t ON t.id = m.ticket_id WHERE m.kind = 'consulta' AND m.status = 'pending' AND (? IS NULL OR t.project_id = ?)", projectId, projectId),
   };
 }

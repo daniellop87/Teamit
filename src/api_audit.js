@@ -5,7 +5,7 @@ import { logEvent } from './events.js';
 const PRIORITY_OF = { critical: 'urgent', high: 'high', medium: 'medium', low: 'low', info: 'low' };
 
 /** Rutas de auditoria: estado y control por proyecto, hallazgos, inventario y areas. Devuelve true si atendio la peticion. */
-export async function auditApi({ db, req, res, url, user, parts, env, h }) {
+export async function auditApi({ db, req, res, url, user, parts, env, h, access }) {
   const [resource, id, sub, subId] = parts;
   const actor = `user:${user.username}`;
   const q = (n) => url.searchParams.get(n);
@@ -68,6 +68,9 @@ export async function auditApi({ db, req, res, url, user, parts, env, h }) {
       const where = [];
       const args = [];
       for (const f of ['project_id', 'severity', 'status', 'area', 'kind', 'audit_id']) if (q(f)) { where.push(`${f} = ?`); args.push(q(f)); }
+      const scope = access.sql('project_id');
+      where.push(scope.clause);
+      args.push(...scope.args);
       const rows = db.prepare(`SELECT * FROM audit_findings ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, created_at DESC LIMIT 500`).all(...args);
       h.send(res, 200, rows);
       return true;
@@ -115,6 +118,9 @@ export async function auditApi({ db, req, res, url, user, parts, env, h }) {
     const where = [];
     const args = [];
     for (const f of ['project_id', 'category']) if (q(f)) { where.push(`${f} = ?`); args.push(q(f)); }
+    const scope = access.sql('project_id');
+    where.push(scope.clause);
+    args.push(...scope.args);
     h.send(res, 200, db.prepare(`SELECT * FROM audit_inventory ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY category, name LIMIT 1000`).all(...args));
     return true;
   }

@@ -13,6 +13,7 @@ import {
   dummyVerify, cookieHeader, hashPassword, publicUser, sessionToken, validatePassword, verifyPassword,
 } from './auth.js';
 import { AgentError, createAgent, validateAgent } from './agents.js';
+import { makeAccess, targetOf } from './access.js';
 import { AuditError, assertCanClose, publicProject } from './audit.js';
 import { auditApi } from './api_audit.js';
 import { backupName, backupTo } from './backups.js';
@@ -155,7 +156,8 @@ export function createApp({
     }
     if (sub === 'me' && req.method === 'GET') {
       if (!user) throw new HttpError(401, 'No has iniciado sesion');
-      return send(res, 200, { user: publicUser(user) });
+      const acc = makeAccess(db, user);
+      return send(res, 200, { user: publicUser(user), projects: db.prepare('SELECT id FROM projects').all().filter((p) => acc.can(p.id)).map((p) => ({ id: p.id, role: acc.role(p.id) })) });
     }
     if (sub === 'password' && req.method === 'POST') {
       if (!user) throw new HttpError(401, 'No has iniciado sesion');
@@ -186,6 +188,12 @@ export function createApp({
     if (!id && req.method === 'POST') {
       const body = await readJson(req);
       const uid = await createUser(db, { username: body.username, password: body.password, role: body.role ?? 'member' });
+      for (const pr of Array.isArray(body.projects) ? body.projects : []) {
+        const pid = typeof pr === 'string' ? pr : pr?.project_id;
+        if (db.prepare('SELECT 1 AS x FROM projects WHERE id = ?').get(pid)) {
+          db.prepare('INSERT OR REPLACE INTO project_members (project_id, user_id, role, added_at) VALUES (?, ?, ?, ?)').run(pid, uid, pr?.role === 'manager' ? 'manager' : 'member', Date.now());
+        }
+      }
       return send(res, 201, publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(uid)));
     }
     if (id && req.method === 'PATCH') {
@@ -234,10 +242,23 @@ export function createApp({
       throw new HttpError(403, 'Solo los administradores pueden cambiar la configuracion');
     }
 
+    // Permisos por proyecto: un miembro solo llega a lo que cuelga de sus proyectos (lo demas responde como si no existiera).
+    const access = makeAccess(db, user);
+    if (!access.admin) {
+      const qp = url.searchParams.get('project_id');
+      if (qp && !access.can(qp)) throw new HttpError(404, 'Proyecto no encontrado');
+      if (id && id !== 'edges') {
+        const t = targetOf(db, resource, id);
+        if (t) {
+          if (t.kind === 'none' || (t.kind === 'project' && !access.can(t.id))) throw new HttpError(404, 'No encontrado');
+          if (t.kind === 'global' && req.method !== 'GET' && resource === 'memory') throw new HttpError(403, 'Solo los administradores modifican la memoria global');
+        }
+      }
+    }
     {
       const helpers = { send, readJson, HttpError };
-      if (await learningApi({ db, req, res, url, user, parts, env: process.env, h: helpers })) return undefined;
-      if (await auditApi({ db, req, res, url, user, parts, env: process.env, h: helpers })) return undefined;
+      if (await learningApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      if (await auditApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
     }
 
     if (resource === 'agents') {
@@ -315,7 +336,7 @@ export function createApp({
         return out;
       };
       if (!id && req.method === 'GET') {
-        return send(res, 200, db.prepare('SELECT * FROM projects ORDER BY created_at, id').all().map((p) => publicProject(p)));
+        return send(res, 200, db.prepare('SELECT * FROM projects ORDER BY created_at, id').all().filter((p) => access.can(p.id)).map((p) => ({ ...publicProject(p), my_role: access.role(p.id) })));
       }
       if (!id && req.method === 'POST') {
         const f = fields(await readJson(req), null);
@@ -340,6 +361,35 @@ export function createApp({
         );
         return send(res, 200, publicProject(project(id)));
       }
+      // Quien tiene acceso al proyecto (solo administradores). PUT sustituye la lista completa.
+      if (id && sub === 'members') {
+        if (!isAdmin) throw new HttpError(403, 'Solo para administradores');
+        project(id);
+        if (req.method === 'PUT') {
+          const body = await readJson(req);
+          if (!Array.isArray(body.members)) throw new HttpError(400, 'members debe ser una lista');
+          const rows = body.members.map((m) => {
+            const u = db.prepare('SELECT * FROM users WHERE id = ? OR username = ?').get(m?.user_id ?? '', String(m?.username ?? '').toLowerCase());
+            if (!u) throw new HttpError(400, `Usuario no encontrado: ${m?.username ?? m?.user_id}`);
+            const role = m.role ?? 'member';
+            if (!['member', 'manager'].includes(role)) throw new HttpError(400, 'role debe ser "member" o "manager"');
+            return { user_id: u.id, role };
+          });
+          db.exec('BEGIN');
+          try {
+            db.prepare('DELETE FROM project_members WHERE project_id = ?').run(id);
+            for (const r of rows) db.prepare('INSERT OR REPLACE INTO project_members (project_id, user_id, role, added_at) VALUES (?, ?, ?, ?)').run(id, r.user_id, r.role, Date.now());
+            db.exec('COMMIT');
+          } catch (err) {
+            db.exec('ROLLBACK');
+            throw err;
+          }
+          logEvent(db, { actor: `user:${user.username}`, type: 'project_access_changed', entity_type: 'project', entity_id: id, project_id: id, detail: { members: rows.length } });
+        }
+        if (req.method === 'GET' || req.method === 'PUT') {
+          return send(res, 200, db.prepare('SELECT m.user_id, u.username, m.role FROM project_members m JOIN users u ON u.id = m.user_id WHERE m.project_id = ? ORDER BY u.username').all(id));
+        }
+      }
       // Conectores efectivos del proyecto: compartidos + propios.
       if (id && sub === 'connectors' && req.method === 'GET') {
         project(id);
@@ -353,7 +403,8 @@ export function createApp({
         const args = [];
         for (const f of ['status', 'ticket_id']) if (url.searchParams.get(f)) { where.push(`${f} = ?`); args.push(url.searchParams.get(f)); }
         const limit = Math.min(Number(url.searchParams.get('limit') ?? 50) || 50, 200);
-        return send(res, 200, db.prepare(`SELECT * FROM jobs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY enqueued_at DESC LIMIT ?`).all(...args, limit));
+        const scope = access.sql('t.project_id');
+        return send(res, 200, db.prepare(`SELECT j.* FROM jobs j JOIN tickets t ON t.id = j.ticket_id WHERE ${scope.clause} ${where.length ? 'AND ' + where.map((w) => 'j.' + w).join(' AND ') : ''} ORDER BY j.enqueued_at DESC LIMIT ?`).all(...scope.args, ...args, limit));
       }
       if (id && req.method === 'GET') {
         const j = jobs.getJob(id);
@@ -390,7 +441,16 @@ export function createApp({
         ...SECURITY_HEADERS,
       });
       res.write('retry: 3000\n\n');
-      const onEvent = (e) => res.write(`event: change\ndata: ${JSON.stringify(e)}\n\n`);
+      const access2 = makeAccess(db, user);
+      const projectOfEvent = (e) => {
+        const tid = e.ticket_id ?? (e.resource === 'tickets' ? e.id : null);
+        return tid ? db.prepare('SELECT project_id FROM tickets WHERE id = ?').get(tid)?.project_id ?? null : null;
+      };
+      const onEvent = (e) => {
+        const pid = projectOfEvent(e);
+        if (!access2.admin && pid && !access2.can(pid)) return; // no se avisa de lo que no se puede ver
+        res.write(`event: change\ndata: ${JSON.stringify(e)}\n\n`);
+      };
       events.on('event', onEvent);
       const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
       req.on('close', () => { events.off('event', onEvent); clearInterval(ping); });
@@ -448,13 +508,15 @@ export function createApp({
           const v = url.searchParams.get(param);
           if (v) { where.push(`${col} = ?`); args.push(v); }
         }
-        const rows = db.prepare(`SELECT * FROM improvement_requests ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC`).all(...args);
+        const scope = access.sql('project_id');
+        const rows = db.prepare(`SELECT * FROM improvement_requests WHERE ${scope.clause} ${where.length ? 'AND ' + where.join(' AND ') : ''} ORDER BY created_at DESC`).all(...scope.args, ...args);
         return send(res, 200, rows.map(publicImprovement));
       }
       if (!id && req.method === 'POST') {
         const body = await readJson(req);
         const c = db.prepare('SELECT * FROM connectors WHERE id = ?').get(body.connector_id);
         if (!c) throw new HttpError(400, 'connector_id no existe');
+        if (!access.admin && (!body.project_id || !access.can(body.project_id))) throw new HttpError(404, 'Proyecto no encontrado');
         if (body.project_id && c.scope === 'project' && c.project_id !== body.project_id) {
           throw new HttpError(400, 'Ese conector no esta disponible en el proyecto indicado');
         }
@@ -488,7 +550,7 @@ export function createApp({
       if (!id && req.method === 'GET') {
         const pid = url.searchParams.get('project_id');
         const rows = db.prepare('SELECT * FROM connectors ORDER BY scope DESC, name').all();
-        return send(res, 200, rows.filter((c) => !pid || c.scope === 'shared' || c.project_id === pid).map(publicConnector));
+        return send(res, 200, rows.filter((c) => (!pid || c.scope === 'shared' || c.project_id === pid) && (c.scope === 'shared' || access.can(c.project_id))).map(publicConnector));
       }
       if (!id && req.method === 'POST') {
         const f = validateConnector(db, await readJson(req));
@@ -505,7 +567,7 @@ export function createApp({
         const rows = st
           ? db.prepare('SELECT * FROM improvement_requests WHERE connector_id = ? AND status = ? ORDER BY created_at DESC').all(id, st)
           : db.prepare('SELECT * FROM improvement_requests WHERE connector_id = ? ORDER BY created_at DESC').all(id);
-        return send(res, 200, rows.map(publicImprovement));
+        return send(res, 200, rows.filter((r) => access.admin || access.can(r.project_id)).map(publicImprovement));
       }
       if (id && !sub && req.method === 'GET') return send(res, 200, publicConnector(connector(id)));
       if (id && !sub && req.method === 'PATCH') {
@@ -528,12 +590,13 @@ export function createApp({
     if (resource === 'tickets') {
       if (!id && req.method === 'GET') {
         const pid = url.searchParams.get('project_id');
+        const scope = access.sql('t.project_id');
         return send(
           res,
           200,
           pid
             ? db.prepare(`SELECT t.*, ${JOB_STATUS} FROM tickets t WHERE project_id = ? ORDER BY created_at DESC`).all(pid)
-            : db.prepare(`SELECT t.*, ${JOB_STATUS} FROM tickets t ORDER BY created_at DESC`).all(),
+            : db.prepare(`SELECT t.*, ${JOB_STATUS} FROM tickets t WHERE ${scope.clause} ORDER BY created_at DESC`).all(...scope.args),
         );
       }
       if (!id && req.method === 'POST') {
@@ -545,6 +608,7 @@ export function createApp({
         const assignee = body.assignee_id ?? null;
         if (assignee !== null && !agentExists(assignee)) throw new HttpError(400, 'assignee_id no existe');
         const projectId = body.project_id ?? 'general';
+        if (!access.can(projectId)) throw new HttpError(404, 'Proyecto no encontrado');
         if (!db.prepare('SELECT 1 AS x FROM projects WHERE id = ?').get(projectId)) {
           throw new HttpError(400, 'project_id no existe');
         }
@@ -589,6 +653,7 @@ export function createApp({
           values.push(body.assignee_id);
         }
         if ('project_id' in body) {
+          if (!access.can(body.project_id)) throw new HttpError(404, 'Proyecto no encontrado');
           if (!db.prepare('SELECT 1 AS x FROM projects WHERE id = ?').get(body.project_id)) {
             throw new HttpError(400, 'project_id no existe');
           }

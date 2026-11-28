@@ -20,7 +20,9 @@ before(async () => {
   migrate(db);
   seedDefaultTeam(db);
   await createUser(db, { username: 'ana', password: PASS, role: 'admin' });
-  await createUser(db, { username: 'bea', password: PASS, role: 'member' });
+  const bea = await createUser(db, { username: 'bea', password: PASS, role: 'member' });
+  // un miembro solo ve los proyectos a los que se le asigna
+  db.prepare("INSERT INTO project_members (project_id, user_id, role, added_at) VALUES ('general', ?, 'member', 0)").run(bea);
   server = createApp({ db, runtime: mockRuntime });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -230,8 +232,10 @@ test('auditoria: solo el administrador inicia, exime o cancela; los miembros con
     assert.equal((await m.call('POST', `/api/projects/${p.id}/audit/${sub}`, { reason: 'un motivo largo' })).status, 403, sub);
   }
   assert.equal((await m.call('PATCH', `/api/projects/${p.id}`, { origin_notes: 'x' })).status, 403);
+  assert.equal((await m.call('GET', `/api/projects/${p.id}/audit`)).status, 404, 'sin acceso al proyecto');
+  await a.call('PUT', `/api/projects/${p.id}/members`, { members: [{ username: 'bea' }] });
   assert.equal((await m.call('GET', `/api/projects/${p.id}/audit`)).status, 200);
-  assert.equal((await m.call('GET', '/api/findings')).status, 200);
+  assert.equal((await m.call('GET', `/api/findings?project_id=${p.id}`)).status, 200);
   assert.equal((await a.call('POST', `/api/projects/${p.id}/audit/waive`, { reason: 'Entorno de pruebas aislado' })).status, 200);
   const events = (await a.call('GET', '/api/events?type=audit_waived')).data;
   assert.match(events[0].actor, /^user:ana$/);
