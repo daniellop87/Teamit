@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { PREAMBLE } from './seed.js';
-import { wouldCycle } from './agents.js';
+import { validateTuning, wouldCycle } from './agents.js';
 
 export class ExpertError extends Error {
   constructor(message, status = 400) {
@@ -72,6 +72,7 @@ export function validateExpert(db, body, current = null) {
     if (current && wouldCycle(db, current.id, m)) throw new ExpertError('Ese responsable crearia un ciclo en el organigrama');
     out.manager_id = m;
   }
+  Object.assign(out, validateTuning(body));
   return out;
 }
 
@@ -83,5 +84,8 @@ export function createExpert(db, f) {
     `INSERT INTO agents (id, name, title, department, manager_id, system_prompt, created_at, kind, technology, sources, web_search)
      VALUES (?, ?, ?, 'expertos', ?, ?, ?, 'expert', ?, ?, ?)`,
   ).run(id, f.name, f.title, f.manager_id, expertPrompt(agent), Date.now(), f.technology, f.sources, f.web_search ?? 0);
+  for (const k of ['model_mode', 'model', 'effort', 'budget_usd_month']) {
+    if (k in f) db.prepare(`UPDATE agents SET ${k} = ? WHERE id = ?`).run(f[k], id);
+  }
   return id;
 }

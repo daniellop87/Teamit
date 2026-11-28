@@ -9,6 +9,11 @@ import {
   dummyVerify, cookieHeader, hashPassword, publicUser, sessionToken, validatePassword, verifyPassword,
 } from './auth.js';
 import { AgentError, createAgent, validateAgent } from './agents.js';
+import { logEvent } from './events.js';
+import { onTicketStatusChange } from './learning.js';
+import { learningApi } from './api_learning.js';
+import { listSkills, setDeclaredSkills } from './skills.js';
+import { waitingOn } from './messaging.js';
 import { ExpertError, createExpert, publicAgent, validateExpert } from './experts.js';
 import {
   IMPROVEMENT_STATUSES, createImprovement, deliverImprovement, publicImprovement,
@@ -36,6 +41,7 @@ const SECURITY_HEADERS = {
 };
 
 function send(res, status, body, headers = {}) {
+  res.auditEntity = body && typeof body === 'object' && typeof body.id === 'string' ? body.id : undefined;
   const data = JSON.stringify(body);
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
@@ -79,7 +85,8 @@ const ADMIN_RESOURCES = new Set(['projects', 'connectors', 'experts', 'agents'])
 export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = false, secureCookie = false, settings = {} }) {
   const limiter = createLimiter({ max: 5 });
   const ipLimiter = createLimiter({ max: 30 });
-  const agentExists = (id) => !!db.prepare('SELECT 1 AS x FROM agents WHERE id = ?').get(id);
+  const agentExists = (id) => !!db.prepare('SELECT 1 AS x FROM agents WHERE id = ? AND retired_at IS NULL').get(id);
+  const agentOut = (a) => ({ ...publicAgent(a), skills: listSkills(db, a.id) });
 
   function ticketWithDetail(id) {
     const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(id);
@@ -91,7 +98,8 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
     const subtickets = db
       .prepare('SELECT id, title, status, priority, assignee_id FROM tickets WHERE parent_id = ? ORDER BY created_at')
       .all(id);
-    return { ...ticket, comments, runs, subtickets };
+    const messages = db.prepare('SELECT * FROM messages WHERE ticket_id = ? ORDER BY created_at').all(id);
+    return { ...ticket, comments, runs, subtickets, messages, waiting_on: waitingOn(db, id) };
   }
 
   async function authApi(req, res, user, sub) {
@@ -110,10 +118,12 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
       if (!ok) {
         limiter.fail(key);
         ipLimiter.fail(ip);
+        logEvent(db, { actor: `anon:${ip}`, type: 'login_failed', detail: { username: username.slice(0, 40) } });
         throw new HttpError(401, 'Usuario o contrasena incorrectos');
       }
       limiter.reset(key);
       const token = createSession(db, row.id);
+      logEvent(db, { actor: `user:${row.username}`, type: 'login' });
       return send(res, 200, { user: publicUser(row) }, { 'set-cookie': cookieHeader(token, { secure: secureCookie }) });
     }
     if (sub === 'logout' && req.method === 'POST') {
@@ -202,6 +212,11 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
       throw new HttpError(403, 'Solo los administradores pueden cambiar la configuracion');
     }
 
+    {
+      const helpers = { send, readJson, HttpError };
+      if (await learningApi({ db, req, res, url, user, parts, env: process.env, h: helpers })) return undefined;
+    }
+
     if (resource === 'agents') {
       const agent = (aid) => {
         const a = db.prepare('SELECT * FROM agents WHERE id = ?').get(aid);
@@ -209,21 +224,25 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
         return a;
       };
       if (!id && req.method === 'GET') {
-        return send(res, 200, db.prepare('SELECT * FROM agents ORDER BY created_at, id').all().map(publicAgent));
+        return send(res, 200, db.prepare('SELECT * FROM agents ORDER BY created_at, id').all().map(agentOut));
       }
       if (!id && req.method === 'POST') {
-        const aid = createAgent(db, validateAgent(db, await readJson(req)));
-        return send(res, 201, publicAgent(agent(aid)));
+        const body = await readJson(req);
+        const aid = createAgent(db, validateAgent(db, body));
+        if (Array.isArray(body.skills)) setDeclaredSkills(db, aid, body.skills);
+        return send(res, 201, agentOut(agent(aid)));
       }
-      if (id && req.method === 'GET') return send(res, 200, publicAgent(agent(id)));
+      if (id && req.method === 'GET') return send(res, 200, agentOut(agent(id)));
       if (id && req.method === 'PATCH') {
         const cur = agent(id);
         if (cur.kind === 'expert') throw new HttpError(409, 'Los expertos se editan en /api/experts');
-        const f = validateAgent(db, await readJson(req), cur);
+        const body = await readJson(req);
+        const f = validateAgent(db, body, cur);
         const keys = Object.keys(f);
-        if (!keys.length) throw new HttpError(400, 'Nada que actualizar');
-        db.prepare(`UPDATE agents SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => f[k]), id);
-        return send(res, 200, publicAgent(agent(id)));
+        if (!keys.length && !Array.isArray(body.skills)) throw new HttpError(400, 'Nada que actualizar');
+        if (keys.length) db.prepare(`UPDATE agents SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => f[k]), id);
+        if (Array.isArray(body.skills)) setDeclaredSkills(db, id, body.skills);
+        return send(res, 200, agentOut(agent(id)));
       }
       if (id && req.method === 'DELETE') {
         const cur = agent(id);
@@ -253,6 +272,11 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
         const out = {};
         if (!current || 'name' in body) out.name = requireText(body.name, 'name', 100);
         if ('description' in body) out.description = String(body.description ?? '').slice(0, 5000);
+        if ('budget_usd_month' in body) {
+          const b = body.budget_usd_month;
+          if (b !== null && (!Number.isFinite(b) || b < 0 || b > 1_000_000)) throw new HttpError(400, 'budget_usd_month debe ser un numero >= 0 o null');
+          out.budget_usd_month = b;
+        }
         if ('workdir' in body) {
           const w = body.workdir;
           if (w !== null && (typeof w !== 'string' || !/^[\w.-]+(\/[\w.-]+)*$/.test(w) || w.split('/').includes('..'))) {
@@ -271,6 +295,7 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
         db.prepare('INSERT INTO projects (id, name, description, workdir, created_at) VALUES (?, ?, ?, ?, ?)').run(
           pid, f.name, f.description ?? '', f.workdir ?? null, Date.now(),
         );
+        if ('budget_usd_month' in f) db.prepare('UPDATE projects SET budget_usd_month = ? WHERE id = ?').run(f.budget_usd_month, pid);
         return send(res, 201, project(pid));
       }
       if (id && !sub && req.method === 'GET') return send(res, 200, project(id));
@@ -298,20 +323,24 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
         return a;
       };
       if (!id && req.method === 'GET') {
-        return send(res, 200, db.prepare("SELECT * FROM agents WHERE kind = 'expert' ORDER BY created_at, id").all().map(publicAgent));
+        return send(res, 200, db.prepare("SELECT * FROM agents WHERE kind = 'expert' ORDER BY created_at, id").all().map(agentOut));
       }
       if (!id && req.method === 'POST') {
-        const eid = createExpert(db, validateExpert(db, await readJson(req)));
-        return send(res, 201, publicAgent(expert(eid)));
+        const body = await readJson(req);
+        const eid = createExpert(db, validateExpert(db, body));
+        setDeclaredSkills(db, eid, [...(Array.isArray(body.skills) ? body.skills : []), body.technology]);
+        return send(res, 201, agentOut(expert(eid)));
       }
-      if (id && req.method === 'GET') return send(res, 200, publicAgent(expert(id)));
+      if (id && req.method === 'GET') return send(res, 200, agentOut(expert(id)));
       if (id && req.method === 'PATCH') {
         const cur = expert(id);
-        const f = validateExpert(db, await readJson(req), cur);
+        const body = await readJson(req);
+        const f = validateExpert(db, body, cur);
         const keys = Object.keys(f);
-        if (!keys.length) throw new HttpError(400, 'Nada que actualizar');
-        db.prepare(`UPDATE agents SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => f[k]), id);
-        return send(res, 200, publicAgent(expert(id)));
+        if (!keys.length && !Array.isArray(body.skills)) throw new HttpError(400, 'Nada que actualizar');
+        if (keys.length) db.prepare(`UPDATE agents SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => f[k]), id);
+        if (Array.isArray(body.skills)) setDeclaredSkills(db, id, body.skills);
+        return send(res, 200, agentOut(expert(id)));
       }
       if (id && req.method === 'DELETE') {
         expert(id);
@@ -448,7 +477,7 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
       }
       if (id && !sub && req.method === 'GET') return send(res, 200, ticketWithDetail(id));
       if (id && !sub && req.method === 'PATCH') {
-        ticketWithDetail(id);
+        const before = ticketWithDetail(id);
         const body = await readJson(req);
         const sets = [];
         const values = [];
@@ -488,6 +517,8 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
         sets.push('updated_at = ?');
         values.push(Date.now(), id);
         db.prepare(`UPDATE tickets SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+        // El cambio de estado hecho por una persona es el veredicto con el que el sistema aprende.
+        if ('status' in body) onTicketStatusChange(db, before, before.status, body.status, `user:${user.username}`);
         return send(res, 200, ticketWithDetail(id));
       }
       if (id && sub === 'comments' && req.method === 'POST') {
@@ -535,7 +566,13 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
           if (host !== req.headers.host) throw new HttpError(403, 'Origen no permitido');
         }
         const user = insecureNoAuth ? { id: 'test', username: 'test', role: 'admin' } : currentUser(db, req);
-        return await api(req, res, url, user);
+        const out = await api(req, res, url, user);
+        // Auditoria generica de todo cambio hecho por una persona (sin cuerpos: nunca contrasenas ni secretos).
+        const [resource, rid] = url.pathname.split('/').filter(Boolean).slice(1);
+        if (user && req.method !== 'GET' && resource !== 'auth' && res.statusCode < 400) {
+          logEvent(db, { actor: `user:${user.username}`, type: `${resource}.${req.method.toLowerCase()}`, entity_type: resource, entity_id: rid ?? res.auditEntity ?? null });
+        }
+        return out;
       }
       if (req.method !== 'GET') throw new HttpError(405, 'Metodo no permitido');
       return await staticFile(req, res, url);

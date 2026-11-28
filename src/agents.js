@@ -8,6 +8,34 @@ export class AgentError extends Error {
   }
 }
 
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+/** Ajustes de modelo, esfuerzo y presupuesto de un agente (todos opcionales en PATCH). */
+export function validateTuning(body) {
+  const out = {};
+  if ('model_mode' in body) {
+    if (!['auto', 'fixed'].includes(body.model_mode)) throw new AgentError('model_mode debe ser "auto" o "fixed"');
+    out.model_mode = body.model_mode;
+  }
+  if ('model' in body) {
+    if (body.model !== null && !/^[A-Za-z0-9._:-]{1,64}$/.test(body.model ?? '')) throw new AgentError('model no valido');
+    out.model = body.model;
+  }
+  if ('effort' in body) {
+    if (body.effort !== null && !EFFORTS.includes(body.effort)) throw new AgentError(`effort debe ser uno de: ${EFFORTS.join(', ')}`);
+    out.effort = body.effort;
+  }
+  if ('budget_usd_month' in body) {
+    const b = body.budget_usd_month;
+    if (b !== null && (!Number.isFinite(b) || b < 0 || b > 1_000_000)) throw new AgentError('budget_usd_month debe ser un numero >= 0 o null');
+    out.budget_usd_month = b;
+  }
+  if (out.model_mode === 'fixed' && !out.model && 'model' in body === false) {
+    // el modelo fijo se valida junto con el actual en la ruta
+  }
+  return out;
+}
+
 export const DEPARTMENTS = ['direccion', 'infraestructura', 'seguridad_soporte', 'expertos'];
 
 /** True si poner a `managerId` como responsable de `id` crearia un ciclo en el organigrama. */
@@ -46,6 +74,7 @@ export function validateAgent(db, body, current = null) {
       out.manager_id = m;
     }
   }
+  Object.assign(out, validateTuning(body));
   if ('system_prompt' in body) out.system_prompt = text(body.system_prompt, 'system_prompt', 20000);
   else if (!current) out.system_prompt = prompt(text(body.role, 'role', 2000));
   return out;
@@ -57,5 +86,8 @@ export function createAgent(db, f) {
     `INSERT INTO agents (id, name, title, department, manager_id, system_prompt, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
   ).run(id, f.name, f.title, f.department, f.manager_id, f.system_prompt, Date.now());
+  for (const k of ['model_mode', 'model', 'effort', 'budget_usd_month']) {
+    if (k in f) db.prepare(`UPDATE agents SET ${k} = ? WHERE id = ?`).run(f[k], id);
+  }
   return id;
 }
