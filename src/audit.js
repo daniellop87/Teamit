@@ -341,6 +341,7 @@ export function publicProject(p, env = process.env, now = Date.now()) {
   const ageDays = p.audited_at ? Math.floor((now - p.audited_at) / 86_400_000) : null;
   return {
     ...p,
+    allow_actions: !!p.allow_actions,
     audit_required: auditRequired(env),
     audit_age_days: ageDays,
     audit_stale: p.audit_status === 'completed' && ageDays !== null && ageDays > maxAuditAgeDays(env),

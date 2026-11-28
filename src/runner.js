@@ -5,6 +5,7 @@ import { resolve, sep } from 'node:path';
 import { availableConnectors, connectorEnv } from './connectors.js';
 import { expertPrompt, webTools } from './experts.js';
 import { createImprovementsFromPlan, deliverImprovement } from './improvements.js';
+import { actionMode, consumeApproval, findUsableApproval, needsApproval, requestApproval } from './approvals.js';
 import { assertCanRun, auditDigest, ingestAuditBlocks, isAuditKind, isAuditTicket, saveReport } from './audit.js';
 import { logEvent } from './events.js';
 import { createMemory, maintainMemory, memoryLines, retrieve, touch } from './memory.js';
@@ -147,7 +148,7 @@ export function createSubtickets(db, ticket, agent, plan) {
   return created;
 }
 
-function buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines = [] }) {
+function buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines = [], actionLines = [] }) {
   const history = comments.length
     ? comments.map((c) => `- ${c.author}: ${String(c.body).slice(0, 2000)}`).join('\n')
     : '(sin comentarios)';
@@ -197,6 +198,7 @@ function buildPrompt({ ticket, comments, reports, project, connectors, agent, me
     '',
     ...memoryLines(memories),
     ...auditLines,
+    ...actionLines,
     ...(notices.length
       ? ['Avisos de otros agentes:', ...notices.map((n) => `- de ${n.from_agent}: ${n.body.slice(0, 1000)}`), '']
       : []),
@@ -284,13 +286,35 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   }
 
   const controller = new AbortController();
+  // Aprobacion humana: sin una aprobacion vigente y de un solo uso, NUNCA se sale del modo solo lectura ("plan").
+  const wantsApproval = needsApproval(db, ticket, project, audit);
+  const approval = wantsApproval ? findUsableApproval(db, ticket) : null;
+  const mode = approval ? actionMode() : 'plan';
+  const actionLines = !wantsApproval
+    ? []
+    : approval
+      ? [
+          `MODO ACCION: ${approval.decided_by?.replace('user:', '') ?? 'una persona'} ha aprobado este plan:`,
+          approval.plan_text,
+          'Ejecuta SOLO lo aprobado, en ese orden. Si necesitas algo fuera del plan, detente y explicalo en lugar de hacerlo. Al terminar, informa de lo que hiciste y verifica el resultado.',
+          '',
+        ]
+      : [
+          'MODO PLAN: este proyecto permite actuar solo tras la aprobacion de una persona. No ejecutes nada ahora (solo lectura). Termina con un PLAN DE ACCIONES numerado y exacto:',
+          'que harias (comandos, ficheros, orden), el riesgo de cada paso y como revertirlo. Una persona aprobara este plan y solo se ejecutara lo aprobado.',
+          '',
+        ];
   const notices = takeNotices(db, agent.id);
-  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket) });
+  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines });
   const runId = randomUUID();
   db.prepare(
-    `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills)
-     VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)`,
-  ).run(runId, ticketId, agent.id, Date.now(), plan.tier, plan.passEffort ? plan.effort : null, plan.complexity, plan.reason, JSON.stringify(skillsHit.map((s) => s.skill)));
+    `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)
+     VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(runId, ticketId, agent.id, Date.now(), plan.tier, plan.passEffort ? plan.effort : null, plan.complexity, plan.reason, JSON.stringify(skillsHit.map((s) => s.skill)), approval ? 'act' : 'plan', approval?.id ?? null);
+  if (approval) {
+    consumeApproval(db, approval, runId); // de un solo uso: se gasta al empezar a actuar
+    logEvent(db, { actor: `agent:${agent.id}`, type: 'run_acting', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { approval: approval.id, approved_by: approval.decided_by, mode } });
+  }
   activeRuns.add(runId);
   controllers.set(runId, { controller, ticketId });
   touch(db, runId, memories);
@@ -309,7 +333,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       effort: plan.effort,
       passEffort: plan.passEffort,
       maxBudgetUsd: plan.maxBudgetUsd,
-      permissionMode: audit ? 'plan' : undefined,
+      permissionMode: mode,
       signal: controller.signal,
       timeoutMs: runTimeoutMs(),
     });
@@ -327,7 +351,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
 
   // Protocolo: lo que el agente pide que ocurra a partir de su respuesta.
   const actor = `agent:${agent.id}`;
-  const made = { subtickets: [], improvements: [], memories: [], messages: [], subagents: [], skills: [], findings: [], inventory: [] };
+  const made = { subtickets: [], improvements: [], memories: [], messages: [], subagents: [], skills: [], findings: [], inventory: [], approval: null };
   if (ok) {
     made.subtickets = createSubtickets(db, ticket, agent, parseDelegation(output));
     for (const id of made.subtickets) logEvent(db, { actor, type: 'delegated', entity_type: 'ticket', entity_id: id, project_id: projectId, detail: { from: ticketId } });
@@ -381,6 +405,11 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   if (notes.length) {
     db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticketId, agent.id, notes.join(' '), now);
   }
+  if (ok && wantsApproval && !approval) {
+    made.approval = requestApproval(db, { ticket: { ...ticket, assignee_id: agent.id }, runId, plan: stripBlocks(output) });
+    notes.push('Propone acciones: queda pendiente de aprobacion de una persona.');
+    db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticketId, agent.id, notes.at(-1), now);
+  }
   const waiting = made.messages.some((m) => m.kind === 'consulta' && m.wait);
   db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?').run(ok ? (waiting ? 'in_progress' : 'review') : 'blocked', now, ticketId);
   logEvent(db, {
@@ -406,6 +435,8 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     subagents: made.subagents,
     findings: made.findings,
     inventory: made.inventory,
+    mode: approval ? 'act' : 'plan',
+    approval_requested: made.approval,
     route: { model: plan.tier, effort: plan.effort, complexity: plan.complexity, reason: plan.reason },
     usage: { input_tokens: usage.input, output_tokens: usage.output, cost_usd: usage.cost },
   };

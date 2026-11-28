@@ -14,6 +14,8 @@ import {
 } from './auth.js';
 import { AgentError, createAgent, validateAgent } from './agents.js';
 import { makeAccess, targetOf } from './access.js';
+import { approvalsApi } from './api_approvals.js';
+import { ApprovalError } from './approvals.js';
 import { AuditError, assertCanClose, publicProject } from './audit.js';
 import { auditApi } from './api_audit.js';
 import { backupName, backupTo } from './backups.js';
@@ -122,7 +124,8 @@ export function createApp({
     const position = job?.status === 'queued'
       ? Number(db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE status = 'queued' AND (priority < ? OR (priority = ? AND enqueued_at < ?))").get(job.priority, job.priority, job.enqueued_at).n) + 1
       : null;
-    return { ...ticket, comments, runs, subtickets, messages, waiting_on: waitingOn(db, id), job, queue_position: position, last_failed_job: lastJob };
+    const approval = db.prepare('SELECT id, status, decided_by, decided_at, note, expires_at, created_at, plan_run_id, consumed_run_id FROM approvals WHERE ticket_id = ? ORDER BY created_at DESC LIMIT 1').get(id) ?? null;
+    return { ...ticket, comments, runs, subtickets, messages, waiting_on: waitingOn(db, id), job, queue_position: position, last_failed_job: lastJob, approval };
   }
 
   async function authApi(req, res, user, sub) {
@@ -256,9 +259,10 @@ export function createApp({
       }
     }
     {
-      const helpers = { send, readJson, HttpError };
+      const helpers = { send, readJson, HttpError, jobs };
       if (await learningApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await auditApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
     }
 
     if (resource === 'agents') {
@@ -325,6 +329,7 @@ export function createApp({
           if (!['existing', 'new'].includes(body.origin_type)) throw new HttpError(400, 'origin_type debe ser "existing" o "new"');
           out.origin_type = body.origin_type;
         }
+        if ('allow_actions' in body) out.allow_actions = body.allow_actions ? 1 : 0;
         if ('origin_notes' in body) out.origin_notes = String(body.origin_notes ?? '').slice(0, 10000);
         if ('workdir' in body) {
           const w = body.workdir;
@@ -344,7 +349,7 @@ export function createApp({
         db.prepare('INSERT INTO projects (id, name, description, workdir, created_at) VALUES (?, ?, ?, ?, ?)').run(
           pid, f.name, f.description ?? '', f.workdir ?? null, Date.now(),
         );
-        for (const k of ['budget_usd_month', 'origin_type', 'origin_notes']) {
+        for (const k of ['budget_usd_month', 'origin_type', 'origin_notes', 'allow_actions']) {
           if (k in f) db.prepare(`UPDATE projects SET ${k} = ? WHERE id = ?`).run(f[k], pid);
         }
         logEvent(db, { actor: `user:${user.username}`, type: 'project_created_pending_audit', entity_type: 'project', entity_id: pid, project_id: pid });
@@ -737,7 +742,7 @@ export function createApp({
       if (req.method !== 'GET') throw new HttpError(405, 'Metodo no permitido');
       return await staticFile(req, res, url);
     } catch (err) {
-      const status = err instanceof HttpError || err instanceof RunError || err instanceof ConnectorError || err instanceof AuthError || err instanceof AuditError || err instanceof AgentError || err instanceof ExpertError ? err.status : 500;
+      const status = err instanceof HttpError || err instanceof RunError || err instanceof ConnectorError || err instanceof AuthError || err instanceof AuditError || err instanceof ApprovalError || err instanceof AgentError || err instanceof ExpertError ? err.status : 500;
       if (status === 500) console.error(err);
       send(res, status, { error: status === 500 ? 'Error interno' : err.message });
     }

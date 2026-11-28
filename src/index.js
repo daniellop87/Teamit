@@ -8,6 +8,7 @@ import { createWorker } from './queue.js';
 import { startBackups } from './backups.js';
 import { ensureBootstrapAdmin } from './auth.js';
 import { ensureAuditTeam } from './audit.js';
+import { actionMode } from './approvals.js';
 
 const dbPath = process.env.TEAMIT_DB ?? 'data/teamit.db';
 const db = openDb(dbPath);
@@ -53,7 +54,9 @@ const server = createApp({
   secureCookie: process.env.TEAMIT_COOKIE_SECURE === '1',
   settings: {
     runtime: runtimeName,
-    permission_mode: process.env.TEAMIT_PERMISSION_MODE ?? 'plan',
+    permission_mode: 'plan',
+    action_mode: actionMode(),
+    approval_ttl_hours: Number(process.env.TEAMIT_APPROVAL_TTL_HOURS ?? 24),
     autorun: process.env.TEAMIT_AUTORUN === '1',
     heartbeat_ms: Number(process.env.TEAMIT_HEARTBEAT_MS ?? 30_000),
     cookie_secure: process.env.TEAMIT_COOKIE_SECURE === '1',

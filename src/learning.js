@@ -1,3 +1,4 @@
+import { cancelLive } from './approvals.js';
 import { onAuditTicketDone } from './audit.js';
 import { logEvent } from './events.js';
 import { feedbackMemories } from './memory.js';
@@ -27,6 +28,7 @@ export function applyVerdict(db, ticketId, good, actor = 'system') {
 /** Reacciona a un cambio de estado hecho por una persona: veredicto y retirada de subagentes que terminaron. */
 export function onTicketStatusChange(db, ticket, oldStatus, newStatus, actor) {
   if (oldStatus === newStatus) return;
+  if (newStatus === 'done' || (oldStatus === 'review' && newStatus !== 'review')) cancelLive(db, ticket.id, `Ticket pasado a ${newStatus} por una persona`, actor);
   if (newStatus === 'done') {
     applyVerdict(db, ticket.id, true, actor);
     onAuditTicketDone(db, ticket, actor);
