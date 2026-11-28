@@ -1,4 +1,8 @@
 import { createServer } from 'node:http';
+import { EventEmitter } from 'node:events';
+import { createReadStream } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, normalize } from 'node:path';
@@ -11,7 +15,9 @@ import {
 import { AgentError, createAgent, validateAgent } from './agents.js';
 import { AuditError, assertCanClose, publicProject } from './audit.js';
 import { auditApi } from './api_audit.js';
+import { backupName, backupTo } from './backups.js';
 import { logEvent } from './events.js';
+import { createWorker } from './queue.js';
 import { onTicketStatusChange } from './learning.js';
 import { learningApi } from './api_learning.js';
 import { listSkills, setDeclaredSkills } from './skills.js';
@@ -33,6 +39,8 @@ class HttpError extends Error {
     this.status = status;
   }
 }
+
+const JOB_STATUS = "(SELECT status FROM jobs j WHERE j.ticket_id = t.id AND j.status IN ('queued', 'running') LIMIT 1) AS job_status";
 
 const SECURITY_HEADERS = {
   'x-content-type-options': 'nosniff',
@@ -84,7 +92,14 @@ const ADMIN_RESOURCES = new Set(['projects', 'connectors', 'experts', 'agents'])
  * `insecureNoAuth` solo existe para los tests: index.js nunca lo activa.
  * `secureCookie` marca la cookie como Secure (ponlo si el panel va detras de HTTPS).
  */
-export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = false, secureCookie = false, settings = {} }) {
+export function createApp({
+  db, runtime, fetch: fetchImpl, insecureNoAuth = false, secureCookie = false, settings = {},
+  bus, worker, concurrency, lastBackup = () => null,
+}) {
+  // `bus` reparte los avisos de cambio a los paneles abiertos (flujo /api/stream); `worker` es la cola de ejecuciones.
+  const events = bus ?? new EventEmitter();
+  events.setMaxListeners(0);
+  const jobs = worker ?? createWorker(db, runtime, { fetch: fetchImpl, bus: events, concurrency });
   const limiter = createLimiter({ max: 5 });
   const ipLimiter = createLimiter({ max: 30 });
   const agentExists = (id) => !!db.prepare('SELECT 1 AS x FROM agents WHERE id = ? AND retired_at IS NULL').get(id);
@@ -101,7 +116,12 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
       .prepare('SELECT id, title, status, priority, assignee_id FROM tickets WHERE parent_id = ? ORDER BY created_at')
       .all(id);
     const messages = db.prepare('SELECT * FROM messages WHERE ticket_id = ? ORDER BY created_at').all(id);
-    return { ...ticket, comments, runs, subtickets, messages, waiting_on: waitingOn(db, id) };
+    const job = db.prepare("SELECT * FROM jobs WHERE ticket_id = ? AND status IN ('queued', 'running') ORDER BY enqueued_at DESC LIMIT 1").get(id) ?? null;
+    const lastJob = db.prepare("SELECT * FROM jobs WHERE ticket_id = ? AND status IN ('failed', 'cancelled') ORDER BY finished_at DESC LIMIT 1").get(id) ?? null;
+    const position = job?.status === 'queued'
+      ? Number(db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE status = 'queued' AND (priority < ? OR (priority = ? AND enqueued_at < ?))").get(job.priority, job.priority, job.enqueued_at).n) + 1
+      : null;
+    return { ...ticket, comments, runs, subtickets, messages, waiting_on: waitingOn(db, id), job, queue_position: position, last_failed_job: lastJob };
   }
 
   async function authApi(req, res, user, sub) {
@@ -262,7 +282,7 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
     // Resumen de solo lectura del entorno (se cambia con variables de entorno al arrancar).
     if (resource === 'settings' && req.method === 'GET') {
       if (!isAdmin) throw new HttpError(403, 'Solo para administradores');
-      return send(res, 200, settings);
+      return send(res, 200, { ...settings, queue: jobs.status(), last_backup: lastBackup() });
     }
 
     if (resource === 'projects') {
@@ -325,6 +345,56 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
         project(id);
         return send(res, 200, availableConnectors(db, id));
       }
+    }
+
+    if (resource === 'jobs') {
+      if (!id && req.method === 'GET') {
+        const where = [];
+        const args = [];
+        for (const f of ['status', 'ticket_id']) if (url.searchParams.get(f)) { where.push(`${f} = ?`); args.push(url.searchParams.get(f)); }
+        const limit = Math.min(Number(url.searchParams.get('limit') ?? 50) || 50, 200);
+        return send(res, 200, db.prepare(`SELECT * FROM jobs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY enqueued_at DESC LIMIT ?`).all(...args, limit));
+      }
+      if (id && req.method === 'GET') {
+        const j = jobs.getJob(id);
+        if (!j) throw new HttpError(404, 'Trabajo no encontrado');
+        return send(res, 200, j);
+      }
+    }
+
+    // Copia de seguridad consistente de toda la base de datos (solo admin). Contiene datos sensibles.
+    if (resource === 'backup' && req.method === 'GET') {
+      if (!isAdmin) throw new HttpError(403, 'Solo para administradores');
+      const dir = mkdtempSync(join(tmpdir(), 'teamit-backup-'));
+      const file = backupTo(db, join(dir, 'copia.db'));
+      logEvent(db, { actor: `user:${user.username}`, type: 'backup_downloaded' });
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-disposition': `attachment; filename="${backupName()}"`,
+        'cache-control': 'no-store',
+        ...SECURITY_HEADERS,
+      });
+      const stream = createReadStream(file);
+      stream.pipe(res);
+      stream.on('close', () => rmSync(dir, { recursive: true, force: true }));
+      return undefined;
+    }
+
+    // Avisos en vivo: el panel se actualiza solo cuando cambia algo (otra persona, un agente, la cola).
+    if (resource === 'stream' && req.method === 'GET') {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+        ...SECURITY_HEADERS,
+      });
+      res.write('retry: 3000\n\n');
+      const onEvent = (e) => res.write(`event: change\ndata: ${JSON.stringify(e)}\n\n`);
+      events.on('event', onEvent);
+      const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
+      req.on('close', () => { events.off('event', onEvent); clearInterval(ping); });
+      return undefined;
     }
 
     if (resource === 'experts') {
@@ -462,8 +532,8 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
           res,
           200,
           pid
-            ? db.prepare('SELECT * FROM tickets WHERE project_id = ? ORDER BY created_at DESC').all(pid)
-            : db.prepare('SELECT * FROM tickets ORDER BY created_at DESC').all(),
+            ? db.prepare(`SELECT t.*, ${JOB_STATUS} FROM tickets t WHERE project_id = ? ORDER BY created_at DESC`).all(pid)
+            : db.prepare(`SELECT t.*, ${JOB_STATUS} FROM tickets t ORDER BY created_at DESC`).all(),
         );
       }
       if (!id && req.method === 'POST') {
@@ -543,6 +613,17 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
         ).run(randomUUID(), id, author, text, Date.now());
         return send(res, 201, ticketWithDetail(id));
       }
+      // Cancelar: descarta el trabajo en cola o aborta al agente si esta ejecutandose.
+      if (id && sub === 'cancel' && req.method === 'POST') {
+        ticketWithDetail(id);
+        return send(res, 200, { cancelled: jobs.cancel(id, `user:${user.username}`) });
+      }
+      // En segundo plano (?async=1): encola y responde enseguida. Sin el, espera al resultado.
+      if (id && sub === 'run' && req.method === 'POST' && url.searchParams.get('async') === '1') {
+        ticketWithDetail(id);
+        const { job, existing } = jobs.enqueue(id, `user:${user.username}`);
+        return send(res, 202, { job, existing });
+      }
       if (id && sub === 'run' && req.method === 'POST') {
         const result = await runTicket(db, runtime, id, { fetch: fetchImpl });
         return send(res, 200, { ...result, ticket: ticketWithDetail(id) });
@@ -566,9 +647,10 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
     }
   }
 
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/health' && req.method === 'GET') return send(res, 200, { ok: true });
       if (url.pathname.startsWith('/api/')) {
         // Defensa extra contra CSRF (ademas de SameSite=Strict): en peticiones que cambian datos, el Origin debe ser este servidor.
         const origin = req.headers.origin;
@@ -583,6 +665,7 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
         const [resource, rid] = url.pathname.split('/').filter(Boolean).slice(1);
         if (user && req.method !== 'GET' && resource !== 'auth' && res.statusCode < 400) {
           logEvent(db, { actor: `user:${user.username}`, type: `${resource}.${req.method.toLowerCase()}`, entity_type: resource, entity_id: rid ?? res.auditEntity ?? null });
+          events.emit('event', { type: 'changed', resource, id: rid ?? res.auditEntity ?? null });
         }
         return out;
       }
@@ -594,4 +677,7 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
       send(res, status, { error: status === 500 ? 'Error interno' : err.message });
     }
   });
+  server.worker = jobs;
+  server.bus = events;
+  return server;
 }

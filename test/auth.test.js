@@ -1,6 +1,10 @@
 // Estos tests no tratan de la auditoria: la puerta de auditoria se prueba en audit.test.js.
 process.env.TEAMIT_REQUIRE_AUDIT = '0';
 import { test, before, after } from 'node:test';
+import { writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { openDb, migrate } from '../src/db.js';
 import { seedDefaultTeam } from '../src/seed.js';
@@ -231,4 +235,31 @@ test('auditoria: solo el administrador inicia, exime o cancela; los miembros con
   assert.equal((await a.call('POST', `/api/projects/${p.id}/audit/waive`, { reason: 'Entorno de pruebas aislado' })).status, 200);
   const events = (await a.call('GET', '/api/events?type=audit_waived')).data;
   assert.match(events[0].actor, /^user:ana$/);
+});
+
+test('fiabilidad: salud abierta; flujo en vivo, trabajos y copia de seguridad exigen sesion; la copia solo para admin y sin sesiones', async () => {
+  const anon = client();
+  assert.equal((await anon.call('GET', '/api/health')).data.ok, true);
+  for (const path of ['/api/stream', '/api/jobs', '/api/backup']) assert.equal((await anon.call('GET', path)).status, 401, path);
+  const m = client();
+  await m.login('bea', 'nueva-contrasena-1');
+  assert.equal((await m.call('GET', '/api/jobs')).status, 200);
+  assert.equal((await m.call('GET', '/api/backup')).status, 403);
+  const t = (await m.call('POST', '/api/tickets', { title: 'Cola de miembro', assignee_id: 'docs', priority: 'low' })).data;
+  const q = await m.call('POST', `/api/tickets/${t.id}/run?async=1`);
+  assert.equal(q.status, 202);
+  assert.match(q.data.job.enqueued_by, /^user:bea$/);
+  assert.equal((await m.call('POST', `/api/tickets/${t.id}/cancel`)).status, 200);
+  // el admin descarga la copia y no lleva ninguna sesion
+  const a = client();
+  await a.login('ana');
+  const cookie = (await fetch(base + '/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'ana', password: PASS }) })).headers.get('set-cookie').split(';')[0];
+  const res = await fetch(base + '/api/backup', { headers: { cookie } });
+  assert.equal(res.status, 200);
+  const file = join(tmpdir(), `auth-backup-${Date.now()}.db`);
+  writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+  const copy = new DatabaseSync(file, { readOnly: true });
+  assert.equal(copy.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 0);
+  assert.ok(copy.prepare('SELECT COUNT(*) AS n FROM users').get().n >= 2);
+  copy.close();
 });

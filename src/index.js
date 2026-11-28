@@ -1,11 +1,16 @@
+import { EventEmitter } from 'node:events';
+import { dirname, join } from 'node:path';
 import { openDb, migrate } from './db.js';
 import { seedDefaultTeam } from './seed.js';
-import { getRuntime, startHeartbeat } from './runner.js';
+import { getRuntime, recoverOrphans, startHeartbeat } from './runner.js';
 import { createApp } from './server.js';
+import { createWorker } from './queue.js';
+import { startBackups } from './backups.js';
 import { ensureBootstrapAdmin } from './auth.js';
 import { ensureAuditTeam } from './audit.js';
 
-const db = openDb();
+const dbPath = process.env.TEAMIT_DB ?? 'data/teamit.db';
+const db = openDb(dbPath);
 migrate(db);
 const created = seedDefaultTeam(db);
 if (created) console.log(`Equipo IT creado: ${created} agentes.`);
@@ -13,20 +18,38 @@ if (created) console.log(`Equipo IT creado: ${created} agentes.`);
 ensureAuditTeam(db);
 await ensureBootstrapAdmin(db);
 
+// Si el servidor se cayo a mitad de una ejecucion, se cierran las que quedaron colgadas (y su ticket queda Bloqueado).
+const recovered = recoverOrphans(db);
+if (recovered) console.log(`Recuperadas ${recovered} ejecuciones interrumpidas por el ultimo apagado (sus tickets quedan Bloqueados para que decidas).`);
+
 const runtimeName = process.env.TEAMIT_RUNTIME ?? 'mock';
 const runtime = getRuntime(runtimeName);
 const port = Number(process.env.PORT ?? 3000);
-// Solo en local por defecto: el panel no tiene autenticacion todavia.
 const host = process.env.HOST ?? '127.0.0.1';
+const concurrency = Number(process.env.TEAMIT_CONCURRENCY ?? 3);
+
+const bus = new EventEmitter();
+const worker = createWorker(db, runtime, { bus, concurrency });
+
+// Copias de seguridad automaticas (cada 24 h, se conservan 7). TEAMIT_BACKUP_EVERY_HOURS=0 las desactiva.
+const backups = startBackups(db, {
+  dir: process.env.TEAMIT_BACKUP_DIR ?? join(dirname(dbPath), 'backups'),
+  everyMs: Number(process.env.TEAMIT_BACKUP_EVERY_HOURS ?? 24) * 3_600_000,
+  keep: Number(process.env.TEAMIT_BACKUP_KEEP ?? 7),
+  log: console.log,
+});
 
 if (process.env.TEAMIT_AUTORUN === '1') {
-  startHeartbeat(db, runtime, Number(process.env.TEAMIT_HEARTBEAT_MS ?? 30_000));
+  startHeartbeat(db, worker, Number(process.env.TEAMIT_HEARTBEAT_MS ?? 30_000));
   console.log('Latido automatico activado.');
 }
 
-createApp({
+const server = createApp({
   db,
   runtime,
+  worker,
+  bus,
+  lastBackup: backups.last,
   secureCookie: process.env.TEAMIT_COOKIE_SECURE === '1',
   settings: {
     runtime: runtimeName,
@@ -36,7 +59,26 @@ createApp({
     cookie_secure: process.env.TEAMIT_COOKIE_SECURE === '1',
     audit_required: process.env.TEAMIT_REQUIRE_AUDIT !== '0',
     audit_max_age_days: Number(process.env.TEAMIT_AUDIT_MAX_AGE_DAYS ?? 180),
+    run_timeout_min: Number(process.env.TEAMIT_RUN_TIMEOUT_MIN ?? 10),
+    backups_every_hours: Number(process.env.TEAMIT_BACKUP_EVERY_HOURS ?? 24),
   },
-}).listen(port, host, () => {
-  console.log(`Teamit en http://${host}:${port} (runtime: ${runtimeName})`);
 });
+
+server.listen(port, host, () => {
+  console.log(`Teamit en http://${host}:${port} (runtime: ${runtimeName}, concurrencia: ${concurrency})`);
+});
+
+// Apagado ordenado: aborta lo que esta en marcha (queda registrado como cancelado, no como huerfano) y cierra.
+let closing = false;
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, async () => {
+    if (closing) return;
+    closing = true;
+    console.log(`\nApagando (${sig})...`);
+    await worker.shutdown();
+    backups.stop();
+    server.close();
+    server.closeAllConnections();
+    process.exit(0);
+  });
+}

@@ -55,6 +55,10 @@ export function stats(db, { projectId = null, env = process.env, now = Date.now(
       in_progress: count("SELECT COUNT(*) AS n FROM projects WHERE audit_status = 'in_progress'"),
       open_critical: count("SELECT COUNT(*) AS n FROM audit_findings WHERE kind = 'finding' AND severity IN ('critical', 'high') AND status IN ('open', 'accepted') AND (? IS NULL OR project_id = ?)", projectId, projectId),
     },
+    jobs: {
+      queued: count("SELECT COUNT(*) AS n FROM jobs WHERE status = 'queued'"),
+      running: count("SELECT COUNT(*) AS n FROM jobs WHERE status = 'running'"),
+    },
     pending_consultas: count("SELECT COUNT(*) AS n FROM messages WHERE kind = 'consulta' AND status = 'pending'"),
   };
 }

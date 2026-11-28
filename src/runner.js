@@ -12,13 +12,18 @@ import { resolveConsulta, sendMessages, takeNotices, ticketDepth } from './messa
 import {
   parseBlock, parseDelegation, parseImprovements, parseMemories, parseMessages, parseSkillsUsed, parseSubagents,
 } from './protocol.js';
-import { route } from './router.js';
+import { budgetStatus, route } from './router.js';
 import { learnSkills, matchSkills, skillsLine } from './skills.js';
 import { createSubagents, expireIdleSubagents } from './subagents.js';
 
 export { parseDelegation };
 
 const execFileAsync = promisify(execFile);
+
+// Ejecuciones vivas en ESTE proceso: sirven para cancelarlas y para distinguir una ejecucion en curso de una huerfana.
+const activeRuns = new Set();
+const controllers = new Map(); // runId -> { controller, ticketId }
+const runTimeoutMs = () => Number(process.env.TEAMIT_RUN_TIMEOUT_MIN ?? 10) * 60_000;
 
 /** Runtime de pruebas: no llama a ningun modelo ni gasta tokens. */
 export async function mockRuntime(_prompt, agent, _ctx) {
@@ -46,7 +51,8 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
       ...(ctx.tools?.length ? ['--allowedTools', ctx.tools.join(',')] : []),
     ],
     {
-      timeout: 10 * 60 * 1000,
+      timeout: ctx.timeoutMs ?? runTimeoutMs(),
+      signal: ctx.signal,
       maxBuffer: 10 * 1024 * 1024,
       cwd: projectWorkdir(ctx.project),
       // Solo los secretos de los conectores de ESTE proyecto llegan al agente.
@@ -277,6 +283,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     throw new RunError(err.message, 402);
   }
 
+  const controller = new AbortController();
   const notices = takeNotices(db, agent.id);
   const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket) });
   const runId = randomUUID();
@@ -284,6 +291,8 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills)
      VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)`,
   ).run(runId, ticketId, agent.id, Date.now(), plan.tier, plan.passEffort ? plan.effort : null, plan.complexity, plan.reason, JSON.stringify(skillsHit.map((s) => s.skill)));
+  activeRuns.add(runId);
+  controllers.set(runId, { controller, ticketId });
   touch(db, runId, memories);
   db.prepare("UPDATE tickets SET status = 'in_progress', updated_at = ? WHERE id = ?").run(Date.now(), ticketId);
 
@@ -301,13 +310,20 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       passEffort: plan.passEffort,
       maxBudgetUsd: plan.maxBudgetUsd,
       permissionMode: audit ? 'plan' : undefined,
+      signal: controller.signal,
+      timeoutMs: runTimeoutMs(),
     });
     usage = normUsage(res, prompt);
     output = usage.text;
   } catch (err) {
     ok = false;
-    output = `Error del agente: ${err.message}`;
+    output = controller.signal.aborted
+      ? `Ejecucion cancelada: ${String(controller.signal.reason ?? 'por una persona')}`
+      : `Error del agente: ${err.message}`;
   }
+  // A partir de aqui todo es sincrono hasta guardar el resultado: la ejecucion deja de estar "viva".
+  activeRuns.delete(runId);
+  controllers.delete(runId);
 
   // Protocolo: lo que el agente pide que ocurra a partir de su respuesta.
   const actor = `agent:${agent.id}`;
@@ -395,6 +411,69 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   };
 }
 
+/** Cancela la ejecucion en curso de un ticket (si la hay). Devuelve true si la cancelo. */
+export function cancelRun(ticketId, reason = 'por una persona') {
+  let any = false;
+  for (const { controller, ticketId: t } of controllers.values()) {
+    if (t === ticketId && !controller.signal.aborted) {
+      controller.abort(reason);
+      any = true;
+    }
+  }
+  return any;
+}
+
+/** Aborta todas las ejecuciones vivas (apagado del servidor). Devuelve cuantas. */
+export function abortAll(reason = 'apagado del servidor') {
+  let n = 0;
+  for (const { controller } of controllers.values()) {
+    if (!controller.signal.aborted) { controller.abort(reason); n += 1; }
+  }
+  return n;
+}
+
+export const activeRunCount = () => activeRuns.size;
+
+/**
+ * Recupera ejecuciones huerfanas: filas 'running' que ya no estan vivas en este proceso (el servidor se reinicio,
+ * se cayo o fallo a mitad). Se marcan como falladas, su ticket pasa a "Bloqueado" con una nota (para que decida una
+ * persona en vez de reintentar a ciegas y gastar de nuevo), y si era una consulta se avisa al ticket que esperaba.
+ * Los trabajos de la cola que estaban 'running' tambien se cierran. Devuelve cuantas ejecuciones recupero.
+ */
+export function recoverOrphans(db, now = Date.now()) {
+  const stale = db.prepare("SELECT * FROM runs WHERE status = 'running'").all().filter((r) => !activeRuns.has(r.id));
+  const msg = 'Interrumpida: el servidor se reinicio o se detuvo durante la ejecucion. Revisa el ticket y vuelve a ejecutarlo si procede.';
+  for (const r of stale) {
+    db.prepare("UPDATE runs SET status = 'failed', output = ?, finished_at = ? WHERE id = ?").run(msg, now, r.id);
+    const t = db.prepare('SELECT * FROM tickets WHERE id = ?').get(r.ticket_id);
+    if (!t) continue;
+    if (t.status === 'in_progress') {
+      db.prepare("UPDATE tickets SET status = 'blocked', updated_at = ? WHERE id = ?").run(now, t.id);
+      db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), t.id, r.agent_id, msg, now);
+    }
+    resolveConsulta(db, t.id, false, msg);
+    logEvent(db, { actor: 'system', type: 'run_orphaned', entity_type: 'run', entity_id: r.id, project_id: t.project_id, detail: { ticket: t.id, agent: r.agent_id } });
+  }
+  const liveTickets = new Set([...controllers.values()].map((c) => c.ticketId));
+  const jobs = db.prepare("SELECT id, ticket_id FROM jobs WHERE status = 'running'").all().filter((j) => !liveTickets.has(j.ticket_id));
+  for (const j of jobs) db.prepare("UPDATE jobs SET status = 'failed', error = ?, finished_at = ? WHERE id = ?").run('Interrumpido por reinicio del servidor', now, j.id);
+  return stale.length;
+}
+
+/** Comprueba sin gastar nada si un ticket se puede ejecutar ahora (para que el latido no encole lo que va a fallar). */
+export function runnable(db, ticket, env = process.env) {
+  try {
+    assertCanRun(db, ticket, env);
+  } catch (err) {
+    return { ok: false, reason: err.message };
+  }
+  const agent = db.prepare('SELECT * FROM agents WHERE id = ?').get(ticket.assignee_id);
+  if (!agent || agent.retired_at) return { ok: false, reason: 'agente retirado o inexistente' };
+  const b = budgetStatus(db, agent, ticket.project_id ?? 'general', env);
+  if (b.limited && b.remaining <= 0.0001) return { ok: false, reason: `presupuesto agotado (${b.scope})` };
+  return { ok: true };
+}
+
 /** Mantenimiento sin modelo: decaimiento de memoria y retirada de subagentes inactivos. */
 export function runMaintenance(db, now = Date.now()) {
   const memory = maintainMemory(db, now);
@@ -406,26 +485,35 @@ export function runMaintenance(db, now = Date.now()) {
 }
 
 /**
- * Latido: cada intervalo toma los tickets en "todo" con agente asignado y los ejecuta
- * (como mucho uno por agente y vuelta). Cada 6 horas hace el mantenimiento. Se activa con TEAMIT_AUTORUN=1.
+ * Un paso del latido: recupera ejecuciones huerfanas y encola los tickets "Por hacer" con agente que se pueden
+ * ejecutar. Un ticket cuyo ultimo trabajo fallo hace menos de `backoffMs` no se vuelve a encolar (evita reintentar
+ * sin parar algo que falla). La cola limita la concurrencia y ejecuta como mucho un ticket por agente a la vez.
  */
-export function startHeartbeat(db, runtime, intervalMs = 30_000) {
+export function heartbeatOnce(db, worker, { backoffMs = 5 * 60_000, now = Date.now() } = {}) {
+  recoverOrphans(db, now);
+  const rows = db
+    .prepare("SELECT * FROM tickets WHERE status = 'todo' AND assignee_id IS NOT NULL ORDER BY created_at")
+    .all();
+  let enqueued = 0;
+  for (const t of rows) {
+    if (!runnable(db, t).ok) continue;
+    const failed = db.prepare("SELECT finished_at FROM jobs WHERE ticket_id = ? AND status = 'failed' ORDER BY finished_at DESC LIMIT 1").get(t.id);
+    if (failed && now - failed.finished_at < backoffMs) continue;
+    const r = worker.enqueue(t.id, 'system');
+    if (!r.existing) enqueued += 1;
+  }
+  return enqueued;
+}
+
+/** Latido periodico (TEAMIT_AUTORUN=1): cada 6 horas hace ademas el mantenimiento. */
+export function startHeartbeat(db, worker, intervalMs = 30_000) {
   let lastMaintenance = 0;
-  const tick = async () => {
+  const tick = () => {
     if (Date.now() - lastMaintenance > 6 * 3_600_000) {
       lastMaintenance = Date.now();
       try { runMaintenance(db); } catch { /* el mantenimiento nunca debe parar el latido */ }
     }
-    const rows = db
-      .prepare(
-        `SELECT t.id, t.assignee_id FROM tickets t
-         WHERE t.status = 'todo' AND t.assignee_id IS NOT NULL
-         ORDER BY t.created_at`,
-      )
-      .all();
-    const seen = new Set();
-    const batch = rows.filter((r) => !seen.has(r.assignee_id) && seen.add(r.assignee_id));
-    await Promise.all(batch.map((r) => runTicket(db, runtime, r.id).catch(() => {})));
+    try { heartbeatOnce(db, worker); } catch { /* idem */ }
   };
   const timer = setInterval(tick, intervalMs);
   timer.unref();
