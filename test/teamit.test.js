@@ -1,3 +1,5 @@
+// Estos tests no tratan de la auditoria: la puerta de auditoria se prueba en audit.test.js.
+process.env.TEAMIT_REQUIRE_AUDIT = '0';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb, migrate } from '../src/db.js';

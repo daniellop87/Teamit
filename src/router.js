@@ -22,7 +22,7 @@ export function modelFor(tier, env = process.env) {
 }
 
 /** Puntuacion de complejidad explicable de un trabajo. */
-export function complexity({ ticket, agent, hasReports = false, commentCount = 0, failures = 0, bounced = 0, skillLevel = null }) {
+export function complexity({ ticket, agent, hasReports = false, commentCount = 0, failures = 0, bounced = 0, skillLevel = null, isAudit = false }) {
   let score = 0;
   const why = [];
   const add = (n, text) => { score += n; why.push(`${n > 0 ? '+' : ''}${n} ${text}`); };
@@ -35,6 +35,7 @@ export function complexity({ ticket, agent, hasReports = false, commentCount = 0
   const hard = HARD_WORDS.filter((w) => text.includes(w)).length;
   if (hard >= 3) add(2, 'tema critico/complejo');
   else if (hard >= 1) add(1, 'tema sensible');
+  if (isAudit) add(1, 'auditoria (rigor y evidencias)');
   if (agent.kind === 'expert') add(1, 'experto (verifica fuentes)');
   if (hasReports) add(1, 'planifica y reparte');
   if (commentCount > 6) add(1, 'hilo largo');
@@ -127,10 +128,10 @@ export function budgetStatus(db, agent, projectId, env = process.env, now = Date
  * Elige modelo y esfuerzo para una ejecucion.
  * Devuelve { tier, model, effort, passEffort, complexity, reason, maxBudgetUsd } o lanza si no hay presupuesto.
  */
-export function route(db, { agent, ticket, projectId, hasReports = false, commentCount = 0, skillLevel = null, env = process.env }) {
+export function route(db, { agent, ticket, projectId, hasReports = false, commentCount = 0, skillLevel = null, isAudit = false, env = process.env }) {
   const failures = Number(db.prepare("SELECT COUNT(*) AS n FROM runs WHERE ticket_id = ? AND status = 'failed'").get(ticket.id).n);
   const bounced = Number(db.prepare("SELECT COUNT(*) AS n FROM runs WHERE ticket_id = ? AND outcome = 'bad'").get(ticket.id).n);
-  const cx = complexity({ ticket, agent, hasReports, commentCount, failures, bounced, skillLevel });
+  const cx = complexity({ ticket, agent, hasReports, commentCount, failures, bounced, skillLevel, isAudit });
   const budget = budgetStatus(db, agent, projectId, env);
   const reasons = [`complejidad ${cx.score} (${cx.why.join(', ') || 'base'})`];
 

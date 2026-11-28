@@ -1,3 +1,4 @@
+import { onAuditTicketDone } from './audit.js';
 import { logEvent } from './events.js';
 import { feedbackMemories } from './memory.js';
 import { recordSkillOutcome } from './skills.js';
@@ -28,6 +29,7 @@ export function onTicketStatusChange(db, ticket, oldStatus, newStatus, actor) {
   if (oldStatus === newStatus) return;
   if (newStatus === 'done') {
     applyVerdict(db, ticket.id, true, actor);
+    onAuditTicketDone(db, ticket, actor);
     if (ticket.assignee_id && retireIfFinished(db, ticket.assignee_id)) {
       logEvent(db, { actor: 'system', type: 'subagent_retired', entity_type: 'agent', entity_id: ticket.assignee_id, project_id: ticket.project_id });
     }

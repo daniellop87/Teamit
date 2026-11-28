@@ -1,3 +1,5 @@
+// Estos tests no tratan de la auditoria: la puerta de auditoria se prueba en audit.test.js.
+process.env.TEAMIT_REQUIRE_AUDIT = '0';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb, migrate } from '../src/db.js';
@@ -212,4 +214,21 @@ test('agentes y ajustes: solo el administrador configura', async () => {
   const a = client();
   await a.login('ana');
   assert.equal((await a.call('GET', '/api/settings')).status, 200);
+});
+
+test('auditoria: solo el administrador inicia, exime o cancela; los miembros consultan y gestionan hallazgos', async () => {
+  const a = client();
+  await a.login('ana');
+  const p = (await a.call('POST', '/api/projects', { name: 'Permisos auditoria' })).data;
+  const m = client();
+  await m.login('bea', 'nueva-contrasena-1');
+  for (const sub of ['start', 'waive', 'cancel']) {
+    assert.equal((await m.call('POST', `/api/projects/${p.id}/audit/${sub}`, { reason: 'un motivo largo' })).status, 403, sub);
+  }
+  assert.equal((await m.call('PATCH', `/api/projects/${p.id}`, { origin_notes: 'x' })).status, 403);
+  assert.equal((await m.call('GET', `/api/projects/${p.id}/audit`)).status, 200);
+  assert.equal((await m.call('GET', '/api/findings')).status, 200);
+  assert.equal((await a.call('POST', `/api/projects/${p.id}/audit/waive`, { reason: 'Entorno de pruebas aislado' })).status, 200);
+  const events = (await a.call('GET', '/api/events?type=audit_waived')).data;
+  assert.match(events[0].actor, /^user:ana$/);
 });

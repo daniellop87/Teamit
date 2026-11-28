@@ -50,6 +50,11 @@ export function stats(db, { projectId = null, env = process.env, now = Date.now(
     global_budget_usd_month: env.TEAMIT_BUDGET_USD_MONTH ? Number(env.TEAMIT_BUDGET_USD_MONTH) : null,
     memory: { active: mem('active'), archived: mem('archived'), edges: count('SELECT COUNT(*) AS n FROM memory_edges') },
     subagents: { active: count("SELECT COUNT(*) AS n FROM agents WHERE kind = 'sub' AND retired_at IS NULL"), retired: count("SELECT COUNT(*) AS n FROM agents WHERE kind = 'sub' AND retired_at IS NOT NULL") },
+    audits: {
+      pending: count("SELECT COUNT(*) AS n FROM projects WHERE audit_status = 'pending'"),
+      in_progress: count("SELECT COUNT(*) AS n FROM projects WHERE audit_status = 'in_progress'"),
+      open_critical: count("SELECT COUNT(*) AS n FROM audit_findings WHERE kind = 'finding' AND severity IN ('critical', 'high') AND status IN ('open', 'accepted') AND (? IS NULL OR project_id = ?)", projectId, projectId),
+    },
     pending_consultas: count("SELECT COUNT(*) AS n FROM messages WHERE kind = 'consulta' AND status = 'pending'"),
   };
 }

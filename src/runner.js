@@ -5,6 +5,7 @@ import { resolve, sep } from 'node:path';
 import { availableConnectors, connectorEnv } from './connectors.js';
 import { expertPrompt, webTools } from './experts.js';
 import { createImprovementsFromPlan, deliverImprovement } from './improvements.js';
+import { assertCanRun, auditDigest, ingestAuditBlocks, isAuditKind, isAuditTicket, saveReport } from './audit.js';
 import { logEvent } from './events.js';
 import { createMemory, maintainMemory, memoryLines, retrieve, touch } from './memory.js';
 import { resolveConsulta, sendMessages, takeNotices, ticketDepth } from './messaging.js';
@@ -31,7 +32,8 @@ export async function mockRuntime(_prompt, agent, _ctx) {
  * Devuelve { text, input_tokens, output_tokens, cost_usd } para poder controlar el gasto.
  */
 export async function claudeRuntime(prompt, agent, ctx = {}) {
-  const mode = process.env.TEAMIT_PERMISSION_MODE ?? 'plan';
+  // Las auditorias fuerzan siempre el modo de solo lectura (ctx.permissionMode), sea cual sea el ajuste global.
+  const mode = ctx.permissionMode ?? process.env.TEAMIT_PERMISSION_MODE ?? 'plan';
   const { stdout } = await execFileAsync(
     process.env.TEAMIT_CLAUDE_BIN ?? 'claude',
     [
@@ -98,7 +100,7 @@ export class RunError extends Error {
 const MAX_SUBTICKETS = 10;
 const MAX_DEPTH = 2;
 const MAX_HISTORY = 10; // comentarios que se envian al modelo (ahorra tokens)
-const BLOCK_RE = /```(?:delegar|mejora|memoria|mensaje|subagente|habilidades)[ \t]*\r?\n[\s\S]*?```/gi;
+const BLOCK_RE = /```(?:delegar|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario)[ \t]*\r?\n[\s\S]*?```/gi;
 
 /** Quita los bloques del protocolo del texto que se guarda como comentario. */
 export const stripBlocks = (text) => String(text ?? '').replace(BLOCK_RE, '').trim();
@@ -139,7 +141,7 @@ export function createSubtickets(db, ticket, agent, plan) {
   return created;
 }
 
-function buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn }) {
+function buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines = [] }) {
   const history = comments.length
     ? comments.map((c) => `- ${c.author}: ${String(c.body).slice(0, 2000)}`).join('\n')
     : '(sin comentarios)';
@@ -188,6 +190,7 @@ function buildPrompt({ ticket, comments, reports, project, connectors, agent, me
     ...connectorLines,
     '',
     ...memoryLines(memories),
+    ...auditLines,
     ...(notices.length
       ? ['Avisos de otros agentes:', ...notices.map((n) => `- de ${n.from_agent}: ${n.body.slice(0, 1000)}`), '']
       : []),
@@ -236,6 +239,8 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   if (!ticket) throw new RunError('Ticket no encontrado', 404);
   if (!ticket.assignee_id) throw new RunError('El ticket no tiene agente asignado', 409);
   if (ticket.status === 'done') throw new RunError('El ticket ya esta cerrado', 409);
+  assertCanRun(db, ticket); // proyecto sin auditoria inicial -> no se trabaja
+  const audit = isAuditTicket(db, ticket);
 
   let agent = db.prepare('SELECT * FROM agents WHERE id = ?').get(ticket.assignee_id);
   if (agent.retired_at) throw new RunError(`${agent.name} esta retirado: reasigna el ticket`, 409);
@@ -265,7 +270,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
 
   let plan;
   try {
-    plan = route(db, { agent, ticket, projectId, hasReports: reports.length > 0, commentCount, skillLevel });
+    plan = route(db, { agent, ticket, projectId, hasReports: reports.length > 0, commentCount, skillLevel, isAudit: audit });
   } catch (err) {
     if (!err.budget) throw err;
     logEvent(db, { actor: 'system', type: 'budget_blocked', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { agent: agent.id, reason: err.message }, dedupeMs: 3_600_000 });
@@ -273,7 +278,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   }
 
   const notices = takeNotices(db, agent.id);
-  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn });
+  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket) });
   const runId = randomUUID();
   db.prepare(
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills)
@@ -295,6 +300,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       effort: plan.effort,
       passEffort: plan.passEffort,
       maxBudgetUsd: plan.maxBudgetUsd,
+      permissionMode: audit ? 'plan' : undefined,
     });
     usage = normUsage(res, prompt);
     output = usage.text;
@@ -305,7 +311,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
 
   // Protocolo: lo que el agente pide que ocurra a partir de su respuesta.
   const actor = `agent:${agent.id}`;
-  const made = { subtickets: [], improvements: [], memories: [], messages: [], subagents: [], skills: [] };
+  const made = { subtickets: [], improvements: [], memories: [], messages: [], subagents: [], skills: [], findings: [], inventory: [] };
   if (ok) {
     made.subtickets = createSubtickets(db, ticket, agent, parseDelegation(output));
     for (const id of made.subtickets) logEvent(db, { actor, type: 'delegated', entity_type: 'ticket', entity_id: id, project_id: projectId, detail: { from: ticketId } });
@@ -321,6 +327,13 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
         made.memories.push(r.id);
         logEvent(db, { actor, type: r.merged ? 'memory_reinforced' : 'memory_created', entity_type: 'memory', entity_id: r.id, project_id: projectId });
       }
+    }
+    if (isAuditKind(ticket.kind)) {
+      const got = ingestAuditBlocks(db, { ticket, agent, output });
+      made.findings = got.findings;
+      made.inventory = got.inventory;
+      for (const id of got.findings) logEvent(db, { actor, type: 'finding_created', entity_type: 'finding', entity_id: id, project_id: projectId });
+      saveReport(db, ticket, stripBlocks(output));
     }
     made.skills = learnSkills(db, agent.id, parseSkillsUsed(output));
     const used = parseSkillsUsed(output);
@@ -348,6 +361,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   if (made.messages.length) notes.push(`Mensajes enviados: ${made.messages.map((m) => `${m.kind} a ${m.to}`).join(', ')}.`);
   if (made.subagents.length) notes.push(`Subagentes creados: ${made.subagents.map((s) => s.agent_id).join(', ')}.`);
   if (made.memories.length) notes.push(`Memoria actualizada (${made.memories.length}).`);
+  if (made.findings.length || made.inventory.length) notes.push(`Auditoria: ${made.findings.length} hallazgos/lagunas y ${made.inventory.length} elementos de inventario registrados.`);
   if (notes.length) {
     db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticketId, agent.id, notes.join(' '), now);
   }
@@ -374,6 +388,8 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     memories: made.memories,
     messages: made.messages,
     subagents: made.subagents,
+    findings: made.findings,
+    inventory: made.inventory,
     route: { model: plan.tier, effort: plan.effort, complexity: plan.complexity, reason: plan.reason },
     usage: { input_tokens: usage.input, output_tokens: usage.output, cost_usd: usage.cost },
   };

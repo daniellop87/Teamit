@@ -9,6 +9,8 @@ import {
   dummyVerify, cookieHeader, hashPassword, publicUser, sessionToken, validatePassword, verifyPassword,
 } from './auth.js';
 import { AgentError, createAgent, validateAgent } from './agents.js';
+import { AuditError, assertCanClose, publicProject } from './audit.js';
+import { auditApi } from './api_audit.js';
 import { logEvent } from './events.js';
 import { onTicketStatusChange } from './learning.js';
 import { learningApi } from './api_learning.js';
@@ -215,6 +217,7 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
     {
       const helpers = { send, readJson, HttpError };
       if (await learningApi({ db, req, res, url, user, parts, env: process.env, h: helpers })) return undefined;
+      if (await auditApi({ db, req, res, url, user, parts, env: process.env, h: helpers })) return undefined;
     }
 
     if (resource === 'agents') {
@@ -277,6 +280,11 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
           if (b !== null && (!Number.isFinite(b) || b < 0 || b > 1_000_000)) throw new HttpError(400, 'budget_usd_month debe ser un numero >= 0 o null');
           out.budget_usd_month = b;
         }
+        if ('origin_type' in body) {
+          if (!['existing', 'new'].includes(body.origin_type)) throw new HttpError(400, 'origin_type debe ser "existing" o "new"');
+          out.origin_type = body.origin_type;
+        }
+        if ('origin_notes' in body) out.origin_notes = String(body.origin_notes ?? '').slice(0, 10000);
         if ('workdir' in body) {
           const w = body.workdir;
           if (w !== null && (typeof w !== 'string' || !/^[\w.-]+(\/[\w.-]+)*$/.test(w) || w.split('/').includes('..'))) {
@@ -287,7 +295,7 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
         return out;
       };
       if (!id && req.method === 'GET') {
-        return send(res, 200, db.prepare('SELECT * FROM projects ORDER BY created_at, id').all());
+        return send(res, 200, db.prepare('SELECT * FROM projects ORDER BY created_at, id').all().map((p) => publicProject(p)));
       }
       if (!id && req.method === 'POST') {
         const f = fields(await readJson(req), null);
@@ -295,10 +303,13 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
         db.prepare('INSERT INTO projects (id, name, description, workdir, created_at) VALUES (?, ?, ?, ?, ?)').run(
           pid, f.name, f.description ?? '', f.workdir ?? null, Date.now(),
         );
-        if ('budget_usd_month' in f) db.prepare('UPDATE projects SET budget_usd_month = ? WHERE id = ?').run(f.budget_usd_month, pid);
-        return send(res, 201, project(pid));
+        for (const k of ['budget_usd_month', 'origin_type', 'origin_notes']) {
+          if (k in f) db.prepare(`UPDATE projects SET ${k} = ? WHERE id = ?`).run(f[k], pid);
+        }
+        logEvent(db, { actor: `user:${user.username}`, type: 'project_created_pending_audit', entity_type: 'project', entity_id: pid, project_id: pid });
+        return send(res, 201, publicProject(project(pid)));
       }
-      if (id && !sub && req.method === 'GET') return send(res, 200, project(id));
+      if (id && !sub && req.method === 'GET') return send(res, 200, publicProject(project(id)));
       if (id && !sub && req.method === 'PATCH') {
         const cur = project(id);
         const f = fields(await readJson(req), cur);
@@ -307,7 +318,7 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
         db.prepare(`UPDATE projects SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(
           ...keys.map((k) => f[k]), id,
         );
-        return send(res, 200, project(id));
+        return send(res, 200, publicProject(project(id)));
       }
       // Conectores efectivos del proyecto: compartidos + propios.
       if (id && sub === 'connectors' && req.method === 'GET') {
@@ -479,6 +490,7 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
       if (id && !sub && req.method === 'PATCH') {
         const before = ticketWithDetail(id);
         const body = await readJson(req);
+        if ('status' in body) assertCanClose(db, before, body.status);
         const sets = [];
         const values = [];
         if ('title' in body) {
@@ -577,7 +589,7 @@ export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = fals
       if (req.method !== 'GET') throw new HttpError(405, 'Metodo no permitido');
       return await staticFile(req, res, url);
     } catch (err) {
-      const status = err instanceof HttpError || err instanceof RunError || err instanceof ConnectorError || err instanceof AuthError || err instanceof AgentError || err instanceof ExpertError ? err.status : 500;
+      const status = err instanceof HttpError || err instanceof RunError || err instanceof ConnectorError || err instanceof AuthError || err instanceof AuditError || err instanceof AgentError || err instanceof ExpertError ? err.status : 500;
       if (status === 500) console.error(err);
       send(res, status, { error: status === 500 ? 'Error interno' : err.message });
     }
