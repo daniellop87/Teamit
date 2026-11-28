@@ -42,13 +42,36 @@
   .comment b { color: var(--accent); }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
   .err { color: var(--bad); }
+  nav { margin-left: auto; display: flex; gap: 6px; }
+  nav button { background: var(--panel); color: var(--text); border-color: var(--line); }
+  nav button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+  form.review { display: grid; gap: 8px; margin-bottom: 14px; }
+  form.review .two { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+  @media (max-width: 700px) { form.review .two { grid-template-columns: 1fr; } }
+  form.review textarea.design { min-height: 200px; font-family: ui-monospace, monospace; font-size: 13px; }
+  .reviews li { list-style: none; padding: 8px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 6px; cursor: pointer; display: flex; gap: 8px; align-items: center; }
+  .reviews { padding: 0; margin: 0; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; color: #fff; background: var(--muted); }
+  .badge.approve { background: var(--ok); } .badge.approve_with_changes { background: var(--warn); } .badge.reject { background: var(--bad); }
+  .badge.critical { background: var(--bad); } .badge.high { background: #e8590c; } .badge.medium { background: var(--warn); } .badge.low { background: #3b82c4; }
+  .scores { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 10px 0; }
+  .score { background: var(--bg); border-radius: 8px; padding: 8px; }
+  .score b { font-size: 22px; } .score small { display: block; color: var(--muted); }
+  .bar { height: 6px; background: var(--line); border-radius: 3px; margin-top: 4px; } .bar i { display: block; height: 100%; border-radius: 3px; background: var(--ok); }
+  .finding { border-top: 1px solid var(--line); padding: 8px 0; }
+  .finding p { margin: 4px 0; } .finding .rec { color: var(--muted); }
+  .tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 8px; padding: 0 6px; }
+  ul.plain { margin: 4px 0; padding-left: 18px; }
 </style>
 </head>
 <body>
-<header><h1>Teamit</h1><span>Tu equipo de IT hecho de agentes</span></header>
+<header><h1>Teamit</h1><span>Tu equipo de IT hecho de agentes</span>
+  <nav><button id="navTickets" class="on">Tickets</button><button id="navReviews">Evaluar diseño</button></nav>
+</header>
 <main>
   <section><h2>Equipo</h2><div id="team"></div></section>
   <div style="min-width:0">
+   <div id="viewTickets">
     <section>
       <h2>Tickets</h2>
       <form class="new" id="newTicket">
@@ -64,6 +87,26 @@
       <div class="board" id="board"></div>
     </section>
     <section id="detail"></section>
+   </div>
+   <div id="viewReviews" style="display:none">
+    <section>
+      <h2>Evaluar un diseño</h2>
+      <p style="margin-top:0;color:var(--muted)">Pega un diseño (texto, Markdown, Terraform, diagrama como código…). Cinco especialistas lo revisan: seguridad, coste, arquitectura, fiabilidad e infraestructura.</p>
+      <form class="review" id="newReview">
+        <input name="title" placeholder="Nombre del diseño" required maxlength="200">
+        <textarea name="content" class="design" placeholder="Describe o pega el diseño completo: componentes, flujos de datos, usuarios, requisitos…" required minlength="20"></textarea>
+        <div class="two">
+          <input name="budget_monthly" type="number" min="0" step="1" placeholder="Presupuesto mensual (opcional)">
+          <input name="currency" value="EUR" maxlength="3" aria-label="Moneda">
+          <button>Evaluar</button>
+        </div>
+        <textarea name="context_notes" placeholder="Contexto opcional: sector, normativa aplicable (RGPD, ENS…), criticidad, licencias que ya tenéis…" maxlength="5000"></textarea>
+      </form>
+      <div class="err" id="reviewError"></div>
+      <ul class="reviews" id="reviewList"></ul>
+    </section>
+    <section id="reviewDetail" style="margin-top:16px;display:none"></section>
+   </div>
   </div>
 </main>
 <script>
@@ -165,6 +208,88 @@ $('#newTicket').addEventListener('submit', async (e) => {
     const t = await api('tickets', { method: 'POST', body: { title: f.get('title'), priority: f.get('priority'), assignee_id: f.get('assignee_id') || null } });
     e.target.reset(); await load(); await openTicket(t.id);
   } catch (err) { fail(err); }
+});
+
+const VERDICT = { approve: 'Aprobado', approve_with_changes: 'Aprobado con cambios', reject: 'Rechazado' };
+const SEV = { critical: 'Crítico', high: 'Alto', medium: 'Medio', low: 'Bajo', info: 'Info' };
+const DIM = { security: 'Seguridad', cost: 'Coste y precio', architecture: 'Arquitectura', reliability: 'Fiabilidad y continuidad', infrastructure: 'Infraestructura y redes' };
+const SOURCE = { heuristic: 'regla automática', rule: 'regla de presupuesto' };
+let openReview = null, pollTimer = null;
+
+function showView(name) {
+  $('#viewTickets').style.display = name === 'tickets' ? '' : 'none';
+  $('#viewReviews').style.display = name === 'reviews' ? '' : 'none';
+  $('#navTickets').classList.toggle('on', name === 'tickets');
+  $('#navReviews').classList.toggle('on', name === 'reviews');
+  if (name === 'reviews') loadReviews().catch((e) => { $('#reviewError').textContent = e.message; });
+}
+$('#navTickets').addEventListener('click', () => showView('tickets'));
+$('#navReviews').addEventListener('click', () => showView('reviews'));
+
+const money = (n, cur) => new Intl.NumberFormat('es-ES', { style: 'currency', currency: cur, maximumFractionDigits: 0 }).format(n);
+
+async function loadReviews() {
+  const list = await api('reviews');
+  const ul = $('#reviewList'); ul.replaceChildren();
+  for (const r of list) {
+    const badge = r.status === 'running' ? el('span', { class: 'badge' }, 'Evaluando…')
+      : r.status === 'failed' ? el('span', { class: 'badge reject' }, 'Fallida')
+      : el('span', { class: 'badge ' + r.verdict }, VERDICT[r.verdict]);
+    ul.append(el('li', { onclick: () => showReview(r.id) }, badge, r.title,
+      el('small', { style: 'margin-left:auto;color:var(--muted)' }, r.overall_score == null ? '' : r.overall_score + '/100')));
+  }
+  clearTimeout(pollTimer);
+  if (list.some((r) => r.status === 'running') || (openReview && openReview.status === 'running')) {
+    pollTimer = setTimeout(async () => { await loadReviews().catch(() => {}); if (openReview) await showReview(openReview.id); }, 2500);
+  }
+}
+
+async function showReview(id) {
+  const r = await api('reviews/' + id); openReview = r;
+  const box = $('#reviewDetail'); box.style.display = 'block'; box.replaceChildren();
+  box.append(el('h2', {}, 'Resultado'), el('h3', { style: 'margin:0 0 6px' }, r.title));
+  if (r.status === 'running') box.append(el('p', {}, 'Los especialistas están revisando el diseño…'));
+  if (r.verdict) box.append(el('div', { class: 'row' }, el('span', { class: 'badge ' + r.verdict }, VERDICT[r.verdict]),
+    r.overall_score == null ? '' : el('b', {}, r.overall_score + '/100'),
+    el('a', { href: `/api/reviews/${r.id}/report.md`, target: '_blank' }, 'Informe en Markdown')));
+  if (r.incomplete) box.append(el('p', { class: 'err' }, 'Alguna dimensión no se pudo evaluar; el veredicto es provisional.'));
+  if (r.summary) box.append(el('p', {}, r.summary));
+  const scores = el('div', { class: 'scores' });
+  for (const d of r.dimensions) {
+    const bar = el('div', { class: 'bar' }, el('i', { style: `width:${d.score ?? 0}%` }));
+    scores.append(el('div', { class: 'score' }, DIM[d.dimension], el('br'),
+      el('b', {}, d.status === 'running' ? '…' : d.score ?? 'n/d'),
+      el('small', {}, d.status === 'failed' ? 'No evaluada: ' + d.error : d.agent_id), bar));
+  }
+  box.append(scores);
+  if (r.cost) {
+    const c = r.cost;
+    box.append(el('h3', {}, 'Coste estimado'),
+      el('p', {}, `${money(c.monthly_low, c.currency)} – ${money(c.monthly_high, c.currency)} al mes (confianza ${c.confidence})` +
+        (r.budget_monthly != null ? ` · presupuesto ${money(r.budget_monthly, r.currency)}` : '')));
+    for (const [title, items] of [['Supuestos', c.assumptions], ['Lo que más pesa', c.drivers], ['Posibles ahorros', c.savings]]) {
+      if (items.length) box.append(el('strong', {}, title), el('ul', { class: 'plain' }, ...items.map((i) => el('li', {}, i))));
+    }
+  }
+  if (r.findings.length) box.append(el('h3', {}, 'Hallazgos'));
+  for (const f of r.findings) {
+    box.append(el('div', { class: 'finding' },
+      el('span', { class: 'badge ' + f.severity }, SEV[f.severity]), ' ', el('b', {}, f.title), ' ',
+      el('span', { class: 'tag' }, DIM[f.dimension]), ' ', f.source !== 'agent' ? el('span', { class: 'tag' }, SOURCE[f.source]) : '',
+      f.detail ? el('p', {}, f.detail) : '', f.recommendation ? el('p', { class: 'rec' }, 'Recomendación: ' + f.recommendation) : ''));
+  }
+}
+
+$('#newReview').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('#reviewError').textContent = '';
+  const f = new FormData(e.target);
+  const body = { title: f.get('title'), content: f.get('content'), currency: f.get('currency') || 'EUR', context_notes: f.get('context_notes') };
+  if (f.get('budget_monthly')) body.budget_monthly = Number(f.get('budget_monthly'));
+  try {
+    const r = await api('reviews', { method: 'POST', body });
+    e.target.reset(); e.target.currency.value = 'EUR';
+    await loadReviews(); await showReview(r.id);
+  } catch (err) { $('#reviewError').textContent = err.message; }
 });
 
 load().catch(fail);

@@ -2,11 +2,14 @@ import { openDb, migrate } from './db.js';
 import { seedDefaultTeam } from './seed.js';
 import { getRuntime, startHeartbeat } from './runner.js';
 import { createApp } from './server.js';
+import { recoverOrphanReviews } from './review/engine.js';
 
 const db = openDb();
 migrate(db);
 const created = seedDefaultTeam(db);
-if (created) console.log(`Equipo IT creado: ${created} agentes.`);
+if (created) console.log(`Agentes creados: ${created}.`);
+const orphans = recoverOrphanReviews(db);
+if (orphans) console.log(`Evaluaciones interrumpidas por un reinicio: ${orphans}.`);
 
 const runtimeName = process.env.TEAMIT_RUNTIME ?? 'mock';
 const runtime = getRuntime(runtimeName);

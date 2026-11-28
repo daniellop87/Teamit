@@ -28,6 +28,22 @@ export const DEFAULT_TEAM = [
     role: 'Responsable del Service Desk. Triajeas incidencias, asignas severidad y controlas los tiempos de respuesta.',
   },
   {
+    id: 'arquitecto',
+    name: 'Arquitecto',
+    title: 'Arquitecto de soluciones',
+    department: 'direccion',
+    manager_id: 'it-manager',
+    role: 'Arquitecto de soluciones. Evaluas disenos tecnicos: encaje con los requisitos, escalabilidad, acoplamiento, mantenibilidad, dependencia de proveedor y estandares.',
+  },
+  {
+    id: 'finops',
+    name: 'FinOps',
+    title: 'Analista de costes y licenciamiento (FinOps)',
+    department: 'direccion',
+    manager_id: 'it-manager',
+    role: 'Analista de costes y licenciamiento. Estimas el coste mensual y el TCO con rangos y supuestos explicitos, detectas sobrecostes y propones ahorros. Nunca inventas precios exactos.',
+  },
+  {
     id: 'sysadmin',
     name: 'Sysadmin',
     title: 'Administrador de sistemas Windows/Linux',
@@ -93,17 +109,19 @@ export const DEFAULT_TEAM = [
   },
 ];
 
-/** Crea el equipo por defecto solo si la tabla de agentes esta vacia. Devuelve cuantos agentes creo. */
+/** Anade los agentes por defecto que falten (por id). Devuelve cuantos creo. */
 export function seedDefaultTeam(db) {
-  const { n } = db.prepare('SELECT COUNT(*) AS n FROM agents').get();
-  if (Number(n) > 0) return 0;
+  const exists = db.prepare('SELECT 1 AS x FROM agents WHERE id = ?');
   const insert = db.prepare(
     `INSERT INTO agents (id, name, title, department, manager_id, system_prompt, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
   );
   const now = Date.now();
+  let created = 0;
   for (const a of DEFAULT_TEAM) {
+    if (exists.get(a.id)) continue;
     insert.run(a.id, a.name, a.title, a.department, a.manager_id, prompt(a.role), now);
+    created++;
   }
-  return DEFAULT_TEAM.length;
+  return created;
 }

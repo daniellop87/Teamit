@@ -5,7 +5,35 @@ import { randomUUID } from 'node:crypto';
 const execFileAsync = promisify(execFile);
 
 /** Runtime de pruebas: no llama a ningun modelo ni gasta tokens. */
-export async function mockRuntime(_prompt, agent) {
+export async function mockRuntime(prompt, agent) {
+  const dim = prompt.match(/\[\[DIMENSION:(\w+)\]\]/);
+  if (dim) {
+    const out = {
+      score: 85,
+      summary: `[mock] ${agent.name} ha revisado la dimension ${dim[1]}.`,
+      findings: [
+        {
+          severity: 'low',
+          title: `Revision simulada (${dim[1]})`,
+          detail: 'Respuesta de ejemplo del runtime mock; no es una evaluacion real.',
+          recommendation: 'Configura TEAMIT_RUNTIME=claude para obtener una evaluacion real.',
+        },
+      ],
+    };
+    if (dim[1] === 'cost') {
+      out.cost = {
+        monthly_low: 100,
+        monthly_high: 300,
+        currency: 'EUR',
+        confidence: 'low',
+        assumptions: ['Estimacion simulada'],
+        drivers: ['Computo'],
+        savings: [],
+      };
+    }
+    return JSON.stringify(out);
+  }
+  if (prompt.startsWith('[[SUMMARY]]')) return '[mock] Resumen ejecutivo simulado de la evaluacion.';
   return `[mock] ${agent.name} ha revisado el ticket. Configura TEAMIT_RUNTIME=claude para usar agentes reales.`;
 }
 

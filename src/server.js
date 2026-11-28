@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { dirname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RunError, runTicket } from './runner.js';
+import { createReview, getReview, listReviews, reportMarkdown, runReview } from './review/engine.js';
 
 const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const STATUSES = ['backlog', 'todo', 'in_progress', 'review', 'done', 'blocked'];
@@ -23,12 +24,17 @@ function send(res, status, body) {
   res.end(data);
 }
 
+function sendText(res, status, body, type) {
+  res.writeHead(status, { 'content-type': type });
+  res.end(body);
+}
+
 async function readJson(req) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 1_000_000) throw new HttpError(413, 'Cuerpo demasiado grande');
+    if (size > 2_000_000) throw new HttpError(413, 'Cuerpo demasiado grande');
     chunks.push(chunk);
   }
   if (!chunks.length) return {};
@@ -141,6 +147,25 @@ export function createApp({ db, runtime }) {
       if (id && sub === 'run' && req.method === 'POST') {
         const result = await runTicket(db, runtime, id);
         return send(res, 200, { ...result, ticket: ticketWithDetail(id) });
+      }
+    }
+
+    if (resource === 'reviews') {
+      if (!id && req.method === 'GET') return send(res, 200, listReviews(db));
+      if (!id && req.method === 'POST') {
+        const reviewId = createReview(db, await readJson(req));
+        runReview(db, runtime, reviewId).catch((err) => console.error(err));
+        return send(res, 202, getReview(db, reviewId));
+      }
+      if (id && !sub && req.method === 'GET') {
+        const review = getReview(db, id);
+        if (!review) throw new HttpError(404, 'Evaluacion no encontrada');
+        return send(res, 200, review);
+      }
+      if (id && sub === 'report.md' && req.method === 'GET') {
+        const review = getReview(db, id);
+        if (!review) throw new HttpError(404, 'Evaluacion no encontrada');
+        return sendText(res, 200, reportMarkdown(review), 'text/markdown; charset=utf-8');
       }
     }
 
