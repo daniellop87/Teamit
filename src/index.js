@@ -2,11 +2,14 @@ import { openDb, migrate } from './db.js';
 import { seedDefaultTeam } from './seed.js';
 import { getRuntime, startHeartbeat } from './runner.js';
 import { createApp } from './server.js';
+import { ensureBootstrapAdmin } from './auth.js';
 
 const db = openDb();
 migrate(db);
 const created = seedDefaultTeam(db);
 if (created) console.log(`Equipo IT creado: ${created} agentes.`);
+
+await ensureBootstrapAdmin(db);
 
 const runtimeName = process.env.TEAMIT_RUNTIME ?? 'mock';
 const runtime = getRuntime(runtimeName);
@@ -19,6 +22,6 @@ if (process.env.TEAMIT_AUTORUN === '1') {
   console.log('Latido automatico activado.');
 }
 
-createApp({ db, runtime }).listen(port, host, () => {
+createApp({ db, runtime, secureCookie: process.env.TEAMIT_COOKIE_SECURE === '1' }).listen(port, host, () => {
   console.log(`Teamit en http://${host}:${port} (runtime: ${runtimeName})`);
 });

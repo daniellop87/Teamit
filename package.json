@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node src/index.js",
+    "user": "node --no-warnings src/cli.js",
     "test": "node --test --no-warnings test/*.test.js"
   }
 }

@@ -42,16 +42,39 @@
   .comment b { color: var(--accent); }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
   .err { color: var(--bad); }
+  body.member .admin-only { display: none !important; }
 </style>
 </head>
 <body>
 <header><h1>Teamit</h1><span>Tu equipo de IT hecho de agentes</span>
   <span style="margin-left:auto">Proyecto</span><select id="project"></select>
-  <button class="secondary" id="newProject">+ Proyecto</button></header>
-<main>
+  <button class="secondary admin-only" id="newProject">+ Proyecto</button>
+  <span id="who"></span><button class="secondary" id="pwBtn">Contrasena</button><button class="secondary" id="logout">Salir</button></header>
+<div id="login" style="display:none;max-width:340px;margin:60px auto;padding:0 16px">
+  <section>
+    <h2>Iniciar sesion</h2>
+    <form id="loginForm" style="display:grid;gap:8px">
+      <input name="username" placeholder="Usuario" autocomplete="username" required>
+      <input name="password" type="password" placeholder="Contrasena" autocomplete="current-password" required>
+      <button>Entrar</button>
+      <div class="err" id="loginError"></div>
+    </form>
+  </section>
+</div>
+<main id="app" style="display:none">
   <div style="min-width:0">
   <section><h2>Equipo</h2><div id="team"></div></section>
-  <section style="margin-top:16px">
+  <section style="margin-top:16px" class="admin-only">
+    <h2>Usuarios</h2>
+    <div id="users"></div>
+    <form id="newUser" style="display:grid;gap:8px;margin-top:8px">
+      <input name="username" placeholder="Usuario" required>
+      <input name="password" type="password" placeholder="Contrasena (min. 12 caracteres)" minlength="12" autocomplete="new-password" required>
+      <select name="role"><option value="member">Miembro (trabaja con tickets)</option><option value="admin">Administrador (configura)</option></select>
+      <button>Crear usuario</button>
+    </form>
+  </section>
+  <section style="margin-top:16px" class="admin-only">
     <h2>Anadir experto</h2>
     <form id="newExpert" style="display:grid;gap:8px">
       <input name="name" placeholder="Nombre (p. ej. Experto PostgreSQL)" required maxlength="100">
@@ -88,7 +111,7 @@
       <h2>Conectores</h2>
       <p style="color:var(--muted);margin-top:0">Compartidos: los ven todos los proyectos. De proyecto: solo el proyecto elegido. El secreto es el <i>nombre</i> de una variable de entorno, nunca el valor.</p>
       <div id="connectors"></div>
-      <form class="new" id="newConnector" style="grid-template-columns:1fr 1fr 1fr 1fr auto">
+      <form class="new admin-only" id="newConnector" style="grid-template-columns:1fr 1fr 1fr 1fr auto">
         <input name="name" placeholder="Nombre (p. ej. BookStack)" required maxlength="100">
         <input name="type" placeholder="Tipo (m365, bookstack...)" required maxlength="50">
         <select name="scope"><option value="shared">Compartido (todos los proyectos)</option><option value="project">Solo este proyecto</option></select>
@@ -116,6 +139,7 @@ function el(tag, props = {}, ...kids) {
 async function api(path, opts = {}) {
   const r = await fetch('/api/' + path, { headers: { 'content-type': 'application/json' }, ...opts, body: opts.body && JSON.stringify(opts.body) });
   const data = await r.json();
+  if (r.status === 401 && !path.startsWith('auth/')) { showLogin(); throw new Error(data.error || 'Sesion caducada'); }
   if (!r.ok) throw new Error(data.error || 'Error');
   return data;
 }
@@ -188,13 +212,13 @@ function renderConnectors() {
   const box = $('#connectors'); box.replaceChildren();
   if (!connectors.length) box.append(el('p', {}, 'Sin conectores.'));
   for (const c of connectors) {
-    const scope = el('select', { onchange: (e) => setScope(c, e.target.value) },
+    const scope = el('select', { class: 'admin-only', onchange: (e) => setScope(c, e.target.value) },
       el('option', { value: 'shared', selected: c.scope === 'shared' }, 'Compartido'),
       el('option', { value: 'project', selected: c.scope === 'project' }, 'Solo ' + (projects.find((p) => p.id === (c.project_id || projectId)) || {}).name));
     box.append(el('div', { class: 'row' },
       el('b', {}, c.name), el('small', {}, c.type + (c.secret_env ? ' · ' + c.secret_env : '')), scope,
-      el('label', {}, el('input', { type: 'checkbox', checked: c.enabled, onchange: (e) => patchConnector(c.id, { enabled: e.target.checked }) }), ' activo'),
-      el('button', { class: 'secondary', onclick: () => delConnector(c) }, 'Borrar')));
+      el('label', { class: 'admin-only' }, el('input', { type: 'checkbox', checked: c.enabled, onchange: (e) => patchConnector(c.id, { enabled: e.target.checked }) }), ' activo'),
+      el('button', { class: 'secondary admin-only', onclick: () => delConnector(c) }, 'Borrar')));
   }
 }
 async function patchConnector(id, body) { try { await api('connectors/' + id, { method: 'PATCH', body }); await load(); } catch (e) { fail(e); } }
@@ -244,7 +268,7 @@ async function load() {
   projects = await api('projects');
   if (!projects.some((p) => p.id === projectId)) projectId = 'general';
   [agents, tickets, connectors, improvements] = await Promise.all([api('agents'), api('tickets?project_id=' + projectId), api('connectors?project_id=' + projectId), api('improvements?project_id=' + projectId)]);
-  renderProjects(); renderConnectors(); renderImprovements(); renderTeam(); renderBoard();
+  renderProjects(); renderConnectors(); renderImprovements(); renderUsers().catch(() => {}); renderTeam(); renderBoard();
   const sel = document.querySelector('#newTicket [name=assignee_id]');
   if (!sel.options.length) {
     sel.append(el('option', { value: '' }, 'Sin asignar'));
@@ -261,7 +285,50 @@ $('#newTicket').addEventListener('submit', async (e) => {
   } catch (err) { fail(err); }
 });
 
-load().catch(fail);
+let me = null;
+function showLogin() { me = null; $('#app').style.display = 'none'; $('#login').style.display = 'block'; document.querySelector('header').style.visibility = 'hidden'; }
+async function showApp(user) {
+  me = user; document.body.classList.toggle('member', user.role !== 'admin');
+  $('#login').style.display = 'none'; $('#app').style.display = ''; document.querySelector('header').style.visibility = '';
+  $('#who').textContent = user.username + ' (' + (user.role === 'admin' ? 'admin' : 'miembro') + ')';
+  await load();
+}
+$('#loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('#loginError').textContent = '';
+  const f = new FormData(e.target);
+  try { const r = await api('auth/login', { method: 'POST', body: { username: f.get('username'), password: f.get('password') } }); e.target.reset(); await showApp(r.user); }
+  catch (err) { $('#loginError').textContent = err.message; }
+});
+$('#logout').addEventListener('click', async () => { await api('auth/logout', { method: 'POST' }).catch(() => {}); showLogin(); });
+$('#pwBtn').addEventListener('click', async () => {
+  const current = prompt('Contrasena actual'); if (!current) return;
+  const nw = prompt('Contrasena nueva (min. 12 caracteres)'); if (!nw) return;
+  try { await api('auth/password', { method: 'POST', body: { current, new: nw } }); alert('Contrasena cambiada. Se han cerrado tus otras sesiones.'); } catch (e) { fail(e); }
+});
+async function renderUsers() {
+  if (!me || me.role !== 'admin') return;
+  const users = await api('users'); const box = $('#users'); box.replaceChildren();
+  for (const u of users) {
+    const role = el('select', { onchange: (e) => patchUser(u.id, { role: e.target.value }) },
+      el('option', { value: 'member', selected: u.role === 'member' }, 'Miembro'), el('option', { value: 'admin', selected: u.role === 'admin' }, 'Admin'));
+    box.append(el('div', { class: 'row' }, el('b', {}, u.username), role,
+      el('label', {}, el('input', { type: 'checkbox', checked: !u.disabled, onchange: (e) => patchUser(u.id, { disabled: !e.target.checked }) }), ' activo'),
+      el('button', { class: 'secondary', onclick: () => resetPw(u) }, 'Nueva contrasena'),
+      el('button', { class: 'secondary', onclick: () => delUser(u) }, 'Borrar')));
+  }
+}
+async function patchUser(id, body) { try { await api('users/' + id, { method: 'PATCH', body }); } catch (e) { fail(e); } await renderUsers(); }
+async function resetPw(u) { const p = prompt('Nueva contrasena para ' + u.username + ' (min. 12 caracteres)'); if (p) await patchUser(u.id, { password: p }); }
+async function delUser(u) { if (!confirm('Borrar el usuario ' + u.username + '?')) return; try { await api('users/' + u.id, { method: 'DELETE' }); } catch (e) { fail(e); } await renderUsers(); }
+$('#newUser').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('#error').textContent = '';
+  const f = new FormData(e.target);
+  try { await api('users', { method: 'POST', body: { username: f.get('username'), password: f.get('password'), role: f.get('role') } }); e.target.reset(); await renderUsers(); } catch (err) { fail(err); }
+});
+
+(async () => {
+  try { const r = await api('auth/me'); await showApp(r.user); await renderUsers(); } catch { showLogin(); }
+})();
 </script>
 </body>
 </html>

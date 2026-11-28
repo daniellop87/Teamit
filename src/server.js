@@ -4,6 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { dirname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RunError, runTicket } from './runner.js';
+import {
+  AuthError, ROLES, createLimiter, createSession, createUser, currentUser, destroySession, destroyUserSessions,
+  dummyVerify, cookieHeader, hashPassword, publicUser, sessionToken, validatePassword, verifyPassword,
+} from './auth.js';
 import { ExpertError, createExpert, publicAgent, validateExpert } from './experts.js';
 import {
   IMPROVEMENT_STATUSES, createImprovement, deliverImprovement, publicImprovement,
@@ -22,9 +26,22 @@ class HttpError extends Error {
   }
 }
 
-function send(res, status, body) {
+const SECURITY_HEADERS = {
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'no-referrer',
+  'content-security-policy':
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+};
+
+function send(res, status, body, headers = {}) {
   const data = JSON.stringify(body);
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    ...SECURITY_HEADERS,
+    ...headers,
+  });
   res.end(data);
 }
 
@@ -51,7 +68,16 @@ function requireText(value, field, max) {
 }
 
 /** Crea el servidor HTTP (API + panel). No lo arranca: lo hace quien lo llama. */
-export function createApp({ db, runtime, fetch: fetchImpl }) {
+// Rutas de configuracion: solo administradores (lectura abierta a todos los usuarios, salvo usuarios).
+const ADMIN_RESOURCES = new Set(['projects', 'connectors', 'experts', 'agents']);
+
+/**
+ * `insecureNoAuth` solo existe para los tests: index.js nunca lo activa.
+ * `secureCookie` marca la cookie como Secure (ponlo si el panel va detras de HTTPS).
+ */
+export function createApp({ db, runtime, fetch: fetchImpl, insecureNoAuth = false, secureCookie = false }) {
+  const limiter = createLimiter({ max: 5 });
+  const ipLimiter = createLimiter({ max: 30 });
   const agentExists = (id) => !!db.prepare('SELECT 1 AS x FROM agents WHERE id = ?').get(id);
 
   function ticketWithDetail(id) {
@@ -67,9 +93,113 @@ export function createApp({ db, runtime, fetch: fetchImpl }) {
     return { ...ticket, comments, runs, subtickets };
   }
 
-  async function api(req, res, url) {
+  async function authApi(req, res, user, sub) {
+    const ip = req.socket.remoteAddress ?? '?';
+    if (sub === 'login' && req.method === 'POST') {
+      const body = await readJson(req);
+      const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+      const password = typeof body.password === 'string' ? body.password : '';
+      const key = `${ip}|${username}`;
+      limiter.check(key);
+      ipLimiter.check(ip);
+      const row = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+      let ok = false;
+      if (row && !row.disabled) ok = await verifyPassword(password, row.password_hash);
+      else await dummyVerify(password);
+      if (!ok) {
+        limiter.fail(key);
+        ipLimiter.fail(ip);
+        throw new HttpError(401, 'Usuario o contrasena incorrectos');
+      }
+      limiter.reset(key);
+      const token = createSession(db, row.id);
+      return send(res, 200, { user: publicUser(row) }, { 'set-cookie': cookieHeader(token, { secure: secureCookie }) });
+    }
+    if (sub === 'logout' && req.method === 'POST') {
+      const t = sessionToken(req);
+      if (t) destroySession(db, t);
+      return send(res, 200, { ok: true }, { 'set-cookie': cookieHeader('', { secure: secureCookie, clear: true }) });
+    }
+    if (sub === 'me' && req.method === 'GET') {
+      if (!user) throw new HttpError(401, 'No has iniciado sesion');
+      return send(res, 200, { user: publicUser(user) });
+    }
+    if (sub === 'password' && req.method === 'POST') {
+      if (!user) throw new HttpError(401, 'No has iniciado sesion');
+      const body = await readJson(req);
+      if (!(await verifyPassword(String(body.current ?? ''), user.password_hash))) {
+        throw new HttpError(403, 'La contrasena actual no es correcta');
+      }
+      validatePassword(body.new);
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(body.new), user.id);
+      destroyUserSessions(db, user.id, sessionToken(req)); // cierra el resto de sesiones
+      return send(res, 200, { ok: true });
+    }
+    throw new HttpError(404, 'Ruta no encontrada');
+  }
+
+  const activeAdmins = (exceptId) =>
+    Number(db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND disabled = 0 AND id != ?").get(exceptId).n);
+
+  async function usersApi(req, res, user, id) {
+    const target = () => {
+      const u = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+      if (!u) throw new HttpError(404, 'Usuario no encontrado');
+      return u;
+    };
+    if (!id && req.method === 'GET') {
+      return send(res, 200, db.prepare('SELECT * FROM users ORDER BY created_at').all().map(publicUser));
+    }
+    if (!id && req.method === 'POST') {
+      const body = await readJson(req);
+      const uid = await createUser(db, { username: body.username, password: body.password, role: body.role ?? 'member' });
+      return send(res, 201, publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(uid)));
+    }
+    if (id && req.method === 'PATCH') {
+      const cur = target();
+      const body = await readJson(req);
+      const sets = {};
+      if ('role' in body) {
+        if (!ROLES.includes(body.role)) throw new HttpError(400, 'role no valido');
+        sets.role = body.role;
+      }
+      if ('disabled' in body) sets.disabled = body.disabled ? 1 : 0;
+      const losesAdmin = cur.role === 'admin' && !cur.disabled && ((sets.role ?? cur.role) !== 'admin' || sets.disabled === 1);
+      if (losesAdmin && activeAdmins(cur.id) === 0) throw new HttpError(409, 'Debe quedar al menos un administrador activo');
+      if (body.password !== undefined) sets.password_hash = await hashPassword(validatePassword(body.password));
+      const keys = Object.keys(sets);
+      if (!keys.length) throw new HttpError(400, 'Nada que actualizar');
+      db.prepare(`UPDATE users SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => sets[k]), id);
+      // Cambiar contrasena, rol o desactivar cierra las sesiones abiertas de ese usuario.
+      destroyUserSessions(db, id, id === user.id && !('password' in body) && sets.disabled !== 1 ? sessionToken(req) : null);
+      return send(res, 200, publicUser(target()));
+    }
+    if (id && req.method === 'DELETE') {
+      const cur = target();
+      if (cur.id === user.id) throw new HttpError(409, 'No puedes borrar tu propio usuario');
+      if (cur.role === 'admin' && !cur.disabled && activeAdmins(cur.id) === 0) {
+        throw new HttpError(409, 'Debe quedar al menos un administrador activo');
+      }
+      db.prepare('DELETE FROM users WHERE id = ?').run(id);
+      return send(res, 200, { deleted: id });
+    }
+    throw new HttpError(404, 'Ruta no encontrada');
+  }
+
+  async function api(req, res, url, user) {
     const parts = url.pathname.split('/').filter(Boolean).slice(1); // sin "api"
     const [resource, id, sub] = parts;
+
+    if (resource === 'auth') return authApi(req, res, user, id);
+    if (!user) throw new HttpError(401, 'No has iniciado sesion');
+    const isAdmin = user.role === 'admin';
+    if (resource === 'users') {
+      if (!isAdmin) throw new HttpError(403, 'Solo para administradores');
+      return usersApi(req, res, user, id);
+    }
+    if (!isAdmin && ((ADMIN_RESOURCES.has(resource) && req.method !== 'GET') || sub === 'deliver')) {
+      throw new HttpError(403, 'Solo los administradores pueden cambiar la configuracion');
+    }
 
     if (req.method === 'GET' && resource === 'agents' && !id) {
       return send(res, 200, db.prepare('SELECT * FROM agents ORDER BY created_at, id').all().map(publicAgent));
@@ -348,7 +478,7 @@ export function createApp({ db, runtime, fetch: fetchImpl }) {
     try {
       const data = await readFile(file);
       const ext = file.slice(file.lastIndexOf('.'));
-      res.writeHead(200, { 'content-type': MIME[ext] ?? 'application/octet-stream' });
+      res.writeHead(200, { 'content-type': MIME[ext] ?? 'application/octet-stream', ...SECURITY_HEADERS });
       res.end(data);
     } catch {
       throw new HttpError(404, 'No encontrado');
@@ -358,11 +488,21 @@ export function createApp({ db, runtime, fetch: fetchImpl }) {
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
-      if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+      if (url.pathname.startsWith('/api/')) {
+        // Defensa extra contra CSRF (ademas de SameSite=Strict): en peticiones que cambian datos, el Origin debe ser este servidor.
+        const origin = req.headers.origin;
+        if (!['GET', 'HEAD'].includes(req.method) && origin) {
+          let host = null;
+          try { host = new URL(origin).host; } catch { /* origen invalido ("null") */ }
+          if (host !== req.headers.host) throw new HttpError(403, 'Origen no permitido');
+        }
+        const user = insecureNoAuth ? { id: 'test', username: 'test', role: 'admin' } : currentUser(db, req);
+        return await api(req, res, url, user);
+      }
       if (req.method !== 'GET') throw new HttpError(405, 'Metodo no permitido');
       return await staticFile(req, res, url);
     } catch (err) {
-      const status = err instanceof HttpError || err instanceof RunError || err instanceof ConnectorError || err instanceof ExpertError ? err.status : 500;
+      const status = err instanceof HttpError || err instanceof RunError || err instanceof ConnectorError || err instanceof AuthError || err instanceof ExpertError ? err.status : 500;
       if (status === 500) console.error(err);
       send(res, status, { error: status === 500 ? 'Error interno' : err.message });
     }

@@ -11,7 +11,7 @@ before(async () => {
   db = openDb(':memory:');
   migrate(db);
   seedDefaultTeam(db);
-  server = createApp({ db, runtime: mockRuntime });
+  server = createApp({ insecureNoAuth: true, db, runtime: mockRuntime });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -72,7 +72,7 @@ test('no se puede ejecutar un ticket sin agente', async () => {
 
 test('un fallo del agente deja el ticket bloqueado', async () => {
   const failing = createApp({
-    db,
+    insecureNoAuth: true, db,
     runtime: async () => {
       throw new Error('boom');
     },
@@ -109,7 +109,7 @@ test('el IT Manager delega en sus reportes y se crean subtickets', async () => {
     { assignee_id: 'sysadmin', title: '  ' },
   ];
   const text = 'Plan.\n```delegar\n' + JSON.stringify(plan) + '\n```';
-  const app = createApp({ db, runtime: async () => text });
+  const app = createApp({ insecureNoAuth: true, db, runtime: async () => text });
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${app.address().port}`;
   const t = await call('POST', '/api/tickets', { title: 'Migracion', assignee_id: 'it-manager' });
@@ -130,7 +130,7 @@ test('parseDelegation ignora bloques ausentes o JSON roto', () => {
 
 test('un agente sin equipo no delega aunque lo intente', async () => {
   const text = '```delegar\n[{"assignee_id":"redes","title":"x"}]\n```';
-  const app = createApp({ db, runtime: async () => text });
+  const app = createApp({ insecureNoAuth: true, db, runtime: async () => text });
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${app.address().port}`;
   const t = await call('POST', '/api/tickets', { title: 'N1', assignee_id: 'soporte-n1' });
@@ -177,7 +177,7 @@ test('el agente solo recibe los conectores y secretos de su proyecto', async () 
   await call('POST', '/api/connectors', { name: 'Con P1', type: 't', scope: 'project', project_id: p1.id, secret_env: 'SECRETO_P1' });
   await call('POST', '/api/connectors', { name: 'Con P2', type: 't', scope: 'project', project_id: p2.id, secret_env: 'SECRETO_P2' });
   let seen;
-  const app = createApp({ db, runtime: async (prompt, _agent, ctx) => ((seen = { prompt, ctx }), 'ok') });
+  const app = createApp({ insecureNoAuth: true, db, runtime: async (prompt, _agent, ctx) => ((seen = { prompt, ctx }), 'ok') });
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
   const t = await call('POST', '/api/tickets', { title: 'En P1', assignee_id: 'sysadmin', project_id: p1.id });
   await fetch(`http://127.0.0.1:${app.address().port}/api/tickets/${t.data.id}/run`, { method: 'POST' });
@@ -192,7 +192,7 @@ test('el agente solo recibe los conectores y secretos de su proyecto', async () 
 test('tickets filtrables por proyecto y los subtickets heredan el proyecto', async () => {
   const p = (await call('POST', '/api/projects', { name: 'P3' })).data;
   const text = '```delegar\n[{"assignee_id":"redes","title":"sub"}]\n```';
-  const app = createApp({ db, runtime: async () => text });
+  const app = createApp({ insecureNoAuth: true, db, runtime: async () => text });
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
   const t = await call('POST', '/api/tickets', { title: 'Padre', assignee_id: 'it-manager', project_id: p.id });
   const res = await (await fetch(`http://127.0.0.1:${app.address().port}/api/tickets/${t.data.id}/run`, { method: 'POST' })).json();
@@ -213,7 +213,7 @@ test('workdir de proyecto: relativo y nunca fuera de la base', async () => {
 });
 
 async function appWith(runtime, fetchImpl) {
-  const app = createApp({ db, runtime, fetch: fetchImpl });
+  const app = createApp({ insecureNoAuth: true, db, runtime, fetch: fetchImpl });
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${app.address().port}`;
   const run = async (id) => (await fetch(`${url}/api/tickets/${id}/run`, { method: 'POST' })).json();
@@ -306,7 +306,7 @@ test('canal de mejoras: el experto propone, solo sobre conectores de su proyecto
 test('fallo del webhook: la solicitud se guarda y registra el error; se puede reintentar', async () => {
   const c = (await call('POST', '/api/connectors', { name: 'Tool Hook', type: 'design', scope: 'shared', config: { improvements_webhook: 'https://x.example.com/h' } })).data;
   assert.equal((await call('POST', '/api/connectors', { name: 'm', type: 'd', config: { improvements_webhook: 'ftp://x' } })).status, 400);
-  const bad = createApp({ db, runtime: mockRuntime, fetch: async () => ({ ok: false, status: 500 }) });
+  const bad = createApp({ insecureNoAuth: true, db, runtime: mockRuntime, fetch: async () => ({ ok: false, status: 500 }) });
   await new Promise((r) => bad.listen(0, '127.0.0.1', r));
   const u = `http://127.0.0.1:${bad.address().port}`;
   const r = await (await fetch(`${u}/api/improvements`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ connector_id: c.id, title: 'Atajos de teclado' }) })).json();
@@ -316,7 +316,7 @@ test('fallo del webhook: la solicitud se guarda y registra el error; se puede re
   const dup = await fetch(`${u}/api/improvements`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ connector_id: c.id, title: 'atajos de teclado' }) });
   assert.equal(dup.status, 409);
   bad.close();
-  const good = createApp({ db, runtime: mockRuntime, fetch: async () => ({ ok: true, status: 200 }) });
+  const good = createApp({ insecureNoAuth: true, db, runtime: mockRuntime, fetch: async () => ({ ok: true, status: 200 }) });
   await new Promise((x) => good.listen(0, '127.0.0.1', x));
   const retry = await (await fetch(`http://127.0.0.1:${good.address().port}/api/improvements/${r.id}/deliver`, { method: 'POST' })).json();
   good.close();

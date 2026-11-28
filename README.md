@@ -21,7 +21,9 @@ Un equipo de IT completo hecho de agentes de IA. Parte de las ideas de [Papercli
 - **Expertos por tecnología**: se añaden desde el panel o la API con su tecnología y una lista de **fuentes oficiales** (solo `https`). Su prompt les obliga a consultar la documentación oficial antes de responder, comprobar versión vigente, deprecaciones y avisos de seguridad, seguir las buenas prácticas del fabricante, citar URL y versión/fecha, y marcar como "no verificado" lo que no puedan contrastar. Con el runtime `claude` solo pueden leer la web en los dominios de sus fuentes (`WebFetch(domain:...)`), y buscar en general solo si se activa `web_search`. Cuelgan del IT Manager (o del responsable que se indique), que puede delegarles tickets. Con el runtime `mock` no consultan nada.
 - **Canal de mejoras para herramientas**: si un experto detecta algo que mejoraría una herramienta conectada (p. ej. tu herramienta de diseño), cierra su respuesta con un bloque ```` ```mejora ```` y Teamit registra una solicitud sobre ese conector. Solo puede apuntar a conectores visibles en el proyecto del ticket, y se descartan duplicados abiertos. El responsable de la herramienta las consume por API (`GET /api/connectors/:id/improvements`) o por **webhook**: si el conector tiene `config.improvements_webhook`, cada solicitud se envía por POST (con `Authorization: Bearer` si el conector tiene `secret_env`) y queda registrado si la entrega funcionó, con reintento manual.
 
-Todavía no hay presupuestos por agente, aprobaciones formales ni autenticación.
+- **Autenticación**: el panel y la API exigen iniciar sesión. Dos roles: `admin` (configura proyectos, conectores, expertos y usuarios) y `member` (trabaja con tickets: crear, comentar, ejecutar, gestionar mejoras). Contraseñas con scrypt (mín. 12 caracteres), sesiones por cookie `HttpOnly` + `SameSite=Strict` (el token se guarda hasheado, caduca a los 7 días), bloqueo tras 5 intentos fallidos, comprobación de `Origin` contra CSRF y cabeceras de seguridad. Cambiar la contraseña, el rol o desactivar a un usuario cierra sus otras sesiones, y no se puede dejar el sistema sin administradores.
+
+Todavía no hay presupuestos por agente ni aprobaciones formales.
 
 ## Uso
 
@@ -31,6 +33,15 @@ Requiere Node 22.13 o superior. No tiene dependencias.
 npm start            # http://127.0.0.1:3000, runtime "mock" (no gasta tokens)
 npm test
 ```
+
+**Primer acceso**: al arrancar sin usuarios se crea el administrador `admin` con una contraseña aleatoria que se imprime **una sola vez** en la consola. Para elegirla tú: `TEAMIT_ADMIN_USER` y `TEAMIT_ADMIN_PASSWORD` (solo se usan si no hay usuarios). Más usuarios: desde el panel (admin) o por línea de comandos:
+
+```bash
+npm run user -- create-user ana admin     # la contraseña sale de TEAMIT_NEW_PASSWORD o se genera
+npm run user -- set-password ana          # recuperar un acceso perdido (cierra sus sesiones)
+```
+
+Si sirves el panel por HTTPS (recomendado en cuanto salga de tu máquina), arranca con `TEAMIT_COOKIE_SECURE=1`.
 
 Para usar agentes reales con Claude Code:
 
@@ -42,16 +53,20 @@ TEAMIT_RUNTIME=claude npm start
 
 | Variable | Por defecto | Qué hace |
 | --- | --- | --- |
-| `PORT` / `HOST` | `3000` / `127.0.0.1` | Dónde escucha. El panel no tiene login: no lo expongas. |
+| `PORT` / `HOST` | `3000` / `127.0.0.1` | Dónde escucha. Exige login, pero no lo expongas sin HTTPS. |
 | `TEAMIT_DB` | `data/teamit.db` | Fichero SQLite. |
 | `TEAMIT_RUNTIME` | `mock` | `mock` o `claude`. |
 | `TEAMIT_PERMISSION_MODE` | `plan` | Modo de permisos de Claude Code. En `plan` los agentes solo leen y proponen. |
 | `TEAMIT_WORKDIR` | directorio actual | Carpeta desde la que trabajan los agentes. |
 | `TEAMIT_CLAUDE_BIN` | `claude` | Ejecutable de Claude Code. |
+| `TEAMIT_ADMIN_USER` / `TEAMIT_ADMIN_PASSWORD` | `admin` / aleatoria | Primer administrador (solo si no hay usuarios). |
+| `TEAMIT_COOKIE_SECURE` | desactivado | Con `1`, la cookie de sesión solo viaja por HTTPS. |
 | `TEAMIT_AUTORUN` | desactivado | Con `1`, activa el latido. |
 | `TEAMIT_HEARTBEAT_MS` | `30000` | Intervalo del latido. |
 
 ## API
+
+Todas las rutas (salvo `POST /api/auth/login`) exigen sesión. Autenticación: `POST /api/auth/login` (`username`, `password`), `POST /api/auth/logout`, `GET /api/auth/me`, `POST /api/auth/password` (`current`, `new`). Usuarios (solo admin): `GET/POST /api/users`, `PATCH/DELETE /api/users/:id`. Las rutas de proyectos, conectores y expertos que modifican datos son solo para admin.
 
 | Método y ruta | Descripción |
 | --- | --- |

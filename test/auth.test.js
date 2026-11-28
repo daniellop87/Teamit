@@ -1,0 +1,202 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { openDb, migrate } from '../src/db.js';
+import { seedDefaultTeam } from '../src/seed.js';
+import { mockRuntime } from '../src/runner.js';
+import { createApp } from '../src/server.js';
+import { createUser, ensureBootstrapAdmin, hashPassword, verifyPassword, parseCookies } from '../src/auth.js';
+
+const PASS = 'contrasena-larga-1';
+let db, server, base;
+
+before(async () => {
+  db = openDb(':memory:');
+  migrate(db);
+  seedDefaultTeam(db);
+  await createUser(db, { username: 'ana', password: PASS, role: 'admin' });
+  await createUser(db, { username: 'bea', password: PASS, role: 'member' });
+  server = createApp({ db, runtime: mockRuntime });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => server.close());
+
+/** Cliente con su propia cookie. */
+function client() {
+  let cookie = '';
+  const call = async (method, path, body, headers = {}) => {
+    const res = await fetch(base + path, {
+      method,
+      headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}), ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const set = res.headers.get('set-cookie');
+    if (set) cookie = set.split(';')[0];
+    return { status: res.status, data: await res.json(), headers: res.headers };
+  };
+  return { call, login: (u, p = PASS) => call('POST', '/api/auth/login', { username: u, password: p }) };
+}
+
+test('sin sesion la API responde 401, pero el panel (login) se sirve', async () => {
+  const c = client();
+  for (const path of ['/api/agents', '/api/tickets', '/api/connectors', '/api/projects', '/api/users', '/api/auth/me']) {
+    assert.equal((await c.call('GET', path)).status, 401, path);
+  }
+  assert.equal((await c.call('POST', '/api/tickets', { title: 'x' })).status, 401);
+  assert.equal((await fetch(base + '/')).status, 200);
+});
+
+test('contrasenas: scrypt con sal, verificacion correcta y distinta en cada hash', async () => {
+  const a = await hashPassword('una-contrasena-larga');
+  const b = await hashPassword('una-contrasena-larga');
+  assert.match(a, /^scrypt\$/);
+  assert.notEqual(a, b);
+  assert.equal(await verifyPassword('una-contrasena-larga', a), true);
+  assert.equal(await verifyPassword('otra-contrasena-larga', a), false);
+  const stored = db.prepare("SELECT password_hash FROM users WHERE username = 'ana'").get().password_hash;
+  assert.ok(!stored.includes(PASS));
+});
+
+test('login correcto: cookie HttpOnly + SameSite=Strict y sesion funcional', async () => {
+  const c = client();
+  const r = await c.login('ANA'); // el usuario no distingue mayusculas
+  assert.equal(r.status, 200);
+  const cookie = r.headers.get('set-cookie');
+  assert.match(cookie, /HttpOnly/);
+  assert.match(cookie, /SameSite=Strict/);
+  assert.equal(r.data.user.password_hash, undefined);
+  assert.equal((await c.call('GET', '/api/agents')).status, 200);
+  assert.equal((await c.call('GET', '/api/auth/me')).data.user.username, 'ana');
+  // el token no se guarda en claro
+  const token = parseCookies(cookie.split(';')[0]).teamit_session;
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE token_hash = ?').get(token).n, 0);
+});
+
+test('login incorrecto: mismo error si el usuario no existe o la clave falla', async () => {
+  const c = client();
+  const a = await c.login('ana', 'mala-contrasena-x');
+  const b = await c.login('fantasma', 'mala-contrasena-x');
+  assert.equal(a.status, 401);
+  assert.equal(b.status, 401);
+  assert.equal(a.data.error, b.data.error);
+});
+
+test('bloqueo tras demasiados intentos fallidos', async () => {
+  const c = client();
+  for (let i = 0; i < 5; i++) assert.equal((await c.login('bloqueado', 'mala-contrasena-x')).status, 401);
+  assert.equal((await c.login('bloqueado', 'mala-contrasena-x')).status, 429);
+});
+
+test('logout invalida la sesion', async () => {
+  const c = client();
+  await c.login('ana');
+  const stale = (await c.call('GET', '/api/auth/me')) && null;
+  const out = await c.call('POST', '/api/auth/logout');
+  assert.match(out.headers.get('set-cookie'), /Max-Age=0/);
+  assert.equal((await c.call('GET', '/api/agents')).status, 401);
+  assert.equal(stale, null);
+});
+
+test('un token antiguo no sirve tras logout', async () => {
+  const c = client();
+  const r = await c.login('ana');
+  const token = r.headers.get('set-cookie').split(';')[0];
+  await c.call('POST', '/api/auth/logout');
+  const res = await fetch(base + '/api/agents', { headers: { cookie: token } });
+  assert.equal(res.status, 401);
+});
+
+test('roles: el miembro trabaja con tickets pero no cambia la configuracion', async () => {
+  const m = client();
+  await m.login('bea');
+  assert.equal((await m.call('GET', '/api/connectors')).status, 200);
+  const t = await m.call('POST', '/api/tickets', { title: 'Desde miembro', assignee_id: 'sysadmin' });
+  assert.equal(t.status, 201);
+  assert.equal((await m.call('POST', `/api/tickets/${t.data.id}/run`)).status, 200);
+  assert.equal((await m.call('POST', `/api/tickets/${t.data.id}/comments`, { body: 'ok' })).status, 201);
+  for (const [method, path, body] of [
+    ['POST', '/api/projects', { name: 'P' }],
+    ['POST', '/api/connectors', { name: 'c', type: 't' }],
+    ['POST', '/api/experts', { name: 'e', technology: 't', sources: [] }],
+    ['GET', '/api/users'],
+    ['POST', '/api/users', { username: 'zzz', password: PASS }],
+    ['POST', '/api/improvements/x/deliver'],
+  ]) {
+    assert.equal((await m.call(method, path, body)).status, 403, `${method} ${path}`);
+  }
+  const a = client();
+  await a.login('ana');
+  assert.equal((await a.call('POST', '/api/projects', { name: 'Admin' })).status, 201);
+});
+
+test('gestion de usuarios: alta, rol, desactivar y no quedarse sin administradores', async () => {
+  const a = client();
+  await a.login('ana');
+  const created = await a.call('POST', '/api/users', { username: 'carlos', password: PASS, role: 'member' });
+  assert.equal(created.status, 201);
+  assert.equal((await a.call('POST', '/api/users', { username: 'carlos', password: PASS })).status, 409);
+  assert.equal((await a.call('POST', '/api/users', { username: 'dani', password: 'corta' })).status, 400);
+  const carlos = client();
+  await carlos.login('carlos');
+  assert.equal((await carlos.call('GET', '/api/agents')).status, 200);
+  // desactivarlo cierra su sesion y le impide entrar
+  await a.call('PATCH', `/api/users/${created.data.id}`, { disabled: true });
+  assert.equal((await carlos.call('GET', '/api/agents')).status, 401);
+  assert.equal((await client().login('carlos')).status, 401);
+  // el unico administrador no puede degradarse, desactivarse ni borrarse
+  const me = (await a.call('GET', '/api/auth/me')).data.user;
+  assert.equal((await a.call('PATCH', `/api/users/${me.id}`, { role: 'member' })).status, 409);
+  assert.equal((await a.call('PATCH', `/api/users/${me.id}`, { disabled: true })).status, 409);
+  assert.equal((await a.call('DELETE', `/api/users/${me.id}`)).status, 409);
+  assert.equal((await a.call('DELETE', `/api/users/${created.data.id}`)).status, 200);
+});
+
+test('cambio de contrasena: exige la actual y cierra las otras sesiones', async () => {
+  const one = client();
+  const two = client();
+  await one.login('bea');
+  await two.login('bea');
+  assert.equal((await one.call('POST', '/api/auth/password', { current: 'incorrecta-larga-1', new: 'nueva-contrasena-1' })).status, 403);
+  assert.equal((await one.call('POST', '/api/auth/password', { current: PASS, new: 'corta' })).status, 400);
+  assert.equal((await one.call('POST', '/api/auth/password', { current: PASS, new: 'nueva-contrasena-1' })).status, 200);
+  assert.equal((await one.call('GET', '/api/agents')).status, 200);
+  assert.equal((await two.call('GET', '/api/agents')).status, 401);
+  assert.equal((await client().login('bea', PASS)).status, 401);
+  assert.equal((await client().login('bea', 'nueva-contrasena-1')).status, 200);
+});
+
+test('CSRF: se rechaza un Origin ajeno en peticiones que cambian datos', async () => {
+  const c = client();
+  await c.login('ana');
+  const bad = await c.call('POST', '/api/tickets', { title: 'x' }, { origin: 'https://evil.example.com' });
+  assert.equal(bad.status, 403);
+  const nulo = await c.call('POST', '/api/tickets', { title: 'x' }, { origin: 'null' });
+  assert.equal(nulo.status, 403);
+  const same = await c.call('POST', '/api/tickets', { title: 'x' }, { origin: base });
+  assert.equal(same.status, 201);
+});
+
+test('cabeceras de seguridad en API y panel', async () => {
+  const page = await fetch(base + '/');
+  assert.equal(page.headers.get('x-frame-options'), 'DENY');
+  assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  const api = await fetch(base + '/api/auth/me');
+  assert.equal(api.headers.get('cache-control'), 'no-store');
+});
+
+test('arranque: crea el primer admin una sola vez y respeta las variables de entorno', async () => {
+  const d = openDb(':memory:');
+  migrate(d);
+  const logs = [];
+  assert.equal(await ensureBootstrapAdmin(d, {}, (m) => logs.push(m)), 'admin');
+  assert.match(logs[0], /Contrasena/);
+  assert.equal(await ensureBootstrapAdmin(d, {}, () => {}), null);
+  const e = openDb(':memory:');
+  migrate(e);
+  await ensureBootstrapAdmin(e, { TEAMIT_ADMIN_USER: 'jefe', TEAMIT_ADMIN_PASSWORD: 'clave-de-entorno-1' }, (m) => logs.push(m));
+  assert.ok(!logs[1].includes('clave-de-entorno-1'));
+  assert.equal(e.prepare("SELECT role FROM users WHERE username = 'jefe'").get().role, 'admin');
+  const f = openDb(':memory:');
+  migrate(f);
+  await assert.rejects(ensureBootstrapAdmin(f, { TEAMIT_ADMIN_PASSWORD: 'corta' }, () => {}));
+});
