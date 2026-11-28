@@ -13,7 +13,9 @@ Un equipo de IT completo hecho de agentes de IA. Parte de las ideas de [Papercli
 - **Latido opcional**: ejecuta solos los tickets en "Por hacer" (un ticket por agente y vuelta).
 - **Panel web** con el organigrama y el tablero de tickets.
 
-Todavía no hay presupuestos por agente, aprobaciones formales, delegación automática entre agentes ni autenticación.
+- **Delegación**: un agente con equipo a cargo (p. ej. el IT Manager) puede cerrar su respuesta con un bloque ```` ```delegar ```` (array JSON) y Teamit crea subtickets en "Por hacer" para sus reportes directos (máx. 10 por ejecución y 2 niveles de profundidad).
+
+Todavía no hay presupuestos por agente, aprobaciones formales ni autenticación.
 
 ## Uso
 
@@ -50,7 +52,7 @@ TEAMIT_RUNTIME=claude npm start
 | `GET /api/agents` | Equipo completo. |
 | `GET /api/tickets` | Lista de tickets. |
 | `POST /api/tickets` | Crea un ticket (`title`, `description`, `priority`, `assignee_id`). Con agente va a "todo", sin agente a "backlog". |
-| `GET /api/tickets/:id` | Ticket con comentarios y ejecuciones. |
+| `GET /api/tickets/:id` | Ticket con comentarios, ejecuciones y subtickets. |
 | `PATCH /api/tickets/:id` | Cambia título, descripción, estado, prioridad o agente. |
 | `POST /api/tickets/:id/comments` | Añade un comentario. |
 | `POST /api/tickets/:id/run` | Ejecuta el ticket con su agente. |
@@ -61,7 +63,6 @@ SQLite con migraciones SQL versionadas en `migrations/`, escritas en SQL estánd
 
 ## Siguientes pasos
 
-1. Delegación: que el IT Manager reparta tickets y cree subtickets.
-2. Presupuesto de tokens por agente y aprobación humana antes de acciones de riesgo.
-3. Autenticación del panel.
-4. Integraciones: Microsoft 365, BookStack, el conector de Gestión.
+1. Presupuesto de tokens por agente y aprobación humana antes de acciones de riesgo.
+2. Autenticación del panel.
+3. Integraciones: Microsoft 365, BookStack, el conector de Gestión.

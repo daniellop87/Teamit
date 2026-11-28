@@ -2,7 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb, migrate } from '../src/db.js';
 import { seedDefaultTeam, DEFAULT_TEAM } from '../src/seed.js';
-import { mockRuntime } from '../src/runner.js';
+import { mockRuntime, parseDelegation } from '../src/runner.js';
 import { createApp } from '../src/server.js';
 
 let db, server, base;
@@ -100,4 +100,41 @@ test('el panel se sirve y no se sale del directorio publico', async () => {
   assert.match(await page.text(), /Teamit/);
   const escape = await fetch(base + '/..%2fpackage.json');
   assert.notEqual(escape.status, 200);
+});
+
+test('el IT Manager delega en sus reportes y se crean subtickets', async () => {
+  const plan = [
+    { assignee_id: 'redes', title: 'Revisar VPN', priority: 'high' },
+    { assignee_id: 'soporte-n1', title: 'No es reporte directo' },
+    { assignee_id: 'sysadmin', title: '  ' },
+  ];
+  const text = 'Plan.\n```delegar\n' + JSON.stringify(plan) + '\n```';
+  const app = createApp({ db, runtime: async () => text });
+  await new Promise((r) => app.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${app.address().port}`;
+  const t = await call('POST', '/api/tickets', { title: 'Migracion', assignee_id: 'it-manager' });
+  const res = await (await fetch(`${url}/api/tickets/${t.data.id}/run`, { method: 'POST' })).json();
+  app.close();
+  assert.equal(res.subtickets.length, 1);
+  assert.equal(res.ticket.subtickets[0].assignee_id, 'redes');
+  assert.equal(res.ticket.subtickets[0].priority, 'high');
+  assert.equal(res.ticket.subtickets[0].status, 'todo');
+  const child = await call('GET', `/api/tickets/${res.ticket.subtickets[0].id}`);
+  assert.equal(child.data.parent_id, t.data.id);
+});
+
+test('parseDelegation ignora bloques ausentes o JSON roto', () => {
+  assert.deepEqual(parseDelegation('sin bloque'), []);
+  assert.deepEqual(parseDelegation('```delegar\nno json\n```'), []);
+});
+
+test('un agente sin equipo no delega aunque lo intente', async () => {
+  const text = '```delegar\n[{"assignee_id":"redes","title":"x"}]\n```';
+  const app = createApp({ db, runtime: async () => text });
+  await new Promise((r) => app.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${app.address().port}`;
+  const t = await call('POST', '/api/tickets', { title: 'N1', assignee_id: 'soporte-n1' });
+  const res = await (await fetch(`${url}/api/tickets/${t.data.id}/run`, { method: 'POST' })).json();
+  app.close();
+  assert.equal(res.subtickets.length, 0);
 });

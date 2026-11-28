@@ -37,7 +37,68 @@ export class RunError extends Error {
   }
 }
 
-function buildPrompt(ticket, comments) {
+const MAX_SUBTICKETS = 10;
+const MAX_DEPTH = 2;
+
+/**
+ * Extrae el plan de delegacion de la salida de un agente: un bloque ```delegar con un array JSON
+ * de {assignee_id, title, description, priority}. Devuelve [] si no hay bloque o no es valido.
+ */
+export function parseDelegation(output) {
+  const m = /```delegar\s*\n([\s\S]*?)```/i.exec(output ?? '');
+  if (!m) return [];
+  try {
+    const list = JSON.parse(m[1]);
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function ticketDepth(db, ticket) {
+  let depth = 0;
+  for (let t = ticket; t.parent_id; depth++) {
+    t = db.prepare('SELECT * FROM tickets WHERE id = ?').get(t.parent_id);
+  }
+  return depth;
+}
+
+/**
+ * Crea subtickets a partir del plan de un agente. Solo se acepta delegar en reportes directos del
+ * agente, con titulo valido, hasta MAX_SUBTICKETS y MAX_DEPTH niveles. Devuelve los ids creados.
+ */
+export function createSubtickets(db, ticket, agent, plan) {
+  if (ticketDepth(db, ticket) >= MAX_DEPTH) return [];
+  const reports = new Set(
+    db.prepare('SELECT id FROM agents WHERE manager_id = ?').all(agent.id).map((r) => r.id),
+  );
+  const priorities = ['low', 'medium', 'high', 'urgent'];
+  const insert = db.prepare(
+    `INSERT INTO tickets (id, title, description, status, priority, assignee_id, parent_id, created_at, updated_at)
+     VALUES (?, ?, ?, 'todo', ?, ?, ?, ?, ?)`,
+  );
+  const created = [];
+  const now = Date.now();
+  for (const item of plan.slice(0, MAX_SUBTICKETS)) {
+    if (!item || !reports.has(item.assignee_id)) continue;
+    if (typeof item.title !== 'string' || !item.title.trim()) continue;
+    const id = randomUUID();
+    insert.run(
+      id,
+      item.title.trim().slice(0, 200),
+      typeof item.description === 'string' ? item.description.slice(0, 20000) : '',
+      priorities.includes(item.priority) ? item.priority : ticket.priority,
+      item.assignee_id,
+      ticket.id,
+      now,
+      now,
+    );
+    created.push(id);
+  }
+  return created;
+}
+
+function buildPrompt(ticket, comments, reports = []) {
   const history = comments.length
     ? comments.map((c) => `- ${c.author}: ${c.body}`).join('\n')
     : '(sin comentarios)';
@@ -52,6 +113,14 @@ function buildPrompt(ticket, comments) {
     history,
     '',
     'Trabaja este ticket desde tu rol. Entrega: diagnostico o plan, pasos concretos, riesgos y que debe aprobar una persona.',
+    ...(reports.length
+      ? [
+          '',
+          'Tienes un equipo a tu cargo. Si conviene repartir trabajo, anade al final un bloque ```delegar con un array JSON',
+          'de objetos {"assignee_id","title","description","priority"} (priority: low, medium, high o urgent).',
+          'Solo puedes delegar en estas personas: ' + reports.map((r) => `${r.id} (${r.title})`).join('; ') + '.',
+        ]
+      : []),
   ].join('\n');
 }
 
@@ -75,6 +144,7 @@ export async function runTicket(db, runtime, ticketId) {
   const comments = db
     .prepare('SELECT author, body FROM ticket_comments WHERE ticket_id = ? ORDER BY created_at')
     .all(ticketId);
+  const reports = db.prepare('SELECT id, title FROM agents WHERE manager_id = ?').all(agent.id);
   const runId = randomUUID();
   db.prepare(
     "INSERT INTO runs (id, ticket_id, agent_id, status, started_at) VALUES (?, ?, ?, 'running', ?)",
@@ -87,7 +157,7 @@ export async function runTicket(db, runtime, ticketId) {
   let output;
   let ok = true;
   try {
-    output = await runtime(buildPrompt(ticket, comments), agent);
+    output = await runtime(buildPrompt(ticket, comments, reports), agent);
   } catch (err) {
     ok = false;
     output = `Error del agente: ${err.message}`;
@@ -108,7 +178,13 @@ export async function runTicket(db, runtime, ticketId) {
     now,
     ticketId,
   );
-  return { runId, status: ok ? 'succeeded' : 'failed', output };
+  const subtickets = ok ? createSubtickets(db, ticket, agent, parseDelegation(output)) : [];
+  if (subtickets.length) {
+    db.prepare(
+      'INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)',
+    ).run(randomUUID(), ticketId, agent.id, `Delegados ${subtickets.length} subtickets.`, Date.now());
+  }
+  return { runId, status: ok ? 'succeeded' : 'failed', output, subtickets };
 }
 
 /**

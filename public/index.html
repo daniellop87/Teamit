@@ -135,6 +135,10 @@ async function openTicket(id) {
     el('p', {}, t.description || '(sin descripcion)'),
     el('div', { class: 'row' }, 'Asignado a', assignee, 'Estado', status,
       el('button', { onclick: runIt }, 'Ejecutar con el agente')),
+    ...(t.subtickets.length ? [el('h3', {}, 'Subtickets'), ...t.subtickets.map((s) =>
+      el('div', { class: 'comment', style: 'cursor:pointer', onclick: () => openTicket(s.id) },
+        s.title, el('small', {}, ' · ' + agentName(s.assignee_id) + ' · ' + STATUS[s.status])))] : []),
+    ...(t.parent_id ? [el('p', {}, el('a', { href: '#', onclick: (e) => { e.preventDefault(); openTicket(t.parent_id); } }, '← Ticket padre'))] : []),
     ...t.comments.map((c) => el('div', { class: 'comment' }, el('b', {}, (c.author === 'humano' ? 'Persona' : agentName(c.author)) + ': '), c.body)),
     comment,
     el('div', { class: 'row' }, el('button', { class: 'secondary', onclick: addComment }, 'Comentar')),

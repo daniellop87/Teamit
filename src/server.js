@@ -56,7 +56,10 @@ export function createApp({ db, runtime }) {
       .prepare('SELECT * FROM ticket_comments WHERE ticket_id = ? ORDER BY created_at')
       .all(id);
     const runs = db.prepare('SELECT * FROM runs WHERE ticket_id = ? ORDER BY started_at DESC').all(id);
-    return { ...ticket, comments, runs };
+    const subtickets = db
+      .prepare('SELECT id, title, status, priority, assignee_id FROM tickets WHERE parent_id = ? ORDER BY created_at')
+      .all(id);
+    return { ...ticket, comments, runs, subtickets };
   }
 
   async function api(req, res, url) {
