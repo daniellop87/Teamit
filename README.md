@@ -25,6 +25,16 @@ Un equipo de IT completo hecho de agentes de IA. Parte de las ideas de [Papercli
 
 - **Pantalla de configuración (admin)**: desde el panel se pueden crear, editar y borrar agentes (cargo, departamento, responsable y su prompt de sistema), editar expertos (tecnología, fuentes, búsqueda web), editar proyectos (descripción y carpeta de trabajo) y conectores (config JSON, webhook de mejoras, variable del secreto), además de gestionar usuarios. Se impide crear ciclos en el organigrama, borrar al responsable raíz o a agentes con equipo, tickets o ejecuciones. El runtime, el modo de permisos y el latido se muestran en solo lectura: se cambian con variables de entorno.
 
+### Auditoría obligatoria de cada proyecto
+
+**Ningún proyecto trabaja hasta que se audita su origen.** Un proyecto nuevo nace `pendiente de auditoría` y sus agentes no ejecutan tickets normales (se pueden crear, pero no ejecutar) hasta que la auditoría inicial se completa o un administrador la exime **con motivo** (queda registrado). Los proyectos que ya existían quedan eximidos con el motivo "anterior a la auditoría obligatoria".
+
+- **Origen del proyecto**: cada proyecto indica si *ya existe* un entorno que auditar o si *parte de cero* (entonces se audita el origen: requisitos, alcance, restricciones, dependencias y riesgos), más unas notas (dominios, servidores, repositorios, proveedores...). Cuanto más se aporte, menos lagunas.
+- **Equipo de auditoría** (se crea solo): un **Coordinador de Auditoría** y siete auditores especializados: infraestructura y sistemas, redes, seguridad, identidad y Microsoft 365, copias y continuidad, documentación y origen, costes y licencias. Trabajan **siempre en solo lectura** (el modo `plan` se fuerza aunque el ajuste global sea más permisivo), siguen buenas prácticas reconocidas (CIS, NIST CSF, ISO 27001), y su enrutado de modelo sube un punto de complejidad.
+- **Flujo**: un administrador inicia la auditoría → se crea un ticket por área para su auditor (y uno de coordinación) → cada auditor entrega un resumen, **hallazgos con evidencia**, **lagunas** y **inventario** → una persona aprueba cada área → al aprobar la última, el coordinador consolida un informe (resumen ejecutivo, riesgos priorizados, lagunas, plan de actuación) → una persona lo aprueba y el proyecto queda **auditado** y se desbloquea. El coordinador no puede actuar ni cerrarse antes de tiempo.
+- **Integridad de los resultados**: un hallazgo **sin evidencia no cuenta como hallazgo**: se guarda como *laguna* (por verificar). Las consultas y subagentes que cuelgan de un ticket de auditoría también pueden trabajar durante ella. La línea base queda como recuerdo en la memoria del proyecto.
+- **Después**: cada hallazgo se puede aceptar, descartar, marcar como corregido o convertir en un **ticket de corrección**. Las auditorías **caducan** (aviso, no bloqueo) a los 180 días y se pueden repetir (versión 2, 3...), lo que vuelve a bloquear el trabajo normal mientras dura. Una auditoría en curso se puede cancelar.
+
 ### Aprendizaje, memoria y coordinación
 
 - **Memoria en grafo**: los recuerdos (`hecho`, `leccion`, `procedimiento`, `decision`, `entidad`) son nodos enlazados entre sí (enlaces explícitos, automáticos por similitud y derivados de autor/etiquetas/habilidades/conectores). Antes de cada ejecución se recuperan los más útiles (relevancia × confianza × frescura, ampliados un salto por el grafo, con tope de tamaño) y se inyectan como **datos, no instrucciones**. Cada proyecto tiene su memoria aislada; la memoria **global** solo la crean los administradores. Los agentes solo escriben en la memoria de su proyecto, con confianza inicial 0,5; repetir un recuerdo lo refuerza en vez de duplicarlo, y se neutralizan los bloques ```` ``` ```` en lo almacenado.
@@ -46,6 +56,8 @@ Protocolo de bloques que un agente puede añadir al final de su respuesta (los b
 | `mensaje` | `[{to, body, kind: consulta\|aviso, wait}]` | todos |
 | `subagente` | `[{name, role, skills, task:{title, description, priority}}]` | responsables y expertos |
 | `mejora` | `[{connector, title, description, rationale, sources, priority}]` | expertos |
+| `hallazgo` | `[{kind: finding\|gap, title, severity, evidence, recommendation}]` | auditores (solo tickets de auditoría) |
+| `inventario` | `[{category, name, details}]` | auditores (solo tickets de auditoría) |
 
 Todavía no hay aprobaciones formales antes de acciones de riesgo (los agentes van en modo `plan`: solo leen y proponen).
 
@@ -84,6 +96,8 @@ TEAMIT_RUNTIME=claude npm start
 | `TEAMIT_WORKDIR` | directorio actual | Carpeta desde la que trabajan los agentes. |
 | `TEAMIT_CLAUDE_BIN` | `claude` | Ejecutable de Claude Code. |
 | `TEAMIT_ADMIN_USER` / `TEAMIT_ADMIN_PASSWORD` | `admin` / aleatoria | Primer administrador (solo si no hay usuarios). |
+| `TEAMIT_REQUIRE_AUDIT` | activado | Con `0` se desactiva la puerta de auditoría (solo para pruebas o migraciones; para casos concretos usa la exención con motivo). |
+| `TEAMIT_AUDIT_MAX_AGE_DAYS` | `180` | Días tras los que una auditoría se considera caducada. |
 | `TEAMIT_BUDGET_USD_MONTH` | sin límite | Presupuesto mensual global en USD. |
 | `TEAMIT_RUN_MAX_USD` | `1` | Tope de gasto por ejecución (se reduce si queda menos presupuesto). |
 | `TEAMIT_MODEL_HAIKU` / `_SONNET` / `_OPUS` | alias del mismo nombre | Modelo real que usa cada nivel. |
@@ -127,6 +141,18 @@ Todas las rutas (salvo `POST /api/auth/login`) exigen sesión. Autenticación: `
 | `PATCH /api/improvements/:id` | Cambia el estado: `open`, `accepted`, `rejected`, `done`. |
 | `POST /api/improvements/:id/deliver` | Reintenta la entrega al webhook del conector. |
 | `GET /api/connectors/:id/improvements` | Bandeja de una herramienta concreta. |
+
+### Auditoría
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET /api/projects/:id/audit` | Estado, auditorías, informe, tickets en curso y recuentos de hallazgos e inventario. |
+| `POST /api/projects/:id/audit/start` \| `/waive` (`{reason}`) \| `/cancel` | Iniciar, eximir con motivo o cancelar (solo admin). |
+| `GET /api/findings` | Hallazgos y lagunas (`project_id`, `severity`, `status`, `area`, `kind`). `PATCH /api/findings/:id` cambia estado o gravedad; `POST /api/findings/:id/ticket` crea un ticket de corrección. |
+| `GET /api/inventory` | Inventario descubierto (`project_id`, `category`). |
+| `GET /api/audit/areas` | Áreas de auditoría, su auditor y su lista de comprobación. |
+
+Los proyectos aceptan `origin_type` (`existing`\|`new`) y `origin_notes`; el estado de auditoría no se puede editar directamente.
 
 ### Memoria, grafo, control
 

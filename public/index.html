@@ -98,7 +98,18 @@
   </section>
   </div>
   <div style="min-width:0">
-    <section>
+    <section id="auditBox">
+      <h2>Auditoria del proyecto</h2>
+      <div id="auditStatus"></div>
+      <details id="auditDetails" style="margin-top:8px"><summary>Hallazgos, inventario e informe</summary>
+        <div class="row"><select id="findSev"><option value="">Toda gravedad</option><option>critical</option><option>high</option><option>medium</option><option>low</option><option>info</option></select>
+          <select id="findState"><option value="open,accepted">Abiertos y aceptados</option><option value="">Todos</option><option value="fixed">Corregidos</option><option value="wont_fix">Descartados</option></select></div>
+        <div id="findings"></div>
+        <h3>Inventario</h3><div id="inventory"></div>
+        <h3>Informe del coordinador</h3><pre id="auditReport" style="white-space:pre-wrap;margin:0"></pre>
+      </details>
+    </section>
+    <section style="margin-top:16px">
       <h2>Tickets</h2>
       <form class="new" id="newTicket">
         <input name="title" placeholder="Nuevo ticket: que hay que hacer" required maxlength="200">
@@ -156,7 +167,7 @@
 </main>
 <script>
 const STATUS = { backlog: 'Backlog', todo: 'Por hacer', in_progress: 'En curso', review: 'Revision', done: 'Hecho', blocked: 'Bloqueado' };
-const DEPT = { direccion: 'Direccion y gestion', infraestructura: 'Infraestructura y sistemas', seguridad_soporte: 'Seguridad y soporte', expertos: 'Expertos en tecnologia' };
+const DEPT = { direccion: 'Direccion y gestion', infraestructura: 'Infraestructura y sistemas', seguridad_soporte: 'Seguridad y soporte', expertos: 'Expertos en tecnologia', auditoria: 'Auditoria' };
 const PRIO = { low: 'Baja', medium: 'Media', high: 'Alta', urgent: 'Urgente' };
 let agents = [], tickets = [], projects = [], connectors = [], improvements = [], projectId = localStorage.getItem('project') || 'general', openId = null;
 
@@ -409,8 +420,10 @@ $('#editProject').addEventListener('click', () => {
   openEditor({ title: 'Proyecto: ' + p.name, values: { ...p, budget_usd_month: p.budget_usd_month ?? '', workdir: p.workdir ?? '' },
     fields: [{ name: 'name', label: 'Nombre' }, { name: 'description', label: 'Descripcion', type: 'textarea' },
       { name: 'workdir', label: 'Carpeta de trabajo (relativa, opcional)', hint: 'Subcarpeta de TEAMIT_WORKDIR donde trabajan los agentes de este proyecto.' },
+      { name: 'origin_type', label: 'Origen del proyecto', type: 'select', options: [['existing', 'Ya existe un entorno/sistema que auditar'], ['new', 'Parte de cero (se audita el origen: requisitos, alcance, dependencias)']] },
+      { name: 'origin_notes', label: 'Notas del origen (lo que sepas)', type: 'textarea', hint: 'Dominios, servidores, repositorios, proveedores, contactos... Cuanto mas des, menos lagunas tendra la auditoria.' },
       { name: 'budget_usd_month', label: 'Presupuesto mensual del proyecto (USD, vacio = sin limite)', hint: 'Al acercarse al limite el sistema usa modelos mas baratos; al agotarse deja de ejecutar.' }],
-    onSave: (b) => api('projects/' + p.id, { method: 'PATCH', body: { name: b.name, description: b.description, workdir: b.workdir.trim() || null, budget_usd_month: num(b.budget_usd_month) } }) });
+    onSave: (b) => api('projects/' + p.id, { method: 'PATCH', body: { name: b.name, description: b.description, origin_type: b.origin_type, origin_notes: b.origin_notes, workdir: b.workdir.trim() || null, budget_usd_month: num(b.budget_usd_month) } }) });
 });
 function editConnector(c) {
   openEditor({ title: 'Conector: ' + c.name, values: c,
@@ -423,6 +436,73 @@ async function renderSettings() {
   if (!me || me.role !== 'admin') return;
   const st = await api('settings');
   $('#settings').textContent = `Runtime: ${st.runtime} · Permisos de Claude Code: ${st.permission_mode} · Latido automatico: ${st.autorun ? 'cada ' + st.heartbeat_ms / 1000 + ' s' : 'desactivado'} · Cookie solo HTTPS: ${st.cookie_secure ? 'si' : 'no'}`;
+}
+
+// ---- Auditoria del proyecto
+const SEVCOLOR = { critical: 'var(--bad)', high: 'var(--bad)', medium: 'var(--warn)', low: 'var(--muted)', info: 'var(--muted)' };
+const FSTATE = { open: 'Abierto', accepted: 'Aceptado', fixed: 'Corregido', wont_fix: 'Descartado' };
+let auditData = null;
+function banner(color, ...kids) { return el('div', { style: `border-left:4px solid ${color};padding:8px 12px;background:var(--bg);border-radius:6px` }, ...kids); }
+async function renderAudit() {
+  const d = auditData = await api('projects/' + projectId + '/audit'); const box = $('#auditStatus'); box.replaceChildren();
+  const p = d.project, admin = me && me.role === 'admin';
+  const start = el('button', { class: 'admin-only', onclick: startAuditUi }, p.audit_status === 'completed' || p.audit_status === 'waived' ? 'Iniciar nueva auditoria' : 'Iniciar auditoria');
+  const waive = el('button', { class: 'secondary admin-only', onclick: waiveUi }, 'Eximir con motivo');
+  if (p.audit_status === 'pending') {
+    box.append(banner('var(--bad)', el('b', {}, 'Proyecto sin auditar. '), p.audit_required ? 'Los agentes no trabajaran en tickets normales hasta completar la auditoria inicial (solo lectura: inventario, hallazgos con evidencia y lagunas).' : 'La auditoria obligatoria esta desactivada en este servidor.',
+      el('div', { class: 'row' }, start, waive)));
+  } else if (p.audit_status === 'in_progress') {
+    const t = d.current_tickets, areas = t.filter((x) => x.kind === 'audit_area'), done = areas.filter((x) => x.status === 'done').length;
+    box.append(banner('var(--warn)', el('b', {}, 'Auditoria en curso: '), done + ' de ' + areas.length + ' areas aprobadas. ',
+      'Cada area la revisa un auditor especializado; apruebala en su ticket. Cuando todas esten aprobadas, el coordinador consolida el informe y tu lo apruebas.',
+      ...t.map((x) => el('div', {}, el('a', { href: '#', onclick: (e) => { e.preventDefault(); openTicket(x.id); } }, x.title), el('small', { style: 'color:var(--muted)' }, ' · ' + agentName(x.assignee_id) + ' · ' + STATUS[x.status]))),
+      el('div', { class: 'row' }, el('button', { class: 'secondary admin-only', onclick: cancelAuditUi }, 'Cancelar auditoria'))));
+  } else if (p.audit_status === 'completed') {
+    box.append(banner(p.audit_stale ? 'var(--warn)' : 'var(--ok)', el('b', {}, 'Auditado'), ' el ' + new Date(p.audited_at).toLocaleDateString() + ' (hace ' + p.audit_age_days + ' dias). ' + (p.audit_stale ? 'La auditoria esta caducada: conviene repetirla. ' : ''),
+      'Abiertos: ' + Object.entries(d.findings).map(([k, v]) => v + ' ' + k).join(', ') + (d.gaps ? ' · ' + d.gaps + ' lagunas por verificar' : '') + ' · ' + d.inventory + ' elementos de inventario.',
+      el('div', { class: 'row' }, start)));
+  } else {
+    box.append(banner('var(--muted)', el('b', {}, 'Eximido de la auditoria inicial. '), 'Motivo: ' + (p.audit_waived_reason || '-'), el('div', { class: 'row' }, start)));
+  }
+  $('#auditReport').textContent = d.report || '(todavia no hay informe)';
+  const [fnd, inv] = await Promise.all([api('findings?project_id=' + projectId), api('inventory?project_id=' + projectId)]);
+  renderFindings(fnd); renderInventory(inv);
+}
+function renderFindings(all) {
+  const sev = $('#findSev').value, states = $('#findState').value.split(',').filter(Boolean);
+  const list = all.filter((f) => (!sev || f.severity === sev) && (!states.length || states.includes(f.status)));
+  const box = $('#findings'); box.replaceChildren();
+  if (!list.length) box.append(el('p', {}, 'Sin hallazgos con este filtro.'));
+  for (const f of list) {
+    const st = el('select', { onchange: (e) => patchFinding(f.id, { status: e.target.value }) }, ...Object.entries(FSTATE).map(([k, v]) => el('option', { value: k, selected: k === f.status }, v)));
+    box.append(el('div', { class: 'comment' },
+      el('b', { style: `color:${SEVCOLOR[f.severity]}` }, f.kind === 'gap' ? '[laguna - no verificado] ' : '[' + f.severity + '] '), f.title, el('small', { style: 'color:var(--muted)' }, '  ' + f.area + ' · ' + agentName(f.author)),
+      f.evidence ? '\nEvidencia: ' + f.evidence : '', f.recommendation ? '\nRecomendacion: ' + f.recommendation : '',
+      el('div', { class: 'row' }, st, ...(f.kind === 'finding' && (f.status === 'open' || f.status === 'accepted') ? [el('button', { class: 'secondary', onclick: () => findingTicket(f.id) }, 'Crear ticket de correccion')] : []))));
+  }
+  box.dataset.all = '1'; renderFindings.cache = all;
+}
+function renderInventory(items) {
+  const box = $('#inventory'); box.replaceChildren();
+  if (!items.length) { box.append(el('p', {}, 'Inventario vacio.')); return; }
+  const byCat = {}; for (const i of items) (byCat[i.category] ||= []).push(i);
+  for (const [cat, list] of Object.entries(byCat)) box.append(el('div', { class: 'comment' }, el('b', {}, cat + ' (' + list.length + '): '), list.map((i) => i.name + (i.details ? ' - ' + i.details : '')).join(' · ')));
+}
+$('#findSev').addEventListener('change', () => renderFindings(renderFindings.cache || []));
+$('#findState').addEventListener('change', () => renderFindings(renderFindings.cache || []));
+async function patchFinding(id, body) { try { await api('findings/' + id, { method: 'PATCH', body }); await refreshLearning(); } catch (e) { fail(e); } }
+async function findingTicket(id) { try { const t = await api('findings/' + id + '/ticket', { method: 'POST' }); await load(); await openTicket(t.id); } catch (e) { fail(e); } }
+async function startAuditUi() {
+  if (!confirm('Se crearan un ticket para el coordinador y uno por cada area (infraestructura, redes, seguridad, identidad, copias, documentacion y costes). Los auditores trabajan en solo lectura. Continuar?')) return;
+  try { await api('projects/' + projectId + '/audit/start', { method: 'POST' }); await load(); } catch (e) { fail(e); }
+}
+async function waiveUi() {
+  const reason = prompt('Motivo de la exencion (minimo 10 caracteres; queda registrado):'); if (!reason) return;
+  try { await api('projects/' + projectId + '/audit/waive', { method: 'POST', body: { reason } }); await load(); } catch (e) { fail(e); }
+}
+async function cancelAuditUi() {
+  if (!confirm('Cancelar la auditoria en curso? Sus tickets quedaran bloqueados.')) return;
+  try { await api('projects/' + projectId + '/audit/cancel', { method: 'POST' }); await load(); } catch (e) { fail(e); }
 }
 
 // ---- Control (estadisticas y auditoria)
@@ -440,7 +520,7 @@ async function renderStats() {
   const pr = projects.find((x) => x.id === projectId), spent = (st.by_project.find((x) => x.project_id === projectId) || {}).cost_usd || 0;
   if (pr && pr.budget_usd_month != null) box.append(el('div', {}, 'Presupuesto del proyecto: ' + usd(spent) + ' de ' + usd(pr.budget_usd_month), bar(spent, pr.budget_usd_month || 0.0001)));
   for (const a of st.by_agent.filter((x) => x.budget_usd_month != null)) box.append(el('div', {}, a.name + ': ' + usd(a.cost_usd) + ' de ' + usd(a.budget_usd_month), bar(a.cost_usd, a.budget_usd_month || 0.0001)));
-  box.append(el('p', { style: 'color:var(--muted)' }, 'Memoria: ' + st.memory.active + ' recuerdos activos, ' + st.memory.archived + ' archivados · Subagentes activos: ' + st.subagents.active + ' · Consultas entre agentes pendientes: ' + st.pending_consultas));
+  box.append(el('p', { style: 'color:var(--muted)' }, 'Memoria: ' + st.memory.active + ' recuerdos activos, ' + st.memory.archived + ' archivados · Subagentes activos: ' + st.subagents.active + ' · Consultas entre agentes pendientes: ' + st.pending_consultas + ' · Proyectos pendientes de auditar: ' + st.audits.pending + ' · Riesgos altos/criticos abiertos: ' + st.audits.open_critical));
 }
 async function renderEvents() {
   if (!me || me.role !== 'admin') return;
@@ -507,7 +587,7 @@ async function renderGraph() {
   const l = $('#legend'); l.replaceChildren(...Object.entries(GNAME).map(([k, v]) => el('span', { style: `color:${GCOLOR[k]};margin-right:12px` }, '● ' + v)), document.createTextNode('Mas opaco = mas confianza.'));
 }
 async function refreshLearning() {
-  await Promise.all([renderStats(), renderMemory(), renderGraph(), renderEvents()]);
+  await Promise.all([renderAudit(), renderStats(), renderMemory(), renderGraph(), renderEvents()]);
 }
 
 let me = null;
