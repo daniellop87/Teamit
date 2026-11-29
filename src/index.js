@@ -10,6 +10,7 @@ import { createNotifier, DEFAULT_NOTIFY_EVENTS } from './notify.js';
 import { ensureBootstrapAdmin } from './auth.js';
 import { ensureAuditTeam } from './audit.js';
 import { actionMode } from './approvals.js';
+import { openVault } from './vault/vault.js';
 
 const dbPath = process.env.TEAMIT_DB ?? 'data/teamit.db';
 const db = openDb(dbPath);
@@ -30,8 +31,12 @@ const port = Number(process.env.PORT ?? 3000);
 const host = process.env.HOST ?? '127.0.0.1';
 const concurrency = Number(process.env.TEAMIT_CONCURRENCY ?? 3);
 
+// Vault de secretos: base de datos y clave PROPIAS (data/vault/), separadas de la base principal.
+const vault = openVault({ dir: process.env.TEAMIT_VAULT_DIR ?? join(dirname(dbPath), 'vault') });
+for (const w of vault.status().warnings) console.warn(`Vault: ${w}`);
+
 const bus = new EventEmitter();
-const worker = createWorker(db, runtime, { bus, concurrency });
+const worker = createWorker(db, runtime, { bus, concurrency, vault });
 
 // Copias de seguridad automaticas (cada 24 h, se conservan 7). TEAMIT_BACKUP_EVERY_HOURS=0 las desactiva.
 const backups = startBackups(db, {
@@ -58,7 +63,7 @@ if (process.env.TEAMIT_NOTIFY_WEBHOOK_URL) {
 }
 
 // Vigilante siempre activo: recupera ejecuciones huerfanas, marca SLA vencidos y hace el mantenimiento.
-const stopWatchdog = startWatchdog(db, Number(process.env.TEAMIT_WATCHDOG_MS ?? 60_000));
+const stopWatchdog = startWatchdog(db, Number(process.env.TEAMIT_WATCHDOG_MS ?? 60_000), { vault });
 
 if (process.env.TEAMIT_AUTORUN === '1') {
   startHeartbeat(db, worker, Number(process.env.TEAMIT_HEARTBEAT_MS ?? 30_000));
@@ -72,6 +77,7 @@ const server = createApp({
   bus,
   lastBackup: backups.last,
   notifier,
+  vault,
   secureCookie: process.env.TEAMIT_COOKIE_SECURE === '1',
   settings: {
     runtime: runtimeName,

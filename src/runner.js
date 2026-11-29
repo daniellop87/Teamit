@@ -107,7 +107,7 @@ export class RunError extends Error {
 const MAX_SUBTICKETS = 10;
 const MAX_DEPTH = 2;
 const MAX_HISTORY = 10; // comentarios que se envian al modelo (ahorra tokens)
-const BLOCK_RE = /```(?:delegar|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario)[ \t]*\r?\n[\s\S]*?```/gi;
+const BLOCK_RE = /```(?:delegar|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso)[ \t]*\r?\n[\s\S]*?```/gi;
 
 /** Quita los bloques del protocolo del texto que se guarda como comentario. */
 export const stripBlocks = (text) => String(text ?? '').replace(BLOCK_RE, '').trim();
@@ -148,7 +148,7 @@ export function createSubtickets(db, ticket, agent, plan) {
   return created;
 }
 
-function buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines = [], actionLines = [] }) {
+function buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines = [], actionLines = [], secretLines = [] }) {
   const history = comments.length
     ? comments.map((c) => `- ${c.author}: ${String(c.body).slice(0, 2000)}`).join('\n')
     : '(sin comentarios)';
@@ -199,6 +199,7 @@ function buildPrompt({ ticket, comments, reports, project, connectors, agent, me
     ...memoryLines(memories),
     ...auditLines,
     ...actionLines,
+    ...secretLines,
     ...(notices.length
       ? ['Avisos de otros agentes:', ...notices.map((n) => `- de ${n.from_agent}: ${n.body.slice(0, 1000)}`), '']
       : []),
@@ -305,8 +306,26 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
           '',
         ];
   const notices = takeNotices(db, agent.id);
-  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines });
   const runId = randomUUID();
+  // Credenciales: el vault decide cuales recibe esta ejecucion (ambito, conector, agente y nivel segun el modo). El agente solo ve sus NOMBRES.
+  const secrets = opts.vault
+    ? opts.vault.resolveForRun({ projectId, agentId: agent.id, mode: approval ? 'act' : 'plan', connectorIds: connectors.map((c) => c.id), ticketId, runId })
+    : null;
+  const redact = secrets?.redact ?? ((t) => t);
+  const secretLines = secrets
+    ? [
+        ...(secrets.used.length
+          ? [
+              'Credenciales disponibles (variables de entorno; las marcadas "fichero" contienen la RUTA de un fichero). Usalas por su nombre y NUNCA imprimas, registres ni copies sus valores:',
+              ...secrets.used.map((u) => `- ${u.env.map((e) => (u.file_env.includes(e) ? `${e} (fichero)` : e)).join(', ')}: ${u.name} (${u.level === 'write' ? 'escritura' : 'lectura'})`),
+            ]
+          : []),
+        ...(secrets.withheld.length ? [`Credenciales de escritura que tendras solo cuando una persona apruebe tu plan: ${secrets.withheld.map((w) => w.name).join(', ')}.`] : []),
+        'Si necesitas una credencial que no tienes, pidela con un bloque ```acceso ([{"secret":"nombre o descripcion","reason":"para que"}]); una persona decide. Nunca pidas ni escribas valores.',
+        '',
+      ]
+    : [];
+  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines });
   db.prepare(
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)
      VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -317,6 +336,10 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   }
   activeRuns.add(runId);
   controllers.set(runId, { controller, ticketId });
+  if (secrets?.used.length) {
+    db.prepare('UPDATE runs SET secrets = ? WHERE id = ?').run(JSON.stringify(secrets.used.map((u) => ({ name: u.name, version: u.version, level: u.level }))), runId);
+    logEvent(db, { actor: `agent:${agent.id}`, type: 'secret_used', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { secrets: secrets.used.map((u) => u.name), mode: approval ? 'act' : 'plan' } });
+  }
   touch(db, runId, memories);
   db.prepare("UPDATE tickets SET status = 'in_progress', updated_at = ? WHERE id = ?").run(Date.now(), ticketId);
 
@@ -327,7 +350,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     const res = await runtime(prompt, agent, {
       project,
       connectors,
-      env: connectorEnv(connectors),
+      env: { ...connectorEnv(connectors), ...(secrets?.env ?? {}) },
       tools: webTools(agent),
       model: plan.model,
       effort: plan.effort,
@@ -338,13 +361,14 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       timeoutMs: runTimeoutMs(),
     });
     usage = normUsage(res, prompt);
-    output = usage.text;
+    output = redact(usage.text); // ningun valor de credencial llega a un comentario, a la memoria ni a un hallazgo
   } catch (err) {
     ok = false;
     output = controller.signal.aborted
       ? `Ejecucion cancelada: ${String(controller.signal.reason ?? 'por una persona')}`
-      : `Error del agente: ${err.message}`;
+      : `Error del agente: ${redact(err.message)}`;
   }
+  secrets?.cleanup(); // borra los ficheros temporales de credenciales
   // A partir de aqui todo es sincrono hasta guardar el resultado: la ejecucion deja de estar "viva".
   activeRuns.delete(runId);
   controllers.delete(runId);
@@ -374,6 +398,12 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       made.inventory = got.inventory;
       for (const id of got.findings) logEvent(db, { actor, type: 'finding_created', entity_type: 'finding', entity_id: id, project_id: projectId });
       saveReport(db, ticket, stripBlocks(output));
+    }
+    if (opts.vault) {
+      for (const r of parseBlock(output, 'acceso').slice(0, 3)) {
+        const rid = opts.vault.createRequest({ agent_id: agent.id, project_id: projectId, ticket_id: ticketId, secret: typeof r?.secret === 'string' ? r.secret : '', reason: typeof r?.reason === 'string' ? r.reason : '' });
+        if (rid) logEvent(db, { actor, type: 'secret_requested', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { secret: String(r.secret).slice(0, 80), agent: agent.id } });
+      }
     }
     made.skills = learnSkills(db, agent.id, parseSkillsUsed(output));
     const used = parseSkillsUsed(output);
@@ -528,9 +558,17 @@ export function escalateOverdue(db, now = Date.now()) {
  * cada 6 horas, hace el mantenimiento de memoria y subagentes.
  */
 let lastMaintenance = 0;
-export function watchdogOnce(db, now = Date.now()) {
+export function watchdogOnce(db, now = Date.now(), { vault = null } = {}) {
   const recovered = recoverOrphans(db, now);
   const overdue = escalateOverdue(db, now);
+  if (vault) {
+    // Caducidades y credenciales sin rotar: un aviso por secreto y dia (nunca con valores).
+    const h = vault.health(now);
+    for (const [type, names] of [['secret_expired', h.expired], ['secret_expiring', h.expiring], ['secret_stale', h.stale]]) {
+      for (const name of names) logEvent(db, { actor: 'system', type, entity_type: 'secret', entity_id: name, detail: { secret: name }, dedupeMs: 86_400_000 });
+    }
+    try { vault.sweep(); } catch { /* limpieza best-effort */ }
+  }
   if (now - lastMaintenance > 6 * 3_600_000) {
     lastMaintenance = now;
     try { runMaintenance(db, now); } catch { /* el mantenimiento nunca debe parar al vigilante */ }
@@ -538,8 +576,8 @@ export function watchdogOnce(db, now = Date.now()) {
   return { recovered, overdue };
 }
 
-export function startWatchdog(db, intervalMs = 60_000) {
-  const timer = setInterval(() => { try { watchdogOnce(db); } catch { /* idem */ } }, intervalMs);
+export function startWatchdog(db, intervalMs = 60_000, opts = {}) {
+  const timer = setInterval(() => { try { watchdogOnce(db, Date.now(), opts); } catch { /* idem */ } }, intervalMs);
   timer.unref();
   return () => clearInterval(timer);
 }

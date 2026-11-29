@@ -1,8 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { openDb, migrate } from './db.js';
 import { backupName, backupTo, validateBackup } from './backups.js';
+import { newKey } from './vault/crypto.js';
+import { openVault } from './vault/vault.js';
 import { createUser, destroyUserSessions, hashPassword, validatePassword, validateUsername } from './auth.js';
 
 const [cmd, name, role = 'member'] = process.argv.slice(2);
@@ -14,6 +16,8 @@ const usage = () => {
       '     node src/cli.js set-password <usuario>\n' +
       '     node src/cli.js backup-db [fichero]        copia consistente de la base (sin sesiones)\n' +
       '     node src/cli.js restore-db <fichero>       restaura una copia (PARA EL SERVIDOR ANTES)\n' +
+      '     node src/cli.js vault-backup [fichero]     copia del vault (cifrada; guarda la clave APARTE)\n' +
+      '     node src/cli.js vault-rotate-key           cambia la clave maestra del vault\n' +
       '(La contrasena sale de TEAMIT_NEW_PASSWORD o se genera.)',
   );
   process.exitCode = 1;
@@ -36,6 +40,32 @@ try {
     renameSync(tmp, dbPath);
     console.log(`Base restaurada desde ${name} (${check.migrations} migraciones).` + (previous ? ` La anterior se guardo en ${previous}.` : ''));
     console.log('Las sesiones abiertas no se restauran: todo el mundo tendra que volver a iniciar sesion.');
+  } else if (cmd === 'vault-backup' || cmd === 'vault-rotate-key') {
+    const dir = process.env.TEAMIT_VAULT_DIR ?? join(dirname(dbPath), 'vault');
+    const vault = openVault({ dir });
+    if (cmd === 'vault-backup') {
+      const file = name ?? join(dir, 'backups', `vault-${Date.now()}.db`);
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      vault.backup(file);
+      console.log(`Copia del vault: ${file}\nEsta cifrada, pero sin la clave maestra no sirve de nada: guarda la clave en otro sitio distinto.`);
+    } else {
+      // Se escribe la clave nueva ANTES de reenvolver, para que un fallo a mitad no deje el vault sin clave.
+      const info = vault.keyInfo();
+      const next = newKey();
+      const nextFile = join(dir, 'vault.key.next');
+      writeFileSync(nextFile, next + '\n', { mode: 0o600 });
+      chmodSync(nextFile, 0o600);
+      const kid = vault.rewrap(next);
+      if (info.source === 'auto-file' || info.source === 'file') {
+        const target = info.path;
+        copyFileSync(target, `${target}.anterior-${Date.now()}`);
+        renameSync(nextFile, target);
+        console.log(`Clave maestra cambiada (kid ${kid}). La anterior se conserva en ${target}.anterior-*: borrala cuando hayas comprobado que todo funciona.`);
+      } else {
+        console.log(`Clave maestra cambiada (kid ${kid}). La nueva esta en ${nextFile}: ponla en TEAMIT_VAULT_KEY (contenido del fichero) y despues BORRA el fichero.`);
+      }
+    }
+    vault.close();
   } else if (cmd === 'backup-db') {
     const db = openDb(dbPath);
     migrate(db);

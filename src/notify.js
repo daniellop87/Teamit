@@ -3,6 +3,7 @@ import { assertSafeUrl } from './netsafe.js';
 
 export const DEFAULT_NOTIFY_EVENTS = [
   'approval_requested', 'run_orphaned', 'budget_blocked', 'audit_completed', 'finding_created', 'sla_breached', 'run_failed', 'job_failed', 'login_failed',
+  'secret_requested', 'secret_expired', 'secret_expiring', 'secret_stale',
 ];
 
 // Texto que acaba en un chat compartido: sin saltos de linea, sin menciones masivas ni marcado de enlaces.
@@ -67,6 +68,14 @@ export function createNotifier(db, { url, events = DEFAULT_NOTIFY_EVENTS, public
         if (failures.size > 500) for (const [k, v] of failures) if (!v.some((x) => x > e.at - 600_000)) failures.delete(k);
         return list.length === 5 ? `Seguridad: 5 intentos de acceso fallidos para el usuario "${key}" en 10 minutos.` : null;
       }
+      case 'secret_requested':
+        return `Un agente pide acceso a una credencial en "${clean(projectName(e.project_id))}": ${clean(e.detail?.secret, 80)}. Decide en el vault.`;
+      case 'secret_expired':
+        return `Credencial CADUCADA: ${clean(e.detail?.secret, 80)}. Los agentes ya no la reciben.`;
+      case 'secret_expiring':
+        return `Credencial a punto de caducar (menos de 7 dias): ${clean(e.detail?.secret, 80)}.`;
+      case 'secret_stale':
+        return `Credencial sin rotar mas de lo previsto: ${clean(e.detail?.secret, 80)}.`;
       default:
         return null;
     }

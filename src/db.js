@@ -20,17 +20,17 @@ export function openDb(path = process.env.TEAMIT_DB ?? 'data/teamit.db') {
 }
 
 /** Aplica en orden las migraciones SQL que falten. */
-export function migrate(db) {
+export function migrate(db, dir = MIGRATIONS_DIR) {
   db.exec(
     'CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT NOT NULL PRIMARY KEY, applied_at BIGINT NOT NULL)',
   );
   const applied = new Set(
     db.prepare('SELECT version FROM schema_migrations').all().map((r) => r.version),
   );
-  const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
+  const files = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
   for (const file of files) {
     if (applied.has(file)) continue;
-    const sql = readFileSync(join(MIGRATIONS_DIR, file), 'utf8');
+    const sql = readFileSync(join(dir, file), 'utf8');
     // Las migraciones que reconstruyen tablas necesitan claves foraneas apagadas (no se puede dentro de una transaccion).
     const noFk = sql.startsWith('-- teamit:no-fk');
     if (noFk) db.exec('PRAGMA foreign_keys = OFF');

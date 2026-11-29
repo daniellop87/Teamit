@@ -14,7 +14,7 @@ const PRIORITY = { urgent: 0, high: 1, medium: 2, low: 3 };
  * No usa temporizadores propios: trabaja cuando llega un trabajo o termina otro. Si hay trabajos pendientes
  * pero ninguno puede empezar (el agente esta ocupado por otra via), vuelve a mirar en 2 segundos.
  */
-export function createWorker(db, runtime, { concurrency = Number(process.env.TEAMIT_CONCURRENCY ?? 3), fetch: fetchImpl, bus } = {}) {
+export function createWorker(db, runtime, { concurrency = Number(process.env.TEAMIT_CONCURRENCY ?? 3), fetch: fetchImpl, bus, vault = null } = {}) {
   const running = new Map(); // jobId -> { promise, ticketId }
   const cancelling = new Set(); // ticketId con cancelacion pedida
   let stopped = false;
@@ -70,7 +70,7 @@ export function createWorker(db, runtime, { concurrency = Number(process.env.TEA
       let error = null;
       let runId = null;
       try {
-        const r = await runTicket(db, runtime, job.ticket_id, { fetch: fetchImpl });
+        const r = await runTicket(db, runtime, job.ticket_id, { fetch: fetchImpl, vault });
         runId = r.runId;
       } catch (err) {
         status = 'failed';

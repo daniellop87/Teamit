@@ -15,6 +15,8 @@ import {
 import { AgentError, createAgent, validateAgent } from './agents.js';
 import { makeAccess, targetOf } from './access.js';
 import { approvalsApi } from './api_approvals.js';
+import { vaultApi } from './api_vault.js';
+import { VaultError } from './vault/vault.js';
 import { ApprovalError } from './approvals.js';
 import { AuditError, assertCanClose, publicProject } from './audit.js';
 import { auditApi } from './api_audit.js';
@@ -107,12 +109,12 @@ const ADMIN_RESOURCES = new Set(['projects', 'connectors', 'experts', 'agents', 
  */
 export function createApp({
   db, runtime, fetch: fetchImpl, insecureNoAuth = false, secureCookie = false, settings = {},
-  bus, worker, concurrency, lastBackup = () => null, streamPingMs = 25_000, notifier = null,
+  bus, worker, concurrency, lastBackup = () => null, streamPingMs = 25_000, notifier = null, vault = null,
 }) {
   // `bus` reparte los avisos de cambio a los paneles abiertos (flujo /api/stream); `worker` es la cola de ejecuciones.
   const events = bus ?? new EventEmitter();
   events.setMaxListeners(0);
-  const jobs = worker ?? createWorker(db, runtime, { fetch: fetchImpl, bus: events, concurrency });
+  const jobs = worker ?? createWorker(db, runtime, { fetch: fetchImpl, bus: events, concurrency, vault });
   const limiter = createLimiter({ max: 5 });
   const ipLimiter = createLimiter({ max: 30 });
   const agentExists = (id) => !!db.prepare('SELECT 1 AS x FROM agents WHERE id = ? AND retired_at IS NULL').get(id);
@@ -255,6 +257,13 @@ export function createApp({
       throw new HttpError(403, 'Solo los administradores pueden cambiar la configuracion');
     }
 
+    // Vault de secretos: solo administradores (ni siquiera para leer los metadatos).
+    if (resource === 'vault') {
+      if (!isAdmin) throw new HttpError(403, 'Solo para administradores');
+      if (await vaultApi({ db, vault, req, res, url, user, parts, h: { send, readJson, HttpError } })) return undefined;
+      throw new HttpError(404, 'Ruta no encontrada');
+    }
+
     // Permisos por proyecto: un miembro solo llega a lo que cuelga de sus proyectos (lo demas responde como si no existiera).
     const access = makeAccess(db, user);
     if (!access.admin) {
@@ -317,7 +326,7 @@ export function createApp({
     // Resumen de solo lectura del entorno (se cambia con variables de entorno al arrancar).
     if (resource === 'settings' && req.method === 'GET') {
       if (!isAdmin) throw new HttpError(403, 'Solo para administradores');
-      return send(res, 200, { ...settings, queue: jobs.status(), last_backup: lastBackup(), notifications: notifier ? notifier.status() : { enabled: false } });
+      return send(res, 200, { ...settings, queue: jobs.status(), last_backup: lastBackup(), notifications: notifier ? notifier.status() : { enabled: false }, vault: vault ? { enabled: true, ...vault.status() } : { enabled: false } });
     }
 
     if (resource === 'projects') {
@@ -726,7 +735,7 @@ export function createApp({
         return send(res, 202, { job, existing });
       }
       if (id && sub === 'run' && req.method === 'POST') {
-        const result = await runTicket(db, runtime, id, { fetch: fetchImpl });
+        const result = await runTicket(db, runtime, id, { fetch: fetchImpl, vault });
         return send(res, 200, { ...result, ticket: ticketWithDetail(id) });
       }
     }
@@ -773,7 +782,7 @@ export function createApp({
       if (req.method !== 'GET') throw new HttpError(405, 'Metodo no permitido');
       return await staticFile(req, res, url);
     } catch (err) {
-      const status = err instanceof HttpError || err instanceof RunError || err instanceof ConnectorError || err instanceof AuthError || err instanceof AuditError || err instanceof ApprovalError || err instanceof AgentError || err instanceof ExpertError ? err.status : 500;
+      const status = err instanceof HttpError || err instanceof RunError || err instanceof ConnectorError || err instanceof AuthError || err instanceof AuditError || err instanceof VaultError || err instanceof ApprovalError || err instanceof AgentError || err instanceof ExpertError ? err.status : 500;
       if (status === 500) console.error(err);
       send(res, status, { error: status === 500 ? 'Error interno' : err.message });
     }
