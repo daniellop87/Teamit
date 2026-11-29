@@ -23,6 +23,7 @@ import { auditApi } from './api_audit.js';
 import { backupName, backupTo } from './backups.js';
 import { logEvent } from './events.js';
 import { slaHours } from './runner.js';
+import { parseRules } from './egress.js';
 import { createWorker } from './queue.js';
 import { onTicketStatusChange } from './learning.js';
 import { learningApi } from './api_learning.js';
@@ -367,6 +368,13 @@ export function createApp({
           out.origin_type = body.origin_type;
         }
         if ('allow_actions' in body) out.allow_actions = body.allow_actions ? 1 : 0;
+        if ('egress_allow' in body) {
+          const list = Array.isArray(body.egress_allow) ? body.egress_allow.map((x) => String(x).trim()).filter(Boolean) : null;
+          if (!list || list.length > 50) throw new HttpError(400, 'egress_allow debe ser una lista de hasta 50 destinos');
+          const bad = list.find((x) => parseRules([x]).length !== 1);
+          if (bad) throw new HttpError(400, `Destino no valido: ${bad} (usa host, host:puerto o *.dominio)`);
+          out.egress_allow = JSON.stringify([...new Set(list)]);
+        }
         if ('origin_notes' in body) out.origin_notes = String(body.origin_notes ?? '').slice(0, 10000);
         if ('workdir' in body) {
           const w = body.workdir;
@@ -386,7 +394,7 @@ export function createApp({
         db.prepare('INSERT INTO projects (id, name, description, workdir, created_at) VALUES (?, ?, ?, ?, ?)').run(
           pid, f.name, f.description ?? '', f.workdir ?? null, Date.now(),
         );
-        for (const k of ['budget_usd_month', 'origin_type', 'origin_notes', 'allow_actions']) {
+        for (const k of ['budget_usd_month', 'origin_type', 'origin_notes', 'allow_actions', 'egress_allow']) {
           if (k in f) db.prepare(`UPDATE projects SET ${k} = ? WHERE id = ?`).run(f[k], pid);
         }
         logEvent(db, { actor: `user:${user.username}`, type: 'project_created_pending_audit', entity_type: 'project', entity_id: pid, project_id: pid });

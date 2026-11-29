@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrate, openDb } from '../db.js';
 import { VaultError, keyId, loadKey, open, parseKey, seal } from './crypto.js';
-import { AUTO_TYPES, FILE_FIELDS, SECRET_TYPES, computeValue, envPlan, inspectPrivateKey, normalizeParams, prefixOf, requiredFields, usageHint } from './access.js';
+import { AUTO_TYPES, FILE_FIELDS, SECRET_TYPES, computeValue, envPlan, hostsOf, inspectPrivateKey, normalizeParams, prefixOf, requiredFields, usageHint } from './access.js';
 import { assertSafeUrl, canSendSecret } from '../netsafe.js';
 
 export { VaultError, SECRET_TYPES };
@@ -552,6 +552,13 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
           if (m.as === 'file') { const f = writeFile(m.env, value); envOut[m.env] = f; filePaths[m.env] = f; fileEnv.push(m.env); } else envOut[m.env] = value;
           envNames.push(m.env);
         }
+        // Dentro del aislamiento no hay red directa: SSH sale por el proxy de salida (ProxyCommand con nc a traves del socket).
+        if (r.type === 'ssh' && ctx.viaProxy) {
+          const f = writeFile(`${prefix}_SSH_CONFIG`, 'Host *\n  ProxyCommand nc -X connect -x 127.0.0.1:3128 %h %p\n');
+          envOut[`${prefix}_SSH_CONFIG`] = f;
+          filePaths[`${prefix}_SSH_CONFIG`] = f;
+          fileEnv.push(`${prefix}_SSH_CONFIG`);
+        }
         for (const m of plan.filter((e) => e.computed)) {
           if (['access_token', 'bearer_header', 'token_expires_at'].includes(m.computed) && !token) { tokenMissing = true; continue; }
           const v = computeValue(m.computed, { fields, params, token, files: filePaths, env: envOut, prefix });
@@ -566,7 +573,7 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
           if (!envNames.length) continue;
         }
         redactEntries.push({ name: r.name, values: [...Object.values(fields), ...derived, ...(token ? [token.access_token] : [])] });
-        used.push({ id: r.id, name: r.name, version: r.version, level: r.level, type: r.type, env: envNames, file_env: fileEnv, hint: usageHint(r.type, r.name, envNames, params) });
+        used.push({ id: r.id, name: r.name, version: r.version, level: r.level, type: r.type, env: envNames, file_env: fileEnv, hosts: hostsOf(r.type, params), hint: usageHint(r.type, r.name, envNames, params) });
         db.prepare('UPDATE secrets SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?').run(t, r.id);
         audit('use', { secret: r, actor: `agent:${agentId}`, project_id: projectId, ticket_id: ticketId, run_id: runId, detail: { mode, version: r.version } });
       }
@@ -576,6 +583,7 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
         withheld,
         errors,
         redact: makeRedactor(redactEntries),
+        dir, // directorio de los ficheros temporales de credenciales (null si no hay): el aislamiento lo monta en solo lectura
         cleanup: () => { if (dir) rmSync(dir, { recursive: true, force: true }); },
       };
     },

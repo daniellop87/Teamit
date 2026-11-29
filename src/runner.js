@@ -16,6 +16,7 @@ import {
 import { budgetStatus, route } from './router.js';
 import { learnSkills, matchSkills, skillsLine } from './skills.js';
 import { createSubagents, expireIdleSubagents } from './subagents.js';
+import { agentEnv, egressAllowList, loadSandboxConfig, runInSandbox, sandboxPreflight } from './sandbox.js';
 
 export { parseDelegation };
 
@@ -40,28 +41,41 @@ export async function mockRuntime(_prompt, agent, _ctx) {
 export async function claudeRuntime(prompt, agent, ctx = {}) {
   // Las auditorias fuerzan siempre el modo de solo lectura (ctx.permissionMode), sea cual sea el ajuste global.
   const mode = ctx.permissionMode ?? process.env.TEAMIT_PERMISSION_MODE ?? 'plan';
-  const { stdout } = await execFileAsync(
-    process.env.TEAMIT_CLAUDE_BIN ?? 'claude',
-    [
-      '-p', prompt, '--append-system-prompt', agent.system_prompt, '--permission-mode', mode,
-      '--output-format', 'json',
-      ...(ctx.model ? ['--model', ctx.model] : []),
-      ...(ctx.effort && ctx.passEffort ? ['--effort', ctx.effort] : []),
-      ...(ctx.maxBudgetUsd ? ['--max-budget-usd', String(Number(ctx.maxBudgetUsd).toFixed(4))] : []),
-      // Expertos: solo pueden leer la web en los dominios de sus fuentes oficiales (y buscar si esta activado).
-      ...(ctx.tools?.length ? ['--allowedTools', ctx.tools.join(',')] : []),
-    ],
-    {
+  const cfg = ctx.sandbox ?? loadSandboxConfig(process.env);
+  const claudeArgs = [
+    '-p', prompt, '--append-system-prompt', agent.system_prompt, '--permission-mode', mode,
+    '--output-format', 'json',
+    ...(ctx.model ? ['--model', ctx.model] : []),
+    ...(ctx.effort && ctx.passEffort ? ['--effort', ctx.effort] : []),
+    ...(ctx.maxBudgetUsd ? ['--max-budget-usd', String(Number(ctx.maxBudgetUsd).toFixed(4))] : []),
+    // Expertos: solo pueden leer la web en los dominios de sus fuentes oficiales (y buscar si esta activado).
+    ...(ctx.tools?.length ? ['--allowedTools', ctx.tools.join(',')] : []),
+  ];
+  const workdir = projectWorkdir(ctx.project);
+  if (cfg.mode === 'none') {
+    // Sin contenedor: el agente corre en el servidor, pero SIN heredar el entorno del servidor (claves, contrasenas, vault...).
+    const { stdout } = await execFileAsync(process.env.TEAMIT_CLAUDE_BIN ?? 'claude', claudeArgs, {
       timeout: ctx.timeoutMs ?? runTimeoutMs(),
       signal: ctx.signal,
       maxBuffer: 10 * 1024 * 1024,
-      cwd: projectWorkdir(ctx.project),
-      // Solo los secretos de los conectores de ESTE proyecto llegan al agente.
-      env: { ...process.env, ...(ctx.env ?? {}) },
-    },
-  );
-  return parseClaudeOutput(stdout);
+      cwd: workdir,
+      env: agentEnv(process.env, ctx.env ?? {}, { pass: cfg.pass }),
+    });
+    return { ...parseClaudeOutput(stdout), sandbox: 'none' };
+  }
+  // Con contenedor: la carpeta del proyecto se monta de solo lectura salvo que haya un plan aprobado; la red sale por el proxy filtrado.
+  const writable = mode !== 'plan';
+  const r = await runInSandbox(cfg, {
+    runId: ctx.runId ?? 'run', claudeArgs, workdir, writable, env: ctx.env ?? {}, secretsDir: ctx.secretsDir,
+    egressAllow: ctx.egressAllow ?? [], signal: ctx.signal, timeoutMs: ctx.timeoutMs ?? runTimeoutMs(),
+  }).catch((err) => { err.sandbox = cfg.mode; throw err; });
+  return { ...parseClaudeOutput(r.stdout), egress: r.egress, sandbox: cfg.mode };
 }
+
+/**
+ * Comprobacion previa (el orquestador la llama ANTES de gastar una aprobacion): las acciones aprobadas solo corren aisladas.
+ */
+claudeRuntime.preflight = (ctx) => sandboxPreflight(loadSandboxConfig(process.env), ctx);
 
 /** Interpreta la salida JSON de `claude -p --output-format json`; si no es JSON, la trata como texto. */
 export function parseClaudeOutput(stdout) {
@@ -234,6 +248,8 @@ const normUsage = (res, prompt) => {
     input: r.input_tokens ?? Math.ceil(prompt.length / 4),
     output: r.output_tokens ?? Math.ceil(String(r.text ?? '').length / 4),
     cost: Number(r.cost_usd ?? 0),
+    egress: r.egress ?? null,
+    sandbox: r.sandbox ?? null,
   };
 };
 
@@ -291,6 +307,14 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   const wantsApproval = needsApproval(db, ticket, project, audit);
   const approval = wantsApproval ? findUsableApproval(db, ticket) : null;
   const mode = approval ? actionMode() : 'plan';
+  let sbx;
+  try {
+    sbx = loadSandboxConfig(process.env);
+    // Si el aislamiento no es suficiente para actuar, se rechaza AHORA: la aprobacion no se gasta y se puede reintentar al arreglarlo.
+    await runtime.preflight?.({ permissionMode: mode });
+  } catch (err) {
+    throw new RunError(err.message, 409);
+  }
   const actionLines = !wantsApproval
     ? []
     : approval
@@ -309,7 +333,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   const runId = randomUUID();
   // Credenciales: el vault decide cuales recibe esta ejecucion (ambito, conector, agente y nivel segun el modo). El agente solo ve sus NOMBRES.
   const secrets = opts.vault
-    ? await opts.vault.forRun({ projectId, agentId: agent.id, mode: approval ? 'act' : 'plan', connectorIds: connectors.map((c) => c.id), ticketId, runId })
+    ? await opts.vault.forRun({ projectId, agentId: agent.id, mode: approval ? 'act' : 'plan', connectorIds: connectors.map((c) => c.id), ticketId, runId, viaProxy: sbx.mode !== 'none' && sbx.network === 'proxy' })
     : null;
   const redact = secrets?.redact ?? ((t) => t);
   const secretLines = secrets
@@ -345,7 +369,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   db.prepare("UPDATE tickets SET status = 'in_progress', updated_at = ? WHERE id = ?").run(Date.now(), ticketId);
 
   let output;
-  let usage = { input: 0, output: 0, cost: 0 };
+  let usage = { input: 0, output: 0, cost: 0, egress: null, sandbox: null };
   let ok = true;
   try {
     const res = await runtime(prompt, agent, {
@@ -360,11 +384,16 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       permissionMode: mode,
       signal: controller.signal,
       timeoutMs: runTimeoutMs(),
+      runId,
+      sandbox: sbx,
+      secretsDir: secrets?.dir ?? null,
+      egressAllow: egressAllowList({ project, connectors, used: secrets?.used ?? [], agent }),
     });
     usage = normUsage(res, prompt);
     output = redact(usage.text); // ningun valor de credencial llega a un comentario, a la memoria ni a un hallazgo
   } catch (err) {
     ok = false;
+    usage = { ...usage, egress: err.egress ?? null, sandbox: err.sandbox ?? null };
     output = controller.signal.aborted
       ? `Ejecucion cancelada: ${String(controller.signal.reason ?? 'por una persona')}`
       : `Error del agente: ${redact(err.message)}`;
@@ -421,9 +450,13 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   }
 
   const now = Date.now();
-  db.prepare('UPDATE runs SET status = ?, output = ?, finished_at = ?, input_tokens = ?, output_tokens = ?, cost_usd = ? WHERE id = ?').run(
-    ok ? 'succeeded' : 'failed', output, now, usage.input, usage.output, usage.cost, runId,
+  db.prepare('UPDATE runs SET status = ?, output = ?, finished_at = ?, input_tokens = ?, output_tokens = ?, cost_usd = ?, sandbox = ?, egress = ? WHERE id = ?').run(
+    ok ? 'succeeded' : 'failed', output, now, usage.input, usage.output, usage.cost, usage.sandbox, JSON.stringify(usage.egress ?? {}), runId,
   );
+  // Un intento de salir a un destino no autorizado es una senal fuerte (p. ej. instrucciones inyectadas en un ticket o una web): queda registrado.
+  if (usage.egress?.denied?.length) {
+    logEvent(db, { actor, type: 'egress_denied', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { run: runId, hosts: usage.egress.denied.slice(0, 10).map((d) => d.host) } });
+  }
   const comment = ok ? stripBlocks(output) || '(sin salida)' : output;
   db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticketId, agent.id, comment, now);
   const notes = [];
@@ -470,6 +503,8 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     approval_requested: made.approval,
     route: { model: plan.tier, effort: plan.effort, complexity: plan.complexity, reason: plan.reason },
     usage: { input_tokens: usage.input, output_tokens: usage.output, cost_usd: usage.cost },
+    sandbox: usage.sandbox,
+    egress: usage.egress,
   };
 }
 

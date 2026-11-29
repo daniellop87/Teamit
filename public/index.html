@@ -271,7 +271,7 @@ async function openTicket(id) {
       el('button', { onclick: () => patch({ status: 'done' }) }, 'Aprobar (hecho)'),
       el('button', { class: 'secondary', onclick: () => patch({ status: 'todo' }) }, 'Rehacer'))] : []),
     ...(t.runs.length ? [el('details', {}, el('summary', {}, 'Ejecuciones (' + t.runs.length + ')'), ...t.runs.map((r) =>
-      el('div', { class: 'comment', title: r.route_reason || '' }, agentName(r.agent_id) + ' · ' + (r.model || '-') + (r.effort ? '/' + r.effort : '') + ' · $' + Number(r.cost_usd).toFixed(4) + ' · ' + (r.input_tokens + r.output_tokens) + ' tokens · ' + (r.mode === 'act' ? 'ACCION (aprobada) · ' : '') + (JSON.parse(r.secrets || '[]').length ? 'credenciales: ' + JSON.parse(r.secrets).map((x) => x.name).join(', ') + ' · ' : '') + (r.outcome === 'good' ? 'aprobada' : r.outcome === 'bad' ? 'devuelta' : r.status),
+      el('div', { class: 'comment', title: r.route_reason || '' }, agentName(r.agent_id) + ' · ' + (r.model || '-') + (r.effort ? '/' + r.effort : '') + ' · $' + Number(r.cost_usd).toFixed(4) + ' · ' + (r.input_tokens + r.output_tokens) + ' tokens · ' + (r.mode === 'act' ? 'ACCION (aprobada) · ' : '') + (r.sandbox && r.sandbox !== 'none' ? 'aislada (' + r.sandbox + ') · ' : '') + egressText(r) + (JSON.parse(r.secrets || '[]').length ? 'credenciales: ' + JSON.parse(r.secrets).map((x) => x.name).join(', ') + ' · ' : '') + (r.outcome === 'good' ? 'aprobada' : r.outcome === 'bad' ? 'devuelta' : r.status),
         el('small', {}, r.route_reason ? '\n' + r.route_reason : ''))))] : []),
     ...(t.messages.length ? [el('h3', {}, 'Mensajes entre agentes'), ...t.messages.map((m) =>
       el('div', { class: 'comment' }, el('b', {}, agentName(m.from_agent) + ' → ' + agentName(m.to_agent) + ' (' + m.kind + ', ' + m.status + '): '), m.body))] : []),
@@ -455,10 +455,11 @@ $('#newAgent').addEventListener('click', () => openEditor({ title: 'Nuevo agente
 $('#editProject').addEventListener('click', async () => {
   const p = projects.find((x) => x.id === projectId);
   const members = await api('projects/' + p.id + '/members').catch(() => []);
-  openEditor({ title: 'Proyecto: ' + p.name, values: { ...p, members: members.map((m) => m.username + (m.role === 'manager' ? ':manager' : '')).join('\n'), budget_usd_month: p.budget_usd_month ?? '', workdir: p.workdir ?? '' },
+  openEditor({ title: 'Proyecto: ' + p.name, values: { ...p, egress_allow: (p.egress_allow || []).join('\n'), members: members.map((m) => m.username + (m.role === 'manager' ? ':manager' : '')).join('\n'), budget_usd_month: p.budget_usd_month ?? '', workdir: p.workdir ?? '' },
     fields: [{ name: 'name', label: 'Nombre' }, { name: 'description', label: 'Descripcion', type: 'textarea' },
       { name: 'workdir', label: 'Carpeta de trabajo (relativa, opcional)', hint: 'Subcarpeta de TEAMIT_WORKDIR donde trabajan los agentes de este proyecto.' },
       { name: 'allow_actions', label: 'Permitir que los agentes actuen (siempre tras aprobar su plan)', type: 'checkbox' },
+      { name: 'egress_allow', label: 'Destinos de red permitidos a sus agentes (uno por linea: host, host:puerto o *.dominio)', type: 'textarea', hint: 'Solo con aislamiento activado. Ademas de lo imprescindible (el modelo) y de lo que usan sus conectores y credenciales. Ej.: registry.npmjs.org, *.pypi.org' },
       { name: 'members', label: 'Quien tiene acceso (uno por linea: usuario o usuario:manager)', type: 'textarea', hint: 'Los administradores ven todos los proyectos. El responsable (manager) ademas aprueba o rechaza las acciones de los agentes.' },
       { name: 'origin_type', label: 'Origen del proyecto', type: 'select', options: [['existing', 'Ya existe un entorno/sistema que auditar'], ['new', 'Parte de cero (se audita el origen: requisitos, alcance, dependencias)']] },
       { name: 'origin_notes', label: 'Notas del origen (lo que sepas)', type: 'textarea', hint: 'Dominios, servidores, repositorios, proveedores, contactos... Cuanto mas des, menos lagunas tendra la auditoria.' },
@@ -466,7 +467,7 @@ $('#editProject').addEventListener('click', async () => {
     onSave: async (b) => {
       const list = b.members.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const [username, role] = l.split(':'); return { username: username.trim(), role: (role || 'member').trim() }; });
       await api('projects/' + p.id + '/members', { method: 'PUT', body: { members: list } });
-      return api('projects/' + p.id, { method: 'PATCH', body: { allow_actions: b.allow_actions, name: b.name, description: b.description, origin_type: b.origin_type, origin_notes: b.origin_notes, workdir: b.workdir.trim() || null, budget_usd_month: num(b.budget_usd_month) } });
+      return api('projects/' + p.id, { method: 'PATCH', body: { egress_allow: b.egress_allow.split('\n').map((x) => x.trim()).filter(Boolean), allow_actions: b.allow_actions, name: b.name, description: b.description, origin_type: b.origin_type, origin_notes: b.origin_notes, workdir: b.workdir.trim() || null, budget_usd_month: num(b.budget_usd_month) } });
     } });
 });
 function editConnector(c) {
@@ -484,10 +485,18 @@ async function renderSettings() {
   if (!me || me.role !== 'admin') return;
   const st = await api('settings');
   const bk = st.last_backup ? new Date(st.last_backup).toLocaleString() : (st.backups_every_hours ? 'aun ninguna' : 'desactivadas');
-  $('#settings').replaceChildren(document.createTextNode(`Acciones de agentes: solo con plan aprobado (modo ${st.action_mode}, la aprobacion caduca a las ${st.approval_ttl_hours} h) · Cola: ${st.queue.running} ejecutandose, ${st.queue.queued} en espera (max. ${st.queue.concurrency} a la vez) · Tiempo maximo por ejecucion: ${st.run_timeout_min} min · Ultima copia automatica: ${bk} · `),
+  $('#settings').replaceChildren(document.createTextNode(`Aislamiento de agentes: ${st.sandbox.mode === 'none' ? 'DESACTIVADO (corren en el servidor con entorno minimo; las acciones aprobadas se rechazan' + (st.sandbox.unsandboxed_actions_allowed ? ' salvo que se permitan sin aislamiento: PERMITIDAS SIN AISLAMIENTO' : ' hasta activarlo: TEAMIT_SANDBOX=docker, ver sandbox/README.md') + ')' : st.sandbox.mode + ' · imagen ' + st.sandbox.image + ' · red ' + (st.sandbox.network === 'proxy' ? 'sin red + proxy filtrado' : st.sandbox.network === 'open' ? 'LIBRE (inseguro)' : 'ninguna') + ' · ' + st.sandbox.memory + ' / ' + st.sandbox.cpus + ' CPU / ' + st.sandbox.pids + ' procesos'}\n` + `Acciones de agentes: solo con plan aprobado (modo ${st.action_mode}, la aprobacion caduca a las ${st.approval_ttl_hours} h) · Cola: ${st.queue.running} ejecutandose, ${st.queue.queued} en espera (max. ${st.queue.concurrency} a la vez) · Tiempo maximo por ejecucion: ${st.run_timeout_min} min · Ultima copia automatica: ${bk} · `),
     el('a', { href: '/api/backup', download: '' }, 'Descargar copia de seguridad'), document.createElement('br'),
     document.createTextNode(st.notifications.enabled ? `Avisos por webhook a ${st.notifications.host}: ${st.notifications.sent} enviados` + (st.notifications.last_error ? ` (ultimo error: ${st.notifications.last_error})` : '') + ' · ' : 'Avisos por webhook: desactivados (TEAMIT_NOTIFY_WEBHOOK_URL) '),
     ...(st.notifications.enabled ? [el('button', { class: 'secondary', onclick: testNotify }, 'Enviar prueba')] : []), document.createElement('br'), document.createTextNode(`Runtime: ${st.runtime} · Permisos de Claude Code: ${st.permission_mode} · Latido automatico: ${st.autorun ? 'cada ' + st.heartbeat_ms / 1000 + ' s' : 'desactivado'} · Cookie solo HTTPS: ${st.cookie_secure ? 'si' : 'no'}`));
+}
+
+function egressText(r) {
+  let e; try { e = JSON.parse(r.egress || '{}'); } catch { return ''; }
+  const parts = [];
+  if (e.allowed && e.allowed.length) parts.push('red: ' + e.allowed.length + ' destinos permitidos');
+  if (e.denied && e.denied.length) parts.push('RED DENEGADA: ' + e.denied.map((d) => d.host + ' x' + d.attempts).join(', '));
+  return parts.length ? parts.join(' · ') + ' · ' : '';
 }
 
 // ---- Aprobaciones: nada de lo que modifica se ejecuta sin que una persona apruebe el plan

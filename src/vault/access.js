@@ -175,6 +175,15 @@ export function usageHint(type, name, envs, params) {
   }
 }
 
+/** Destinos de red (host o host:puerto) que necesita una credencial para usarse: sirven para autorizar la salida del agente aislado. */
+export function hostsOf(type, params) {
+  const fromUrl = (u) => { try { const x = new URL(u); return x.port ? `${x.hostname}:${x.port}` : x.hostname; } catch { return null; } };
+  if (type === 'ssh') return params.host ? [`${params.host}:${params.port || 22}`] : [];
+  if (type === 'http_basic' || type === 'api_key') return [fromUrl(params.url)].filter(Boolean);
+  if (type === 'web_login') return [fromUrl(params.login_url)].filter(Boolean);
+  return [];
+}
+
 /** Valores derivados de un secreto (cabeceras, argumentos). */
 export function computeValue(kind, ctx) {
   const { fields, params, token, files = {}, env = {} } = ctx;
@@ -188,7 +197,9 @@ export function computeValue(kind, ctx) {
       const P = ctx.prefix;
       const key = files[`${P}_PRIVATE_KEY`] ?? env[`${P}_PRIVATE_KEY`];
       const hosts = files[`${P}_KNOWN_HOSTS`];
+      const sshConfig = files[`${P}_SSH_CONFIG`];
       const parts = [];
+      if (sshConfig) parts.push('-F', sshConfig); // dentro del aislamiento, SSH sale por el proxy de salida
       if (key) parts.push('-i', key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes');
       if (hosts) parts.push('-o', `UserKnownHostsFile=${hosts}`, '-o', 'StrictHostKeyChecking=yes');
       else parts.push('-o', 'StrictHostKeyChecking=accept-new');

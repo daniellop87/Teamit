@@ -342,6 +342,7 @@ export function publicProject(p, env = process.env, now = Date.now()) {
   return {
     ...p,
     allow_actions: !!p.allow_actions,
+    egress_allow: (() => { try { return JSON.parse(p.egress_allow ?? '[]'); } catch { return []; } })(),
     audit_required: auditRequired(env),
     audit_age_days: ageDays,
     audit_stale: p.audit_status === 'completed' && ageDays !== null && ageDays > maxAuditAgeDays(env),

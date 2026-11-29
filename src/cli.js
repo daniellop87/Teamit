@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { openDb, migrate } from './db.js';
 import { backupName, backupTo, validateBackup } from './backups.js';
 import { newKey } from './vault/crypto.js';
+import { loadSandboxConfig, runSandboxCheck } from './sandbox.js';
 import { openVault } from './vault/vault.js';
 import { createUser, destroyUserSessions, hashPassword, validatePassword, validateUsername } from './auth.js';
 
@@ -16,6 +17,7 @@ const usage = () => {
       '     node src/cli.js set-password <usuario>\n' +
       '     node src/cli.js backup-db [fichero]        copia consistente de la base (sin sesiones)\n' +
       '     node src/cli.js restore-db <fichero>       restaura una copia (PARA EL SERVIDOR ANTES)\n' +
+      '     node src/cli.js sandbox-check              comprueba con contenedores reales que el aislamiento funciona\n' +
       '     node src/cli.js vault-backup [fichero]     copia del vault (cifrada; guarda la clave APARTE)\n' +
       '     node src/cli.js vault-rotate-key           cambia la clave maestra del vault\n' +
       '(La contrasena sale de TEAMIT_NEW_PASSWORD o se genera.)',
@@ -40,6 +42,11 @@ try {
     renameSync(tmp, dbPath);
     console.log(`Base restaurada desde ${name} (${check.migrations} migraciones).` + (previous ? ` La anterior se guardo en ${previous}.` : ''));
     console.log('Las sesiones abiertas no se restauran: todo el mundo tendra que volver a iniciar sesion.');
+  } else if (cmd === 'sandbox-check') {
+    const { ok, results } = await runSandboxCheck(loadSandboxConfig());
+    for (const r of results) console.log(`${r.ok ? 'OK    ' : 'FALLA '} ${r.name.replace(/_/g, ' ')}${r.detail ? ` — ${r.detail}` : ''}`);
+    console.log(ok ? '\nEl aislamiento funciona: todas las comprobaciones han pasado.' : '\nHAY COMPROBACIONES QUE FALLAN: no actives acciones para ningun agente hasta arreglarlas.');
+    if (!ok) process.exitCode = 1;
   } else if (cmd === 'vault-backup' || cmd === 'vault-rotate-key') {
     const dir = process.env.TEAMIT_VAULT_DIR ?? join(dirname(dbPath), 'vault');
     const vault = openVault({ dir });

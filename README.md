@@ -69,6 +69,19 @@ Protocolo de bloques que un agente puede añadir al final de su respuesta (los b
 | `hallazgo` | `[{kind: finding\|gap, title, severity, evidence, recommendation}]` | auditores (solo tickets de auditoría) |
 | `inventario` | `[{category, name, details}]` | auditores (solo tickets de auditoría) |
 
+### Aislamiento de los agentes
+
+Dos capas, la primera siempre activa:
+
+1. **Entorno mínimo (siempre)**: el proceso del agente ya **no hereda el entorno del servidor**. Solo recibe una lista corta de nombres (`PATH`, `HOME`, `LANG`, proxies y certificados, `ANTHROPIC_*`/`CLAUDE_*` para la autenticación del modelo), nunca `TEAMIT_*`, y las credenciales que el vault decide para esa ejecución. (Antes heredaba todo, incluida la clave maestra del vault y la contraseña del administrador.)
+2. **Contenedor desechable (`TEAMIT_SANDBOX=docker` o `podman`)**: cada ejecución corre en un contenedor sin privilegios (usuario sin root, sin capacidades, `no-new-privileges`, sistema de ficheros de solo lectura, memoria/CPU/procesos limitados, sin socket de Docker) con la **carpeta del proyecto montada de solo lectura salvo que haya un plan aprobado**, y **sin red**: lo único que sale es un socket hacia un **proxy de salida** de Teamit que solo deja pasar los destinos autorizados (el modelo, los conectores y credenciales del proyecto, las fuentes de un experto y los "destinos de red permitidos" del proyecto), nunca metadatos de nube ni loopback, y registra cada conexión permitida o denegada. SSH sale por el mismo proxy. Un intento denegado genera el evento `egress_denied` y un aviso (puede delatar instrucciones inyectadas en un ticket o una web).
+
+**Las acciones aprobadas solo se ejecutan aisladas.** Sin contenedor, un plan aprobado se rechaza **antes de gastar la aprobación** (se puede reintentar al activar el aislamiento) salvo que se permita expresamente con `TEAMIT_ALLOW_UNSANDBOXED_ACTIONS=1` (no recomendado). Los valores de las credenciales viajan al contenedor por el entorno del cliente, nunca en la línea de comandos; los ficheros de credenciales se montan de solo lectura.
+
+Puesta en marcha y detalles en [`sandbox/README.md`](sandbox/README.md): `npm run sandbox:build` construye la imagen y **`npm run sandbox:check` ejecuta un autotest con contenedores reales** (no es root, sin capacidades, no ve el entorno del servidor ni el socket de Docker, sistema de ficheros y carpeta del proyecto de solo lectura, sin red ni DNS directos, el proxy deja pasar lo autorizado y bloquea lo demás y los metadatos de nube, y con un plan aprobado la carpeta es escribible). **Ejecútalo antes de dar acciones a ningún agente.**
+
+> Verificación: la construcción del comando (la validan además las pruebas con el cliente real de Docker), el proxy de salida (con servidores reales), la gestión de entorno, la política de acciones y el flujo completo (con un `docker` simulado que usa de verdad el socket del proxy) están probados. **No se ha podido ejecutar un contenedor real** en el entorno de desarrollo (no había demonio de Docker): la prueba de que el aislamiento funciona en tu máquina es `npm run sandbox:check`.
+
 ### Vault de secretos (credenciales de los agentes)
 
 Almacén **independiente** de las credenciales que necesitan los agentes (tokens de API, usuario y contraseña, claves SSH, certificados, clientes OAuth, cadenas de conexión...). Vive en su propia carpeta (`data/vault/`), con **su propia base de datos, su propia clave y su propio registro de accesos**; la base principal no guarda ni una credencial y sus copias de seguridad tampoco las incluyen.
@@ -154,6 +167,9 @@ TEAMIT_RUNTIME=claude npm start
 | `TEAMIT_WORKDIR` | directorio actual | Carpeta desde la que trabajan los agentes. |
 | `TEAMIT_CLAUDE_BIN` | `claude` | Ejecutable de Claude Code. |
 | `TEAMIT_ADMIN_USER` / `TEAMIT_ADMIN_PASSWORD` | `admin` / aleatoria | Primer administrador (solo si no hay usuarios). |
+| `TEAMIT_SANDBOX` / `TEAMIT_SANDBOX_IMAGE` / `TEAMIT_SANDBOX_NETWORK` | `none` / `teamit-agent:latest` / `proxy` | Aislamiento de los agentes (`none`, `docker`, `podman`), imagen y red (`proxy`, `none`, `open`). Más límites y opciones en `sandbox/README.md`. |
+| `TEAMIT_ALLOW_UNSANDBOXED_ACTIONS` | desactivado | Permite ejecutar acciones aprobadas sin contenedor (no recomendado). |
+| `TEAMIT_SANDBOX_ALLOW_HOSTS` / `TEAMIT_SANDBOX_PASS_ENV` | vacío | Destinos de red extra para todos los proyectos; nombres extra del entorno que sí pasan al agente. |
 | `TEAMIT_VAULT_KEY` / `TEAMIT_VAULT_KEY_FILE` / `TEAMIT_VAULT_DIR` / `TEAMIT_VAULT_DB` | fichero `data/vault/vault.key` | Clave maestra del vault (base64 de 32 bytes), ruta de su fichero, carpeta y base del vault. |
 | `TEAMIT_PUBLIC_URL` | vacío | Dirección pública del panel (enlaces de los avisos y vuelta del proveedor en OAuth con consentimiento). |
 | `TEAMIT_VAULT_ALLOW_REVEAL` | desactivado | Con `1`, un administrador puede ver un valor (con motivo, limitado y auditado). |
@@ -217,7 +233,7 @@ Todas las rutas (salvo `POST /api/auth/login`) exigen sesión. Autenticación: `
 | `POST /api/approvals/:id/approve` (`{note, run}`) · `/reject` (`{reason}`) · `/revoke` | Decidir (administrador o responsable del proyecto). Aprobar lanza la ejecución salvo `run: false`. |
 | `GET/PUT /api/projects/:id/members` | Quién tiene acceso (`[{username, role: member\|manager}]`); PUT sustituye la lista (solo admin). |
 
-Los proyectos aceptan `allow_actions`. `GET /api/projects` devuelve `my_role`, y `GET /api/auth/me` los proyectos accesibles.
+Los proyectos aceptan `allow_actions` y `egress_allow` (lista de destinos de red que se autorizan a sus agentes aislados). `GET /api/projects` devuelve `my_role`, y `GET /api/auth/me` los proyectos accesibles.
 
 ### Vault (solo administradores)
 

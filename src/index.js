@@ -11,6 +11,7 @@ import { ensureBootstrapAdmin } from './auth.js';
 import { ensureAuditTeam } from './audit.js';
 import { actionMode } from './approvals.js';
 import { openVault } from './vault/vault.js';
+import { cleanupSandboxes, loadSandboxConfig } from './sandbox.js';
 
 const dbPath = process.env.TEAMIT_DB ?? 'data/teamit.db';
 const db = openDb(dbPath);
@@ -24,6 +25,22 @@ await ensureBootstrapAdmin(db);
 // Si el servidor se cayo a mitad de una ejecucion, se cierran las que quedaron colgadas (y su ticket queda Bloqueado).
 const recovered = recoverOrphans(db);
 if (recovered) console.log(`Recuperadas ${recovered} ejecuciones interrumpidas por el ultimo apagado (sus tickets quedan Bloqueados para que decidas).`);
+
+// Aislamiento de los agentes: configuracion invalida = no se arranca (mejor que ejecutar sin lo que se creia activo).
+let sandboxCfg;
+try {
+  sandboxCfg = loadSandboxConfig();
+} catch (err) {
+  console.error(`Aislamiento: ${err.message}`);
+  process.exit(1);
+}
+if (sandboxCfg.mode === 'none') {
+  console.warn(`Aislamiento desactivado (TEAMIT_SANDBOX=none): los agentes corren en el servidor${sandboxCfg.allowUnsandboxedActions ? ' Y SE PERMITEN ACCIONES SIN AISLAMIENTO' : ' (con entorno minimo); las acciones aprobadas se rechazan hasta activarlo'}.`);
+} else {
+  const stale = await cleanupSandboxes(sandboxCfg);
+  console.log(`Aislamiento ${sandboxCfg.mode}: imagen ${sandboxCfg.image}, red ${sandboxCfg.network}${stale ? `, ${stale} contenedores huerfanos eliminados` : ''}.`);
+  if (sandboxCfg.network === 'open') console.warn('AVISO: TEAMIT_SANDBOX_NETWORK=open deja a los agentes con red libre. Solo para depurar.');
+}
 
 const runtimeName = process.env.TEAMIT_RUNTIME ?? 'mock';
 const runtime = getRuntime(runtimeName);
@@ -82,6 +99,7 @@ const server = createApp({
   settings: {
     runtime: runtimeName,
     permission_mode: 'plan',
+    sandbox: { mode: sandboxCfg.mode, image: sandboxCfg.image, network: sandboxCfg.network, memory: sandboxCfg.memory, cpus: sandboxCfg.cpus, pids: sandboxCfg.pids, unsandboxed_actions_allowed: sandboxCfg.allowUnsandboxedActions },
     action_mode: actionMode(),
     approval_ttl_hours: Number(process.env.TEAMIT_APPROVAL_TTL_HOURS ?? 24),
     autorun: process.env.TEAMIT_AUTORUN === '1',
