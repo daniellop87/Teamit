@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, migrate } from '../src/db.js';
@@ -39,6 +39,17 @@ test('el valor nunca esta en claro en el fichero del vault ni en sus copias, y c
   db.close();
   assert.equal(statSync(join(dir, 'vault.key')).mode & 0o777, 0o600);
   assert.equal(statSync(join(dir, 'vault.db')).mode & 0o777, 0o600);
+});
+
+test('todos los ficheros del vault (base, -wal y -shm) son 0600 y el directorio 0700', () => {
+  const dir = join(mkdtempSync(join(tmpdir(), 'vault-')), 'datos', 'vault');
+  const v = openVault({ dir, env: {} });
+  mkToken(v);
+  const files = readdirSync(dir);
+  assert.ok(files.includes('vault.db') && files.includes('vault.key'));
+  for (const f of files) assert.equal(statSync(join(dir, f)).mode & 0o777, 0o600, f);
+  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  v.close();
 });
 
 test('la clave maestra: de entorno, de fichero o generada; una clave equivocada impide abrir el vault', () => {

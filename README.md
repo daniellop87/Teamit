@@ -69,6 +69,19 @@ Protocolo de bloques que un agente puede añadir al final de su respuesta (los b
 | `hallazgo` | `[{kind: finding\|gap, title, severity, evidence, recommendation}]` | auditores (solo tickets de auditoría) |
 | `inventario` | `[{category, name, details}]` | auditores (solo tickets de auditoría) |
 
+### Vault de secretos (credenciales de los agentes)
+
+Almacén **independiente** de las credenciales que necesitan los agentes (tokens de API, usuario y contraseña, claves SSH, certificados, clientes OAuth, cadenas de conexión...). Vive en su propia carpeta (`data/vault/`), con **su propia base de datos, su propia clave y su propio registro de accesos**; la base principal no guarda ni una credencial y sus copias de seguridad tampoco las incluyen.
+
+- **Cifrado**: de sobre (AES-256-GCM). Cada versión de cada secreto tiene su propia clave de datos, protegida por la **clave maestra**; el id y la versión viajan como datos autenticados, así que un valor cifrado no se puede mover a otro secreto ni manipular sin que se detecte. La clave maestra sale de `TEAMIT_VAULT_KEY` (base64 de 32 bytes), de `TEAMIT_VAULT_KEY_FILE` o, si no hay ninguna, se genera en `data/vault/vault.key` (0600) con un aviso. **Guárdala además FUERA del servidor**: sin ella nadie puede leer el vault, tampoco tú. Una clave equivocada impide abrirlo en vez de fallar en silencio. Se puede cambiar con `npm run user -- vault-rotate-key` (reenvuelve las claves de datos; los valores no se descifran).
+- **Cómo acceden los agentes**: nunca ven los valores en el prompt (solo los **nombres** de las variables). En cada ejecución, el vault decide qué credenciales recibe y las entrega como **variables de entorno** del proceso del agente (las claves y certificados, como **ficheros 0600 temporales** que se borran al terminar; las variables llevan la ruta). Reglas: el secreto debe estar activo y no caducado; ámbito (global o el mismo proyecto); si está ligado a un **conector**, solo cuando ese conector está disponible; si tiene **lista de agentes**, solo esos; y **nivel**: las credenciales de **escritura solo llegan en ejecuciones con plan aprobado**, así que durante el modo solo lectura (y en las auditorías) un agente no puede modificar nada con ellas aunque quisiera. Si dos secretos usan la misma variable gana el más específico. Hay una lista de variables reservadas que ningún secreto puede usar (`PATH`, `LD_*`, `NODE_*`, `ANTHROPIC_*`, proxies...).
+- **Protección de la salida**: todo lo que escribe el agente (comentarios, salida de la ejecución, memoria, hallazgos, mensajes de error) pasa por un filtro que **tapa los valores** de las credenciales de esa ejecución —tal cual, escapados para JSON, en base64, codificados como URL y línea a línea en las claves PEM— antes de guardarse o interpretarse. Cada ejecución anota qué credenciales usó (nombre y versión, nunca valores).
+- **Peticiones de acceso**: un agente al que le falta una credencial la pide con un bloque `acceso`; un administrador la **concede por horas** (concesión temporal para ese agente y proyecto) o la rechaza. Pedir no concede nada.
+- **Gestión** (solo administradores, también para consultar metadatos): alta, política, **rotación** (versiones; se conservan 5 y se puede volver atrás), caducidad y "rotar cada N días", desactivar y borrar. **Ver un valor está desactivado** (`TEAMIT_VAULT_ALLOW_REVEAL=1` lo activa; exige motivo, tiene límite de ritmo y queda en el registro): para cambiar un valor se rota. La API nunca devuelve valores. Los identificadores que no son secretos (tenant, usuario, URL) van en la configuración del conector, no en el vault (los valores de menos de 6 caracteres se rechazan).
+- **Registro de accesos propio** (`/api/vault/audit`): creación, rotación, uso (agente, ticket, ejecución y modo), rechazos, concesiones, peticiones. El vigilante avisa (una vez al día, por webhook si está configurado) de credenciales **caducadas, a punto de caducar o sin rotar**, y de las peticiones de los agentes.
+- **Qué NO hace** (conviene saberlo): los valores que reciben las ejecuciones están en el entorno del proceso del agente, así que un agente en **modo acción** podría leerlos y usarlos —para eso están los planes aprobados, el nivel lectura/escritura y los permisos mínimos por credencial—; y el filtro de salida es una red de seguridad, no una garantía contra un valor transformado de forma imprevista. Para aislamiento fuerte hará falta ejecutar los agentes en contenedores o máquinas desechables, y mejor aún un intermediario que haga las llamadas con la credencial sin entregársela. El vault protege los valores **en reposo y en las copias de seguridad**, no frente a quien controle el servidor y su clave.
+- **Copias**: `npm run user -- vault-backup [fichero]` (cifrada; guarda la clave aparte). Los conectores con `secret_env` (variable de entorno del servidor) siguen funcionando, pero lo recomendable es pasarlos al vault.
+
 ### Avisos, SLA y vigilancia
 
 - **Notificaciones por webhook** (`TEAMIT_NOTIFY_WEBHOOK_URL`): el JSON lleva `text` y `content`, así que sirve para Slack, Teams, Mattermost y Discord. Por defecto avisa de: aprobaciones pendientes, ejecuciones interrumpidas, presupuesto agotado, auditorías completadas, hallazgos **críticos o altos**, SLA vencidos, ejecuciones fallidas, trabajos que no pudieron empezar y 5 intentos de acceso fallidos seguidos para un usuario (`TEAMIT_NOTIFY_EVENTS` elige otros; `TEAMIT_PUBLIC_URL` añade el enlace al panel). Nunca incluye planes, comentarios, secretos ni contraseñas: solo títulos, proyectos y motivos breves. Máximo 30 avisos por 10 minutos (el exceso se resume), sin repetir el mismo en 5 minutos, sin seguir redirecciones; la URL (suele llevar un token) no se muestra en el panel. Hay un botón **Enviar prueba** en el panel (admin).
@@ -128,6 +141,8 @@ TEAMIT_RUNTIME=claude npm start
 | `TEAMIT_WORKDIR` | directorio actual | Carpeta desde la que trabajan los agentes. |
 | `TEAMIT_CLAUDE_BIN` | `claude` | Ejecutable de Claude Code. |
 | `TEAMIT_ADMIN_USER` / `TEAMIT_ADMIN_PASSWORD` | `admin` / aleatoria | Primer administrador (solo si no hay usuarios). |
+| `TEAMIT_VAULT_KEY` / `TEAMIT_VAULT_KEY_FILE` / `TEAMIT_VAULT_DIR` / `TEAMIT_VAULT_DB` | fichero `data/vault/vault.key` | Clave maestra del vault (base64 de 32 bytes), ruta de su fichero, carpeta y base del vault. |
+| `TEAMIT_VAULT_ALLOW_REVEAL` | desactivado | Con `1`, un administrador puede ver un valor (con motivo, limitado y auditado). |
 | `TEAMIT_NOTIFY_WEBHOOK_URL` / `TEAMIT_NOTIFY_EVENTS` / `TEAMIT_PUBLIC_URL` | desactivado | Avisos por webhook, qué eventos (lista separada por comas) y enlace al panel. |
 | `TEAMIT_SLA_HOURS` | sin SLA | Horas de SLA por prioridad, p. ej. `urgent:4,high:24,medium:72,low:168`. |
 | `TEAMIT_WATCHDOG_MS` | `60000` | Cada cuánto se ejecuta el vigilante. |
@@ -189,6 +204,17 @@ Todas las rutas (salvo `POST /api/auth/login`) exigen sesión. Autenticación: `
 | `GET/PUT /api/projects/:id/members` | Quién tiene acceso (`[{username, role: member\|manager}]`); PUT sustituye la lista (solo admin). |
 
 Los proyectos aceptan `allow_actions`. `GET /api/projects` devuelve `my_role`, y `GET /api/auth/me` los proyectos accesibles.
+
+### Vault (solo administradores)
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET /api/vault/status` | Estado: clave (origen e id), nº de secretos, caducados, a punto de caducar, sin rotar, peticiones pendientes y avisos. |
+| `GET/POST /api/vault/secrets` · `GET/PATCH/DELETE /api/vault/secrets/:id` | Metadatos y política (nunca valores). El alta lleva `fields` con los valores; `env_map` opcional. |
+| `PUT /api/vault/secrets/:id/value` · `POST .../rollback` · `POST .../reveal` | Rotar (nueva versión), volver a una versión anterior, ver el valor (desactivado por defecto). |
+| `GET /api/vault/requests` · `POST /api/vault/requests/:id/approve` \| `reject` | Peticiones de acceso de los agentes; aprobar concede por `hours`. |
+| `GET /api/vault/grants` · `DELETE /api/vault/grants/:id` | Concesiones temporales vigentes y su revocación. |
+| `GET /api/vault/audit` | Registro de accesos del vault. |
 
 ### Avisos
 

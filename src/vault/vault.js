@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -506,6 +506,8 @@ export function openVault({ dir = 'data/vault', env = process.env } = {}) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const info = loadKey({ env: { ...env, TEAMIT_VAULT_KEY_FILE: env.TEAMIT_VAULT_KEY_FILE }, dir });
   const dbPath = env.TEAMIT_VAULT_DB ?? join(dir, 'vault.db');
+  // El fichero se crea YA con 0600: SQLite da a los ficheros auxiliares (-wal, -shm) los mismos permisos que la base.
+  if (dbPath !== ':memory:' && !existsSync(dbPath)) writeFileSync(dbPath, '', { mode: 0o600 });
   const db = openDb(dbPath);
   migrate(db, MIGRATIONS);
   try { chmodSync(dbPath, 0o600); } catch { /* en memoria o sin permisos */ }
