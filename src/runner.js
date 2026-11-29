@@ -309,7 +309,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   const runId = randomUUID();
   // Credenciales: el vault decide cuales recibe esta ejecucion (ambito, conector, agente y nivel segun el modo). El agente solo ve sus NOMBRES.
   const secrets = opts.vault
-    ? opts.vault.resolveForRun({ projectId, agentId: agent.id, mode: approval ? 'act' : 'plan', connectorIds: connectors.map((c) => c.id), ticketId, runId })
+    ? await opts.vault.forRun({ projectId, agentId: agent.id, mode: approval ? 'act' : 'plan', connectorIds: connectors.map((c) => c.id), ticketId, runId })
     : null;
   const redact = secrets?.redact ?? ((t) => t);
   const secretLines = secrets
@@ -317,9 +317,10 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
         ...(secrets.used.length
           ? [
               'Credenciales disponibles (variables de entorno; las marcadas "fichero" contienen la RUTA de un fichero). Usalas por su nombre y NUNCA imprimas, registres ni copies sus valores:',
-              ...secrets.used.map((u) => `- ${u.env.map((e) => (u.file_env.includes(e) ? `${e} (fichero)` : e)).join(', ')}: ${u.name} (${u.level === 'write' ? 'escritura' : 'lectura'})`),
+              ...secrets.used.map((u) => `- ${u.env.map((e) => (u.file_env.includes(e) ? `${e} (fichero)` : e)).join(', ')}: ${u.name} (${u.level === 'write' ? 'escritura' : 'lectura'})${u.hint ? `. Uso: ${u.hint}` : ''}`),
             ]
           : []),
+        ...(secrets.errors.length ? [`Credenciales con problemas (no disponibles; avisa para que un administrador las revise): ${secrets.errors.map((e) => e.name).join(', ')}.`] : []),
         ...(secrets.withheld.length ? [`Credenciales de escritura que tendras solo cuando una persona apruebe tu plan: ${secrets.withheld.map((w) => w.name).join(', ')}.`] : []),
         'Si necesitas una credencial que no tienes, pidela con un bloque ```acceso ([{"secret":"nombre o descripcion","reason":"para que"}]); una persona decide. Nunca pidas ni escribas valores.',
         '',

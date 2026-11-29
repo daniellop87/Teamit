@@ -58,6 +58,10 @@ export async function vaultApi({ db, vault, req, res, url, user, parts, h }) {
       h.send(res, 200, vault.get(id));
       return true;
     }
+    // Probar la credencial (valida la clave SSH, hace una peticion de prueba o pide un token). No devuelve secretos.
+    if (id && action === 'test' && req.method === 'POST') { h.send(res, 200, await vault.test(id, actor)); return true; }
+    // OAuth con consentimiento: devuelve la direccion a la que debe ir el administrador para autorizar.
+    if (id && action === 'oauth' && parts[4] === 'start' && req.method === 'POST') { h.send(res, 200, vault.oauthStart(id, actor)); return true; }
     if (id && action === 'reveal' && req.method === 'POST') {
       const b = await h.readJson(req);
       h.send(res, 200, { fields: vault.reveal(id, actor, b.reason) });

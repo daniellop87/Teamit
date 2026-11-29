@@ -609,7 +609,15 @@ const parseFields = (text) => {
 };
 const parseEnvMap = (text) => text.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const [env, rest] = l.split('='); const [field, as] = (rest || '').split(':'); return { env: env.trim(), field: field.trim(), ...(as ? { as: as.trim() === 'file' ? 'file' : 'env' } : {}) }; });
 const dateOrNull = (t) => { const v = t.trim(); if (!v) return null; const ms = Date.parse(v); if (isNaN(ms)) throw new Error('Fecha no valida (usa AAAA-MM-DD)'); return ms; };
-const SECRET_TYPES = [['token', 'Token / API key (campo: token)'], ['password', 'Usuario y contrasena (campo: password)'], ['ssh_key', 'Clave SSH (campo: private_key)'], ['certificate', 'Certificado (campos: certificate, private_key)'], ['oauth_client', 'Cliente OAuth (campos: client_id, client_secret)'], ['connection_string', 'Cadena de conexion (campo: url)'], ['generic', 'Otro (campos libres)']];
+const SECRET_TYPES = [
+  ['ssh', 'SSH (campos: private_key y/o password, passphrase · parametros: host, username, port, known_hosts)'],
+  ['http_basic', 'HTTP Basic (campo: password · parametros: username, url)'],
+  ['api_key', 'Clave de API (campo: key · parametros: header, scheme, url)'],
+  ['web_login', 'Login web con formulario HTML (campo: password · parametros: login_url, username, username_field, password_field)'],
+  ['oauth_client', 'OAuth (campos: client_id, client_secret, refresh_token · parametros: token_url, scopes, grant, inject, auth_url...)'],
+  ['token', 'Token / API key simple (campo: token)'], ['password', 'Usuario y contrasena (campo: password)'], ['ssh_key', 'Clave SSH sin servidor (campo: private_key)'],
+  ['certificate', 'Certificado (campos: certificate, private_key)'], ['connection_string', 'Cadena de conexion (campo: url)'], ['generic', 'Otro (campos libres)'],
+];
 
 async function renderVault() {
   if (!me || me.role !== 'admin') return;
@@ -628,8 +636,12 @@ async function renderVault() {
     list.append(el('div', { class: 'comment' },
       el('b', {}, x.name), el('small', { style: 'color:var(--muted)' }, `  ${x.type} · ${x.level === 'write' ? 'ESCRITURA (solo con plan aprobado)' : 'lectura'} · ${x.scope === 'global' ? 'global' : 'proyecto ' + projName(x.project_id)}${x.connector_id ? ' · conector ' + ((connectors.find((c) => c.id === x.connector_id) || {}).name || x.connector_id) : ''}${x.agent_ids.length ? ' · solo ' + x.agent_ids.join(', ') : ''}`),
       flags.length ? el('b', { style: 'color:var(--bad)' }, '  ' + flags.join(' · ')) : '',
-      el('div', { style: 'color:var(--muted)' }, `Variables: ${x.env_map.map((m) => m.env + (m.as === 'file' ? ' (fichero)' : '')).join(', ')} · version ${x.version} · usada ${x.use_count} veces${x.last_used_at ? ' (ultima ' + new Date(x.last_used_at).toLocaleString() + ')' : ''}${x.expires_at ? ' · caduca ' + new Date(x.expires_at).toLocaleDateString() : ''}${x.rotate_every_days ? ' · rotar cada ' + x.rotate_every_days + ' dias' : ''}`),
+      Object.keys(x.params).length ? el('div', { style: 'color:var(--muted)' }, 'Parametros: ' + Object.entries(x.params).filter(([k]) => k !== 'known_hosts').map(([k, v]) => k + '=' + String(v).slice(0, 60)).join(' · ') + (x.params.known_hosts ? ' · known_hosts: si' : '')) : '',
+      x.authorization ? el('b', { style: 'color:' + (x.authorization === 'authorized' ? 'var(--ok)' : 'var(--warn)') }, x.authorization === 'authorized' ? 'OAuth autorizado. ' : 'OAuth pendiente de autorizar. ') : '',
+      el('div', { style: 'color:var(--muted)' }, `Variables: ${x.env.map((m) => m.env + (m.as === 'file' ? ' (fichero)' : m.kind === 'calculada' ? ' (calculada)' : '')).join(', ')} · version ${x.version} · usada ${x.use_count} veces${x.last_used_at ? ' (ultima ' + new Date(x.last_used_at).toLocaleString() + ')' : ''}${x.expires_at ? ' · caduca ' + new Date(x.expires_at).toLocaleDateString() : ''}${x.rotate_every_days ? ' · rotar cada ' + x.rotate_every_days + ' dias' : ''}`),
       el('div', { class: 'row' },
+        el('button', { class: 'secondary', onclick: () => testSecret(x) }, 'Probar'),
+        ...(x.authorization ? [el('button', { onclick: () => authorizeSecret(x) }, x.authorization === 'authorized' ? 'Volver a autorizar' : 'Autorizar')] : []),
         el('button', { class: 'secondary', onclick: () => rotateSecret(x) }, 'Rotar valor'),
         el('button', { class: 'secondary', onclick: () => editSecret(x) }, 'Politica'),
         ...(st.reveal_enabled ? [el('button', { class: 'secondary', onclick: () => revealSecret(x) }, 'Ver valor')] : []),
@@ -656,23 +668,38 @@ function secretForm(x) {
     { name: 'scope', label: 'Ambito', type: 'select', options: [['project', 'Solo este proyecto'], ['global', 'Global (todos los proyectos)']] },
     { name: 'connector_id', label: 'Conector (opcional)', type: 'select', options: [['', 'Cualquiera'], ...connectors.map((c) => [c.id, c.name])], hint: 'Si eliges uno, solo se entrega cuando ese conector esta disponible.' },
     { name: 'agent_ids', label: 'Agentes autorizados (uno por linea; vacio = cualquiera)', type: 'textarea', hint: 'Ids: ' + agents.filter((a) => !a.retired_at).map((a) => a.id).slice(0, 14).join(', ') },
-    ...(x ? [] : [{ name: 'fields', label: 'Valores (una linea campo=valor)', type: 'textarea', hint: 'Ej.: token=eyJ... · password=... · client_id=... y client_secret=... · private_key= seguido de la clave en varias lineas. Los identificadores que no son secretos (tenant, usuario, URL) van en la configuracion del conector.' },
-      { name: 'env_map', label: 'Variables de entorno (opcional: VARIABLE=campo o VARIABLE=campo:file)', type: 'textarea', hint: 'Si lo dejas vacio se generan solas a partir del nombre.' }]),
+    { name: 'params', label: 'Parametros NO secretos (una linea clave=valor)', type: 'textarea', hint: 'Ej. SSH: host=srv.example.com, username=deploy, port=22, known_hosts=<linea de known_hosts> (verifica la huella del servidor). OAuth: token_url=https://..., scopes=..., grant=client_credentials|refresh_token|authorization_code, inject=token (el agente recibe un token de corta duracion, no el secreto). Para quitar un parametro deja clave= vacio.' },
+    ...(x ? [] : [{ name: 'fields', label: 'Valores secretos (una linea campo=valor)', type: 'textarea', hint: 'Ej.: token=eyJ... · password=... · client_id=... y client_secret=... · private_key= seguido de la clave en varias lineas. Lo que no es secreto (servidor, usuario, URL) va en los parametros.' },
+      { name: 'env_map', label: 'Variables de entorno (solo tipos libres: VARIABLE=campo o VARIABLE=campo:file)', type: 'textarea', hint: 'Si lo dejas vacio se generan solas a partir del nombre. SSH, HTTP, clave de API, login web y OAuth las generan siempre.' }]),
     { name: 'expires', label: 'Caduca el (AAAA-MM-DD, opcional)' },
     { name: 'rotate', label: 'Rotar cada N dias (opcional, para avisar)' },
   ];
 }
-$('#newSecret').addEventListener('click', () => openEditor({ title: 'Nueva credencial', values: { type: 'token', level: 'read', scope: 'project', connector_id: '', agent_ids: '' }, fields: secretForm(null),
-  onSave: (b) => api('vault/secrets', { method: 'POST', body: { name: b.name, description: b.description, type: b.type, level: b.level, scope: b.scope, project_id: b.scope === 'project' ? projectId : undefined, connector_id: b.connector_id || undefined, agent_ids: b.agent_ids.split('\n').map((a) => a.trim()).filter(Boolean), fields: parseFields(b.fields), ...(b.env_map.trim() ? { env_map: parseEnvMap(b.env_map) } : {}), expires_at: dateOrNull(b.expires), rotate_every_days: b.rotate.trim() ? Number(b.rotate) : null } }).then(renderVault) }));
+$('#newSecret').addEventListener('click', () => openEditor({ title: 'Nueva credencial', values: { type: 'ssh', level: 'read', scope: 'project', connector_id: '', agent_ids: '', params: '' }, fields: secretForm(null),
+  onSave: (b) => api('vault/secrets', { method: 'POST', body: { name: b.name, description: b.description, type: b.type, level: b.level, scope: b.scope, project_id: b.scope === 'project' ? projectId : undefined, connector_id: b.connector_id || undefined, agent_ids: b.agent_ids.split('\n').map((a) => a.trim()).filter(Boolean), fields: parseFields(b.fields), params: parseFields(b.params), ...(b.env_map.trim() ? { env_map: parseEnvMap(b.env_map) } : {}), expires_at: dateOrNull(b.expires), rotate_every_days: b.rotate.trim() ? Number(b.rotate) : null } }).then(renderVault) }));
 function editSecret(x) {
-  openEditor({ title: 'Politica de ' + x.name, values: { ...x, agent_ids: x.agent_ids.join('\n'), connector_id: x.connector_id || '', expires: x.expires_at ? new Date(x.expires_at).toISOString().slice(0, 10) : '', rotate: x.rotate_every_days ?? '', enabled: x.enabled }, fields: [...secretForm(x), { name: 'enabled', label: 'Activa', type: 'checkbox' }],
-    onSave: (b) => api('vault/secrets/' + x.id, { method: 'PATCH', body: { name: b.name, description: b.description, level: b.level, scope: b.scope, project_id: b.scope === 'project' ? (x.project_id || projectId) : undefined, connector_id: b.connector_id || null, agent_ids: b.agent_ids.split('\n').map((a) => a.trim()).filter(Boolean), enabled: b.enabled, expires_at: dateOrNull(b.expires), rotate_every_days: String(b.rotate).trim() ? Number(b.rotate) : null } }).then(renderVault) });
+  openEditor({ title: 'Politica de ' + x.name, values: { ...x, params: Object.entries(x.params).map(([k, v]) => k + '=' + v).join('\n'), agent_ids: x.agent_ids.join('\n'), connector_id: x.connector_id || '', expires: x.expires_at ? new Date(x.expires_at).toISOString().slice(0, 10) : '', rotate: x.rotate_every_days ?? '', enabled: x.enabled }, fields: [...secretForm(x), { name: 'enabled', label: 'Activa', type: 'checkbox' }],
+    onSave: (b) => api('vault/secrets/' + x.id, { method: 'PATCH', body: { name: b.name, description: b.description, level: b.level, scope: b.scope, project_id: b.scope === 'project' ? (x.project_id || projectId) : undefined, connector_id: b.connector_id || null, agent_ids: b.agent_ids.split('\n').map((a) => a.trim()).filter(Boolean), params: parseFields(b.params), enabled: b.enabled, expires_at: dateOrNull(b.expires), rotate_every_days: String(b.rotate).trim() ? Number(b.rotate) : null } }).then(renderVault) });
 }
 function rotateSecret(x) {
   openEditor({ title: 'Rotar ' + x.name + ' (version ' + x.version + ' -> ' + (x.version + 1) + ')', values: {}, fields: [
     { name: 'fields', label: 'Valores nuevos (campo=valor; solo los campos que cambian)', type: 'textarea', hint: 'No se muestran los valores actuales. Se conservan las ultimas 5 versiones por si hay que volver atras.' },
     { name: 'reason', label: 'Motivo (queda en el registro)' }],
     onSave: (b) => api('vault/secrets/' + x.id + '/value', { method: 'PUT', body: { fields: parseFields(b.fields), reason: b.reason } }).then(renderVault) });
+}
+async function testSecret(x) {
+  try {
+    const r = await api('vault/secrets/' + x.id + '/test', { method: 'POST' });
+    alert((r.ok === true ? 'FUNCIONA' : r.ok === false ? 'FALLA' : 'SIN PRUEBA') + '\n' + [r.status ? 'Respuesta HTTP ' + r.status : '', r.type ? 'Tipo de clave: ' + r.type : '', r.fingerprint ? 'Huella: ' + r.fingerprint : '', r.expires_in ? 'Token valido ' + r.expires_in + ' s' : '', r.scope ? 'Ambito: ' + r.scope : '', r.error || '', r.note || '', r.warning || ''].filter(Boolean).join('\n'));
+    renderVault();
+  } catch (e) { fail(e); }
+}
+async function authorizeSecret(x) {
+  try {
+    const r = await api('vault/secrets/' + x.id + '/oauth/start', { method: 'POST' });
+    window.open(r.url, '_blank', 'noopener');
+    alert('Se ha abierto la pagina del proveedor para conceder el acceso. Cuando termines volveras a Teamit; recarga el panel para ver el estado.');
+  } catch (e) { fail(e); }
 }
 async function revealSecret(x) {
   const reason = prompt('Motivo para ver el valor (queda en el registro):'); if (!reason) return;

@@ -1,29 +1,18 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrate, openDb } from '../db.js';
 import { VaultError, keyId, loadKey, open, parseKey, seal } from './crypto.js';
+import { AUTO_TYPES, FILE_FIELDS, SECRET_TYPES, computeValue, envPlan, inspectPrivateKey, normalizeParams, prefixOf, requiredFields, usageHint } from './access.js';
+import { assertSafeUrl, canSendSecret } from '../netsafe.js';
 
-export { VaultError };
+export { VaultError, SECRET_TYPES };
 
 const MIGRATIONS = join(dirname(fileURLToPath(import.meta.url)), 'migrations');
 const KEEP_VERSIONS = 5;
 const MIN_VALUE = 6;
-
-// Que campos exige cada tipo de credencial.
-const TYPES = {
-  token: ['token'],
-  password: ['password'],
-  ssh_key: ['private_key'],
-  certificate: ['certificate', 'private_key'],
-  oauth_client: ['client_id', 'client_secret'],
-  connection_string: ['url'],
-  generic: [],
-};
-export const SECRET_TYPES = Object.keys(TYPES);
-const FILE_FIELDS = new Set(['private_key', 'certificate']); // por defecto se entregan como fichero 0600
 
 const NAME_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const FIELD_RE = /^[a-z][a-z0-9_]{0,40}$/;
@@ -43,20 +32,31 @@ export function assertEnvName(name) {
 const json = (v) => JSON.stringify(v);
 const parse = (s, d) => { try { return JSON.parse(s); } catch { return d; } };
 
-/** Valida y normaliza los campos de un secreto. */
-function normalizeFields(type, fields) {
+// Campos admitidos por los tipos con estructura fija (los demas aceptan campos libres).
+const ALLOWED = {
+  ssh: ['private_key', 'passphrase', 'password'],
+  http_basic: ['password'],
+  api_key: ['key'],
+  web_login: ['password'],
+  oauth_client: ['client_id', 'client_secret', 'refresh_token'],
+};
+
+/** Valida y normaliza los campos SECRETOS de un secreto. */
+function normalizeFields(type, fields, params = {}) {
   if (fields === null || typeof fields !== 'object' || Array.isArray(fields)) throw new VaultError('fields debe ser un objeto {campo: valor}');
   const names = Object.keys(fields);
   if (names.length > 20) throw new VaultError('Demasiados campos (maximo 20)');
   const out = {};
   for (const n of names) {
     if (!FIELD_RE.test(n)) throw new VaultError(`Nombre de campo no valido: ${n} (minusculas, numeros y guion bajo)`);
+    if (ALLOWED[type] && !ALLOWED[type].includes(n)) throw new VaultError(`El tipo ${type} no admite el campo ${n} (admitidos: ${ALLOWED[type].join(', ')})`);
     const v = fields[n];
-    if (typeof v !== 'string' || v.length < MIN_VALUE) throw new VaultError(`El campo ${n} debe ser un texto de al menos ${MIN_VALUE} caracteres (identificadores no secretos, como tenant o usuario, van en la configuracion del conector)`);
+    if (typeof v !== 'string' || v.length < MIN_VALUE) throw new VaultError(`El campo ${n} debe ser un texto de al menos ${MIN_VALUE} caracteres (identificadores no secretos, como tenant o usuario, van en los parametros)`);
     if (v.length > 20000) throw new VaultError(`El campo ${n} es demasiado largo`);
     out[n] = v;
   }
-  for (const req of TYPES[type] ?? []) if (!(req in out)) throw new VaultError(`Un secreto de tipo ${type} necesita el campo ${req}`);
+  for (const req of requiredFields(type, params, Object.keys(out))) if (!(req in out)) throw new VaultError(`Un secreto de tipo ${type} necesita el campo ${req}`);
+  if ('passphrase' in out && !('private_key' in out)) throw new VaultError('La frase de paso solo tiene sentido con una clave privada');
   return out;
 }
 
@@ -69,7 +69,7 @@ function defaultEnvMap(name, fieldNames) {
   }));
 }
 
-function normalizeEnvMap(map, fieldNames, name) {
+function normalizeEnvMap(map, fieldNames, name, params = {}) {
   const list = map === undefined || map === null ? defaultEnvMap(name, fieldNames) : map;
   if (!Array.isArray(list) || list.length > 40) throw new VaultError('env_map debe ser una lista');
   const seen = new Set();
@@ -78,11 +78,27 @@ function normalizeEnvMap(map, fieldNames, name) {
     assertEnvName(env);
     if (seen.has(env)) throw new VaultError(`La variable ${env} esta repetida`);
     seen.add(env);
+    if (m.param) {
+      if (!(m.param in params)) throw new VaultError(`env_map apunta al parametro ${m.param}, que no existe`);
+      return { env, param: m.param, as: m.as === 'file' ? 'file' : 'env' };
+    }
     if (!fieldNames.includes(m.field)) throw new VaultError(`env_map apunta al campo ${m.field}, que no existe`);
     const as = m.as ?? (FILE_FIELDS.has(m.field) ? 'file' : 'env');
     if (!['env', 'file'].includes(as)) throw new VaultError('as debe ser "env" o "file"');
     return { env, field: m.field, as };
   });
+}
+
+/** Variables de entorno de una credencial: generadas solas (tipos con estructura) o por el mapa indicado (tipos libres). */
+function computePlan(type, name, fieldNames, params, custom) {
+  const auto = AUTO_TYPES.has(type) || (type === 'oauth_client' && !(params.inject === 'client' && custom));
+  if (auto) {
+    if (custom) throw new VaultError('Las variables de este tipo se generan solas y no se pueden personalizar');
+    const plan = envPlan(type, name, fieldNames, params);
+    for (const e of plan) assertEnvName(e.env);
+    return plan;
+  }
+  return normalizeEnvMap(custom, fieldNames, name, params);
 }
 
 /**
@@ -110,8 +126,12 @@ export function makeRedactor(entries) {
  * Vault de secretos: componente independiente (base de datos y clave propias, registro propio). No sabe nada de
  * Teamit: recibe ids de proyecto, conector y agente como texto.
  */
-export function createVault({ db, key, keyInfo = {}, env = process.env, now = () => Date.now() }) {
+export function createVault({ db, key, keyInfo = {}, env = process.env, now = () => Date.now(), fetch: fetchImpl = globalThis.fetch, publicUrl = env.TEAMIT_PUBLIC_URL ?? '' }) {
   let kek = key;
+  const tokenCache = new Map(); // `${id}:${version}` -> { access_token, expires_at, scope }: solo en memoria, nunca se guarda
+  const tokenInflight = new Map();
+  const tokenErrors = new Map();
+  const pendingAuth = new Map(); // state -> { id, verifier, actor, exp, redirect }
   const revealEnabled = () => env.TEAMIT_VAULT_ALLOW_REVEAL === '1';
   const revealLog = new Map(); // actor -> instantes (limite de ritmo)
   const denyLog = new Map(); // evita repetir el mismo rechazo a cada ejecucion
@@ -148,6 +168,9 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     return {
       id: r.id, name: r.name, description: r.description, type: r.type, level: r.level, scope: r.scope, project_id: r.project_id,
       connector_id: r.connector_id, agent_ids: parse(r.agent_ids, []), env_map: parse(r.env_map, []), enabled: !!r.enabled,
+      params: parse(r.params, {}),
+      env: parse(r.env_map, []).map((m) => ({ env: m.env, as: m.as ?? 'env', kind: m.field ? 'secreto' : m.param ? 'parametro' : 'calculada' })),
+      ...(r.type === 'oauth_client' && parse(r.params, {}).grant === 'authorization_code' ? { authorization: hasField(r, 'refresh_token') ? 'authorized' : 'pending' } : {}),
       expires_at: r.expires_at, rotate_every_days: days, version: r.version, created_by: r.created_by, created_at: r.created_at,
       updated_at: r.updated_at, last_rotated_at: r.last_rotated_at, last_used_at: r.last_used_at, use_count: r.use_count,
       expired: !!(r.expires_at && r.expires_at < at),
@@ -155,6 +178,8 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
       stale: !!(days && at - r.last_rotated_at > days * 86_400_000),
     };
   };
+
+  const hasField = (r, f) => { try { return f in readVersion(r.id, r.version); } catch { return false; } };
 
   const writeVersion = (secretId, version, fields, actor, reason) => {
     const dek = randomBytes(32);
@@ -188,7 +213,8 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     }
     if (!current || 'type' in m) {
       if (!SECRET_TYPES.includes(m.type)) throw new VaultError(`type debe ser uno de: ${SECRET_TYPES.join(', ')}`);
-      out.type = m.type;
+      if (current && m.type !== current.type) throw new VaultError('El tipo no se puede cambiar: crea otra credencial');
+      if (!current) out.type = m.type;
     }
     if ('description' in m) out.description = String(m.description ?? '').slice(0, 500);
     if ('level' in m || !current) {
@@ -222,21 +248,122 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     return out;
   }
 
+
+  // ------------------------------------------------------------ seleccion y tokens OAuth
+  const tokenKey = (r) => `${r.id}:${r.version}`;
+  const validToken = (r) => { const t = tokenCache.get(tokenKey(r)); return t && t.expires_at - 60_000 > now() ? t : null; };
+  const wantsToken = (r) => r.type === 'oauth_client' && ['token', 'both'].includes(parse(r.params, {}).inject);
+
+  /** Que credenciales corresponden a una ejecucion (sin descifrar nada todavia). */
+  function selectFor({ projectId, agentId, mode = 'plan', connectorIds = [], ticketId = null, runId = null }) {
+    const t = now();
+    const grants = db.prepare('SELECT * FROM secret_grants WHERE project_id = ? AND expires_at > ?').all(projectId, t);
+    const candidates = [];
+    const withheld = [];
+    for (const r of db.prepare('SELECT * FROM secrets WHERE enabled = 1').all()) {
+      if (r.scope === 'project' && r.project_id !== projectId) continue;
+      if (r.connector_id && !connectorIds.includes(r.connector_id)) continue;
+      const allow = parse(r.agent_ids, []);
+      const granted = grants.some((g) => g.secret_id === r.id && (g.agent_id === null || g.agent_id === agentId));
+      if (allow.length && !allow.includes(agentId) && !granted) continue;
+      if (r.expires_at && r.expires_at < t) {
+        const k = `${r.id}:${agentId}`;
+        if ((denyLog.get(k) ?? 0) < t - 3_600_000) { denyLog.set(k, t); audit('deny', { secret: r, actor: `agent:${agentId}`, project_id: projectId, ticket_id: ticketId, run_id: runId, detail: { why: 'caducado' } }); }
+        continue;
+      }
+      if (r.level === 'write' && mode !== 'act') { withheld.push({ name: r.name, level: r.level, why: 'solo con plan aprobado' }); continue; }
+      candidates.push(r);
+    }
+    return { candidates, withheld };
+  }
+
+  /** Llama al servidor de tokens del proveedor. Nunca se registra ni se devuelve nada de la peticion. */
+  async function callTokenEndpoint(params, fields, form) {
+    const url = new URL(params.token_url);
+    if (!canSendSecret(url)) throw new VaultError('token_url debe ser https');
+    const headers = { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' };
+    const body = new URLSearchParams(form);
+    if (fields.client_id) {
+      if (params.client_auth === 'basic' && fields.client_secret) headers.authorization = `Basic ${Buffer.from(`${encodeURIComponent(fields.client_id)}:${encodeURIComponent(fields.client_secret)}`).toString('base64')}`;
+      else { body.set('client_id', fields.client_id); if (fields.client_secret) body.set('client_secret', fields.client_secret); }
+    }
+    let res;
+    try {
+      res = await fetchImpl(url.href, { method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(10_000) });
+    } catch (e) {
+      throw new VaultError(`No se pudo contactar con el servidor de tokens (${e.name === 'TimeoutError' ? 'tiempo agotado' : 'error de red'})`, 502);
+    }
+    const text = (await res.text()).slice(0, 50_000);
+    let data = {};
+    try { data = JSON.parse(text); } catch { /* respuesta que no es JSON */ }
+    if (!res.ok || typeof data.access_token !== 'string') {
+      const code = typeof data.error === 'string' ? data.error.replace(/[^A-Za-z0-9_ .-]/g, '').slice(0, 60) : `HTTP ${res.status}`;
+      throw new VaultError(`El servidor de tokens rechazo la peticion (${code})`, 502);
+    }
+    return data;
+  }
+
+  const ttlOf = (data) => { const n = Number(data.expires_in); return Number.isFinite(n) && n > 0 ? Math.min(n, 86_400) : 3600; };
+
+  /** Obtiene (o renueva) el token de acceso de una credencial OAuth y lo deja en memoria. Si el proveedor rota el refresh token, se guarda como version nueva. */
+  async function mint(r) {
+    const key = tokenKey(r);
+    if (validToken(r)) return;
+    if (tokenInflight.has(key)) return tokenInflight.get(key);
+    const job = (async () => {
+      const fields = readVersion(r.id, r.version);
+      const params = parse(r.params, {});
+      const grant = params.grant ?? 'client_credentials';
+      const form = {};
+      if (grant === 'client_credentials') {
+        form.grant_type = 'client_credentials';
+        if (params.audience) form.audience = params.audience;
+      } else {
+        if (!fields.refresh_token) throw new VaultError('Pendiente de autorizar: todavia no hay refresh token (autoriza la credencial desde el panel)', 409);
+        form.grant_type = 'refresh_token';
+        form.refresh_token = fields.refresh_token;
+      }
+      if (params.scopes) form.scope = params.scopes;
+      const data = await callTokenEndpoint(params, fields, form);
+      const ttl = ttlOf(data);
+      let version = r.version;
+      if (grant !== 'client_credentials' && typeof data.refresh_token === 'string' && data.refresh_token.length >= MIN_VALUE && data.refresh_token !== fields.refresh_token) {
+        version = api.setValue(r.id, { refresh_token: data.refresh_token }, { actor: 'system', reason: 'rotacion del refresh token por el proveedor' });
+      }
+      tokenCache.set(`${r.id}:${version}`, { access_token: data.access_token, expires_at: now() + ttl * 1000, scope: typeof data.scope === 'string' ? data.scope.slice(0, 300) : params.scopes });
+      audit('token_issued', { secret: r, detail: { grant, expires_in: ttl } });
+    })();
+    tokenInflight.set(key, job);
+    try {
+      await job;
+      tokenErrors.delete(key);
+    } catch (e) {
+      tokenErrors.set(key, e.message);
+      audit('token_error', { secret: r, detail: { error: e.message.slice(0, 150) } });
+      throw e;
+    } finally {
+      tokenInflight.delete(key);
+    }
+  }
+
+  const prunePending = () => { for (const [k, v] of pendingAuth) if (v.exp < now()) pendingAuth.delete(k); };
+
   const api = {
     keyInfo: () => ({ kid: meta('kid'), source: keyInfo.source ?? 'directa', path: keyInfo.path ?? null }),
 
     create(input, actor = 'system') {
       const m = validateMeta(input);
-      const fields = normalizeFields(m.type, input.fields ?? {});
-      const envMap = normalizeEnvMap(input.env_map, Object.keys(fields), m.name);
+      const params = normalizeParams(m.type, input.params);
+      const fields = normalizeFields(m.type, input.fields ?? {}, params);
+      const envMap = computePlan(m.type, m.name, Object.keys(fields), params, input.env_map);
       if (db.prepare('SELECT 1 AS x FROM secrets WHERE name = ?').get(m.name)) throw new VaultError('Ya existe un secreto con ese nombre', 409);
       const id = randomUUID();
       const t = now();
       tx(() => {
         db.prepare(
-          `INSERT INTO secrets (id, name, description, type, level, scope, project_id, connector_id, agent_ids, env_map, enabled, expires_at, rotate_every_days, version, created_by, created_at, updated_at, last_rotated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
-        ).run(id, m.name, m.description ?? '', m.type, m.level, m.scope, m.project_id, m.connector_id ?? null, m.agent_ids ?? '[]', json(envMap), m.enabled ?? 1, m.expires_at ?? null, m.rotate_every_days ?? null, actor, t, t, t);
+          `INSERT INTO secrets (id, name, description, type, level, scope, project_id, connector_id, agent_ids, env_map, params, enabled, expires_at, rotate_every_days, version, created_by, created_at, updated_at, last_rotated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+        ).run(id, m.name, m.description ?? '', m.type, m.level, m.scope, m.project_id, m.connector_id ?? null, m.agent_ids ?? '[]', json(envMap), json(params), m.enabled ?? 1, m.expires_at ?? null, m.rotate_every_days ?? null, actor, t, t, t);
         writeVersion(id, 1, fields, actor, 'creacion');
       });
       audit('create', { secret: { id, name: m.name }, actor, project_id: m.project_id, detail: { type: m.type, level: m.level, scope: m.scope } });
@@ -253,10 +380,17 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     update(id, patch, actor = 'system') {
       const r = row(id);
       const m = validateMeta(patch, r);
+      const fieldsNow = readVersion(r.id, r.version);
+      const newParams = 'params' in patch ? normalizeParams(r.type, { ...parse(r.params, {}), ...patch.params }) : parse(r.params, {});
+      if ('params' in patch) normalizeFields(r.type, fieldsNow, newParams); // los campos actuales deben seguir cumpliendo lo que exige el tipo
+      // Los tipos con estructura regeneran sus variables si cambian los parametros o el nombre.
+      const autoNow = AUTO_TYPES.has(r.type) || (r.type === 'oauth_client' && newParams.inject !== 'client');
       let envMap;
-      if ('env_map' in patch) envMap = json(normalizeEnvMap(patch.env_map, Object.keys(readVersion(r.id, r.version)), m.name ?? r.name));
+      if ('env_map' in patch || (autoNow && ('params' in patch || (m.name && m.name !== r.name)))) {
+        envMap = json(computePlan(r.type, m.name ?? r.name, Object.keys(fieldsNow), newParams, patch.env_map));
+      }
       if (m.name && m.name !== r.name && db.prepare('SELECT 1 AS x FROM secrets WHERE name = ?').get(m.name)) throw new VaultError('Ya existe un secreto con ese nombre', 409);
-      const sets = { ...m, ...(envMap ? { env_map: envMap } : {}) };
+      const sets = { ...m, ...(envMap ? { env_map: envMap } : {}), ...('params' in patch ? { params: json(newParams) } : {}) };
       const keys = Object.keys(sets);
       if (!keys.length) throw new VaultError('Nada que actualizar');
       db.prepare(`UPDATE secrets SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(...keys.map((k) => sets[k]), now(), r.id);
@@ -268,9 +402,9 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     setValue(id, fields, { actor = 'system', reason = '', replace = false } = {}) {
       const r = row(id);
       const merged = replace ? { ...fields } : { ...readVersion(r.id, r.version), ...fields };
-      const clean = normalizeFields(r.type, merged);
+      const clean = normalizeFields(r.type, merged, parse(r.params, {}));
       const map = parse(r.env_map, []);
-      for (const e of map) if (!(e.field in clean)) throw new VaultError(`El campo ${e.field} lo usa la variable ${e.env}: no se puede quitar`);
+      for (const e of map) if (e.field && !(e.field in clean)) throw new VaultError(`El campo ${e.field} lo usa la variable ${e.env}: no se puede quitar`);
       const version = r.version + 1;
       tx(() => {
         writeVersion(r.id, version, clean, actor, reason);
@@ -369,38 +503,32 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
      * Resuelve que credenciales recibe una ejecucion y las prepara: variables de entorno y ficheros temporales 0600.
      * Reglas: habilitado, no caducado, ambito (global o el mismo proyecto), conector disponible, agente autorizado (o con
      * concesion vigente) y nivel: las de escritura solo en ejecuciones con plan aprobado (`mode === 'act'`).
-     * Devuelve { env, used, withheld, redact, cleanup }. Cada uso queda en el registro del vault.
+     * Las credenciales OAuth con `inject: token` entregan un token de corta duracion (hay que pedirlo antes con `prefetch`,
+     * o usar `forRun`). Devuelve { env, used, withheld, errors, redact, cleanup }. Cada uso queda en el registro del vault.
      */
-    resolveForRun({ projectId, agentId, mode = 'plan', connectorIds = [], ticketId = null, runId = null }) {
+    resolveForRun(ctx) {
+      const { projectId, agentId, mode = 'plan', ticketId = null, runId = null } = ctx;
       const t = now();
-      const grants = db.prepare('SELECT * FROM secret_grants WHERE project_id = ? AND expires_at > ?').all(projectId, t);
-      const candidates = [];
-      const withheld = [];
-      for (const r of db.prepare('SELECT * FROM secrets WHERE enabled = 1').all()) {
-        if (r.scope === 'project' && r.project_id !== projectId) continue;
-        if (r.connector_id && !connectorIds.includes(r.connector_id)) continue;
-        const allow = parse(r.agent_ids, []);
-        const granted = grants.some((g) => g.secret_id === r.id && (g.agent_id === null || g.agent_id === agentId));
-        if (allow.length && !allow.includes(agentId) && !granted) continue;
-        if (r.expires_at && r.expires_at < t) {
-          const k = `${r.id}:${agentId}`;
-          if ((denyLog.get(k) ?? 0) < t - 3_600_000) { denyLog.set(k, t); audit('deny', { secret: r, actor: `agent:${agentId}`, project_id: projectId, ticket_id: ticketId, run_id: runId, detail: { why: 'caducado' } }); }
-          continue;
-        }
-        if (r.level === 'write' && mode !== 'act') { withheld.push({ name: r.name, level: r.level, why: 'solo con plan aprobado' }); continue; }
-        candidates.push(r);
-      }
+      const { candidates, withheld } = selectFor(ctx);
       // si dos secretos usan la misma variable, gana el mas especifico (conector > proyecto > global; con lista de agentes > sin ella)
       const score = (r) => (r.connector_id ? 4 : 0) + (r.scope === 'project' ? 2 : 0) + (parse(r.agent_ids, []).length ? 1 : 0);
       candidates.sort((a, b) => score(a) - score(b));
 
       const envOut = {};
-      const files = [];
+      const filePaths = {};
       const used = [];
       const redactEntries = [];
       const errors = [];
       let dir = null;
-      for (const r of candidates) {
+      const writeFile = (env, text) => {
+        dir ??= mkdtempSync(join(tmpdir(), 'teamit-secretos-'));
+        chmodSync(dir, 0o700);
+        const file = join(dir, env.toLowerCase());
+        writeFileSync(file, text.endsWith('\n') ? text : text + '\n', { mode: 0o600 });
+        return file;
+      };
+      for (const c of candidates) {
+        const r = db.prepare('SELECT * FROM secrets WHERE id = ?').get(c.id) ?? c; // fresca: un token pudo rotar el refresh token
         let fields;
         try {
           fields = readVersion(r.id, r.version);
@@ -409,25 +537,36 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
           audit('error', { secret: r, actor: `agent:${agentId}`, project_id: projectId, ticket_id: ticketId, run_id: runId, detail: { error: e.message.slice(0, 120) } });
           continue;
         }
+        const params = parse(r.params, {});
+        const token = wantsToken(r) ? validToken(r) : null;
+        const prefix = prefixOf(r.name);
+        const derived = [];
         const envNames = [];
         const fileEnv = [];
-        for (const m of parse(r.env_map, [])) {
-          if (!(m.field in fields)) continue;
-          if (m.as === 'file') {
-            dir ??= mkdtempSync(join(tmpdir(), 'teamit-secretos-'));
-            chmodSync(dir, 0o700);
-            const file = join(dir, `${m.env.toLowerCase()}`);
-            writeFileSync(file, fields[m.field].endsWith('\n') ? fields[m.field] : fields[m.field] + '\n', { mode: 0o600 });
-            envOut[m.env] = file;
-            files.push(file);
-            fileEnv.push(m.env);
-          } else {
-            envOut[m.env] = fields[m.field];
-          }
+        const plan = parse(r.env_map, []);
+        let tokenMissing = false;
+        // 1.o: variables que salen directamente de un campo o de un parametro; 2.o: las calculadas (cabeceras, argumentos)
+        for (const m of plan.filter((e) => !e.computed)) {
+          const value = m.field ? fields[m.field] : params[m.param];
+          if (value === undefined) continue;
+          if (m.as === 'file') { const f = writeFile(m.env, value); envOut[m.env] = f; filePaths[m.env] = f; fileEnv.push(m.env); } else envOut[m.env] = value;
           envNames.push(m.env);
         }
-        redactEntries.push({ name: r.name, values: Object.values(fields) });
-        used.push({ id: r.id, name: r.name, version: r.version, level: r.level, env: envNames, file_env: fileEnv });
+        for (const m of plan.filter((e) => e.computed)) {
+          if (['access_token', 'bearer_header', 'token_expires_at'].includes(m.computed) && !token) { tokenMissing = true; continue; }
+          const v = computeValue(m.computed, { fields, params, token, files: filePaths, env: envOut, prefix });
+          if (v === undefined) continue;
+          envOut[m.env] = v;
+          envNames.push(m.env);
+          if (['basic_header', 'api_key_header', 'bearer_header', 'access_token'].includes(m.computed)) derived.push(v);
+          if (m.computed === 'basic_header') derived.push(Buffer.from(`${params.username}:${fields.password}`).toString('base64'));
+        }
+        if (tokenMissing) {
+          errors.push({ name: r.name, error: tokenErrors.get(tokenKey(r)) ?? 'No hay token disponible para esta credencial' });
+          if (!envNames.length) continue;
+        }
+        redactEntries.push({ name: r.name, values: [...Object.values(fields), ...derived, ...(token ? [token.access_token] : [])] });
+        used.push({ id: r.id, name: r.name, version: r.version, level: r.level, type: r.type, env: envNames, file_env: fileEnv, hint: usageHint(r.type, r.name, envNames, params) });
         db.prepare('UPDATE secrets SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?').run(t, r.id);
         audit('use', { secret: r, actor: `agent:${agentId}`, project_id: projectId, ticket_id: ticketId, run_id: runId, detail: { mode, version: r.version } });
       }
@@ -439,6 +578,118 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
         redact: makeRedactor(redactEntries),
         cleanup: () => { if (dir) rmSync(dir, { recursive: true, force: true }); },
       };
+    },
+
+    /** Pide (o renueva) los tokens de las credenciales OAuth que va a recibir una ejecucion. Los fallos se informan en `errors` al resolver. */
+    async prefetch(ctx) {
+      const { candidates } = selectFor(ctx);
+      for (const r of candidates) {
+        if (!wantsToken(r)) continue;
+        try { await mint(r); } catch { /* ya anotado en tokenErrors y en el registro */ }
+      }
+    },
+
+    /** Lo que usa el orquestador: prepara los tokens y despues resuelve. */
+    async forRun(ctx) {
+      await api.prefetch(ctx);
+      return api.resolveForRun(ctx);
+    },
+
+    // ------------------------------------------------------------ OAuth con consentimiento (authorization code + PKCE)
+    /** Inicia la autorizacion: devuelve la direccion a la que debe ir el administrador para conceder el acceso. */
+    oauthStart(id, actor) {
+      const r = row(id);
+      const params = parse(r.params, {});
+      if (r.type !== 'oauth_client' || params.grant !== 'authorization_code') throw new VaultError('Esta credencial no usa autorizacion con consentimiento (grant authorization_code)', 409);
+      if (!publicUrl) throw new VaultError('Define TEAMIT_PUBLIC_URL (la direccion publica del panel): el proveedor devuelve al usuario a esa direccion despues de autorizar', 409);
+      prunePending();
+      if (pendingAuth.size >= 20) throw new VaultError('Hay demasiadas autorizaciones en curso: espera unos minutos', 429);
+      const fields = readVersion(r.id, r.version);
+      const state = randomBytes(24).toString('base64url');
+      const verifier = randomBytes(32).toString('base64url');
+      const redirect = new URL('/api/vault/oauth/callback', publicUrl).href;
+      const u = new URL(params.auth_url);
+      u.searchParams.set('response_type', 'code');
+      u.searchParams.set('client_id', fields.client_id);
+      u.searchParams.set('redirect_uri', redirect);
+      u.searchParams.set('state', state);
+      u.searchParams.set('code_challenge', createHash('sha256').update(verifier).digest('base64url'));
+      u.searchParams.set('code_challenge_method', 'S256');
+      if (params.scopes) u.searchParams.set('scope', params.scopes);
+      if (params.audience) u.searchParams.set('audience', params.audience);
+      for (const pair of String(params.auth_params ?? '').split('&').filter(Boolean)) { const [k, v = ''] = pair.split('='); u.searchParams.set(k, v); }
+      pendingAuth.set(state, { id: r.id, verifier, actor, exp: now() + 600_000, redirect });
+      audit('oauth_start', { secret: r, actor });
+      return { url: u.href, redirect_uri: redirect, expires_in: 600 };
+    },
+
+    /** Vuelta del proveedor: canjea el codigo (de un solo uso, con PKCE) y guarda el refresh token cifrado. El `state` es secreto, de un solo uso y caduca a los 10 minutos. */
+    async oauthCallback({ state, code, error }) {
+      prunePending();
+      const p = pendingAuth.get(String(state ?? ''));
+      if (!p) throw new VaultError('La autorizacion no es valida o ha caducado. Inicia el proceso otra vez desde el panel.', 400);
+      pendingAuth.delete(String(state));
+      const r = row(p.id);
+      if (error) { audit('oauth_denied', { secret: r, actor: p.actor }); throw new VaultError('El proveedor no concedio la autorizacion', 400); }
+      if (typeof code !== 'string' || code.length < 4 || code.length > 4000) throw new VaultError('Falta el codigo de autorizacion', 400);
+      const params = parse(r.params, {});
+      const fields = readVersion(r.id, r.version);
+      let data;
+      try {
+        data = await callTokenEndpoint(params, fields, { grant_type: 'authorization_code', code, redirect_uri: p.redirect, code_verifier: p.verifier });
+      } catch (e) { audit('oauth_error', { secret: r, actor: p.actor, detail: { error: e.message.slice(0, 150) } }); throw e; }
+      if (typeof data.refresh_token !== 'string' || data.refresh_token.length < MIN_VALUE) {
+        throw new VaultError('El proveedor no devolvio un refresh token (suele hacer falta pedir acceso sin conexion: parametro auth_params, por ejemplo access_type=offline&prompt=consent)', 502);
+      }
+      const version = api.setValue(r.id, { refresh_token: data.refresh_token }, { actor: p.actor, reason: 'autorizacion OAuth' });
+      tokenCache.set(`${r.id}:${version}`, { access_token: data.access_token, expires_at: now() + ttlOf(data) * 1000, scope: params.scopes });
+      audit('oauth_authorized', { secret: r, actor: p.actor, detail: { version } });
+      return { name: r.name };
+    },
+
+    // ------------------------------------------------------------ probar una credencial
+    /** Comprueba que una credencial funciona (sin devolver nunca secretos): valida la clave SSH, hace una peticion de prueba o pide un token. */
+    async test(id, actor = 'system') {
+      const r = row(id);
+      const fields = readVersion(r.id, r.version);
+      const params = parse(r.params, {});
+      let result;
+      const httpTest = async (url, headers) => {
+        let u;
+        try { u = assertSafeUrl(url); } catch (e) { return { ok: false, error: e.message }; }
+        if (headers && !canSendSecret(u)) return { ok: false, error: 'La direccion de prueba debe ser https: las credenciales no viajan por http' };
+        try {
+          const res = await fetchImpl(u.href, { method: 'GET', headers: headers ?? {}, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
+          return { ok: res.status < 400, status: res.status };
+        } catch (e) {
+          return { ok: false, error: e.name === 'TimeoutError' ? 'tiempo agotado' : 'no se pudo conectar' };
+        }
+      };
+      if (r.type === 'ssh' || r.type === 'ssh_key') {
+        if (fields.private_key) {
+          result = inspectPrivateKey(fields.private_key, fields.passphrase, createPrivateKey, createPublicKey);
+          if (result.ok && r.type === 'ssh' && !params.known_hosts) result.warning = 'Sin known_hosts: la primera conexion aceptara la huella del servidor sin verificarla. Anade el parametro known_hosts para evitar suplantaciones.';
+        } else result = { ok: null, note: 'Acceso por contrasena: no se puede comprobar sin conectar con el servidor' };
+      } else if (r.type === 'http_basic' || r.type === 'api_key') {
+        if (!params.url) result = { ok: null, note: 'Anade el parametro url (una direccion que exija esta credencial) para poder probarla' };
+        else {
+          const kind = r.type === 'http_basic' ? 'basic_header' : 'api_key_header';
+          const header = r.type === 'http_basic' ? 'Authorization' : params.header;
+          result = await httpTest(params.url, { [header]: computeValue(kind, { fields, params }) });
+        }
+      } else if (r.type === 'web_login') {
+        result = { ...(await httpTest(params.login_url)), note: 'Solo comprueba que la pagina de acceso responde; no inicia sesion' };
+        if (result.ok === false && result.status) result.ok = result.status < 500;
+      } else if (r.type === 'oauth_client' && params.token_url) {
+        tokenCache.delete(tokenKey(r));
+        try {
+          await mint(r);
+          const tk = tokenCache.get(tokenKey(row(r.id)));
+          result = { ok: true, expires_in: tk ? Math.round((tk.expires_at - now()) / 1000) : null, scope: tk?.scope ?? null };
+        } catch (e) { result = { ok: false, error: e.message }; }
+      } else result = { ok: null, note: 'Este tipo no tiene prueba automatica' };
+      audit('test', { secret: r, actor, detail: { ok: result.ok } });
+      return result;
     },
 
     // ------------------------------------------------------------ salud y mantenimiento

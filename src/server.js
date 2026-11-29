@@ -246,6 +246,24 @@ export function createApp({
     const parts = url.pathname.split('/').filter(Boolean).slice(1); // sin "api"
     const [resource, id, sub] = parts;
 
+    // Vuelta del proveedor OAuth tras autorizar. El navegador llega desde otro sitio (la cookie de sesion no viaja), asi que
+    // la protege el `state`: secreto, de un solo uso, ligado a quien inicio el proceso y valido 10 minutos.
+    if (resource === 'vault' && id === 'oauth' && sub === 'callback' && req.method === 'GET') {
+      const page = (status, title, text) => {
+        const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+        res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...SECURITY_HEADERS });
+        res.end(`<!doctype html><meta charset="utf-8"><title>${esc(title)}</title><body style="font:16px system-ui;max-width:32em;margin:3em auto;padding:0 1em"><h1>${esc(title)}</h1><p>${esc(text)}</p>`);
+      };
+      if (!vault) return page(409, 'Vault no activo', 'Este servidor no tiene el vault de secretos activo.');
+      try {
+        const r = await vault.oauthCallback({ state: url.searchParams.get('state'), code: url.searchParams.get('code'), error: url.searchParams.get('error') });
+        logEvent(db, { actor: 'system', type: 'oauth_authorized', entity_type: 'secret', entity_id: r.name });
+        events.emit('event', { type: 'changed', resource: 'vault', id: null });
+        return page(200, 'Autorizado', `La credencial "${r.name}" ya esta autorizada. Puedes cerrar esta pestana y volver al panel.`);
+      } catch (e) {
+        return page(e.status && e.status < 500 ? e.status : 502, 'No se pudo autorizar', e.message);
+      }
+    }
     if (resource === 'auth') return authApi(req, res, user, id);
     if (!user) throw new HttpError(401, 'No has iniciado sesion');
     const isAdmin = user.role === 'admin';
