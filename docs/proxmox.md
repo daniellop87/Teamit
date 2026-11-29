@@ -118,6 +118,8 @@ tvm stop|start lab   ·   tvm extend lab 4   ·   tvm destroy lab
 
 ## 5. Límites y riesgos conocidos (leer)
 
+- **`tvm put` admite hasta 40 KB por fichero**: la API de Proxmox limita `file-write` (60 KiB en el esquema, unos 40-45 KB en la práctica según la comunidad). Para algo mayor, el agente lo trocea y lo une con `tvm exec`.
+
 - **El aislamiento de red de las máquinas lo da Proxmox, no Teamit.** Configura el bridge/VLAN y el cortafuegos como si la máquina fuese hostil.
 - **Un agente con `tvm exec` ejecuta código arbitrario dentro de la máquina**, que es justo su función. No metas en la plantilla nada que no quieras exponer y no pases credenciales por la línea de comandos (se registran, aunque tapadas si el vault las conoce).
 - **Modo plan y herramientas**: para que un agente en modo "solo lectura" pueda usar `tvm` se arranca Claude Code con `--permission-mode default` y `--allowedTools "Bash(tvm:*),Read,Grep,Glob"` (en `-p`, lo no permitido se deniega) y el contenedor sigue montando el proyecto de solo lectura. Es el punto que más conviene **verificar con tu versión de Claude Code**; si no funciona, usa `allow_in_plan_mode: false` y deja las máquinas para los planes aprobados.

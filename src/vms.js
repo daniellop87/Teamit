@@ -19,6 +19,7 @@ export class VmError extends Error {
 const ACTIVE = ['pending_approval', 'creating', 'running', 'stopped', 'destroying'];
 const LIVE = ['creating', 'running', 'stopped'];
 const OUT_CAP = 64 * 1024;
+const MAX_PUT = 40 * 1024;
 const slug = (s, max = 20) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, max) || 'vm';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -263,7 +264,9 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
     const v = resolve(ctx.projectId, ref);
     running(v);
     if (typeof path !== 'string' || !path || path.length > 500 || /[\0\r\n]/.test(path)) throw new VmError('Ruta no valida', 400);
-    if (typeof content !== 'string' || content.length > 4 * 1024 * 1024) throw new VmError('El contenido debe ser texto de hasta 4 MB', 413);
+    if (typeof content !== 'string') throw new VmError('El contenido debe ser texto', 400);
+    // La API de Proxmox limita file-write (60 KiB en el esquema, ~40-45 KB en la practica): mas grande, que lo trocee el agente con exec.
+    if (Buffer.byteLength(content) > MAX_PUT) throw new VmError(`Proxmox solo admite ficheros de hasta ${MAX_PUT / 1024} KB con tvm put. Para algo mayor, divide el fichero en trozos y juntalos con tvm exec (p. ej. cat parte* > destino)`, 413, 'too_big');
     const px = client(v.connection, 'file');
     const t0 = now();
     try {

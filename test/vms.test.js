@@ -262,3 +262,9 @@ test('execArgv', () => {
   const w = execArgv('windows', 'Get-Date');
   assert.equal(Buffer.from(w.at(-1), 'base64').toString('utf16le'), 'Get-Date');
 });
+
+test('tvm put: limite de tamaño de la API de Proxmox, con mensaje util', async () => {
+  const l = await svc.request(ctx(P), { template: 'debian-12', name: 'grande' });
+  await assert.rejects(svc.writeFile(ctx(P), l.id, '/tmp/x', 'a'.repeat(41 * 1024)), (e) => e.code === 'too_big' && /trozos/.test(e.message));
+  assert.equal((await svc.writeFile(ctx(P), l.id, '/tmp/x', 'a'.repeat(40 * 1024))).bytes, 40 * 1024);
+});
