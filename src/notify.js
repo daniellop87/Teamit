@@ -3,7 +3,7 @@ import { assertSafeUrl } from './netsafe.js';
 
 export const DEFAULT_NOTIFY_EVENTS = [
   'approval_requested', 'run_orphaned', 'budget_blocked', 'audit_completed', 'finding_created', 'sla_breached', 'run_failed', 'job_failed', 'login_failed',
-  'secret_requested', 'secret_expired', 'secret_expiring', 'secret_stale', 'egress_denied',
+  'secret_requested', 'secret_expired', 'secret_expiring', 'secret_stale', 'egress_denied', 'vm_requested', 'vm_failed',
 ];
 
 // Texto que acaba en un chat compartido: sin saltos de linea, sin menciones masivas ni marcado de enlaces.
@@ -70,6 +70,10 @@ export function createNotifier(db, { url, events = DEFAULT_NOTIFY_EVENTS, public
       }
       case 'egress_denied':
         return `Un agente intento conectarse a destinos NO autorizados en "${clean(projectName(e.project_id))}": ${(e.detail?.hosts ?? []).slice(0, 5).map((h) => clean(h, 60)).join(', ')}. El proxy los bloqueo; revisa el ticket por si hay instrucciones inyectadas.`;
+      case 'vm_requested':
+        return e.detail?.approval ? `Un agente pide una maquina ${e.detail.os === 'windows' ? 'Windows' : 'Linux'} en "${clean(projectName(e.project_id))}" (${clean(e.detail?.template, 40)}, ${Number(e.detail?.cores) || '?'} CPU, ${Number(e.detail?.memory_mb) || '?'} MB): ${clean(e.detail?.purpose, 100)}. Espera tu aprobacion.` : null;
+      case 'vm_failed':
+        return `No se pudo crear una maquina en "${clean(projectName(e.project_id))}": ${clean(e.detail?.error, 140)}`;
       case 'secret_requested':
         return `Un agente pide acceso a una credencial en "${clean(projectName(e.project_id))}": ${clean(e.detail?.secret, 80)}. Decide en el vault.`;
       case 'secret_expired':

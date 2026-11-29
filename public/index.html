@@ -114,6 +114,17 @@
       <p style="color:var(--muted);margin-top:0">Los agentes de este proyecto proponen acciones y esperan tu decision. Hasta que alguien las aprueba, solo leen.</p>
       <div id="approvals"></div>
     </section>
+    <section id="vmBox" style="display:none;margin-bottom:16px">
+      <h2>Maquinas virtuales de los agentes</h2>
+      <p style="color:var(--muted);margin-top:0" id="vmIntro"></p>
+      <div id="vmList"></div>
+      <details id="vmPolicyBox" style="margin-top:8px"><summary>Politica y conexion con Proxmox</summary>
+        <p style="color:var(--muted)">Lo que los agentes de este proyecto pueden pedir: plantillas permitidas (la credencial Proxmox se crea en el vault con tipo <code>proxmox</code>), el pool y la red aislada donde viven, cuotas y caducidad. Las plantillas de Windows piden aprobacion por defecto.</p>
+        <textarea id="vmPolicy" rows="16" spellcheck="false" style="width:100%;font-family:monospace"></textarea>
+        <div class="row" id="vmPolicyBtns"></div>
+        <div id="vmTest"></div>
+      </details>
+    </section>
     <section id="auditBox">
       <h2>Auditoria del proyecto</h2>
       <div id="auditStatus"></div>
@@ -359,7 +370,7 @@ async function load() {
   $('#workArea').style.display = projectId ? '' : 'none';
   if (!projectId) { agents = await api('agents'); renderProjects(); renderTeam(); return; }
   [agents, tickets, connectors, improvements] = await Promise.all([api('agents'), api('tickets?project_id=' + projectId), api('connectors?project_id=' + projectId), api('improvements?project_id=' + projectId)]);
-  renderProjects(); renderConnectors(); renderImprovements(); renderUsers().catch(() => {}); renderVault().catch(() => {}); renderSettings().catch(() => {}); refreshLearning().catch(fail); renderTeam(); renderBoard();
+  renderProjects(); renderConnectors(); renderImprovements(); renderUsers().catch(() => {}); renderVault().catch(() => {}); renderSettings().catch(() => {}); renderVms().catch(() => {}); refreshLearning().catch(fail); renderTeam(); renderBoard();
   const sel = document.querySelector('#newTicket [name=assignee_id]');
   if (!sel.options.length) {
     sel.append(el('option', { value: '' }, 'Sin asignar'));
@@ -528,6 +539,7 @@ async function decide(id, action) {
   else if (!confirm('Vas a autorizar al agente a EJECUTAR exactamente el plan propuesto, una sola vez. Lo has revisado?')) return;
   try { await api('approvals/' + id + '/' + action, { method: 'POST', body }); await load(); if (openId) await openTicket(openId); } catch (e) { fail(e); }
 }
+vmPolicyButtons();
 async function renderApprovals() {
   const list = await api('approvals?status=pending&project_id=' + projectId); const box = $('#approvals');
   $('#approvalsBox').style.display = list.length ? 'block' : 'none';
@@ -537,6 +549,61 @@ async function renderApprovals() {
       el('div', { class: 'row' }, el('button', { class: 'secondary', onclick: () => openTicket(a.ticket_id) }, 'Abrir ticket'),
         ...(canDecide() ? [el('button', { onclick: () => decide(a.id, 'approve') }, 'Aprobar y ejecutar'), el('button', { class: 'secondary', onclick: () => decide(a.id, 'reject') }, 'Rechazar')] : []))));
   }
+}
+
+// ---- Maquinas virtuales (Proxmox)
+const VMST = { pending_approval: 'Pendiente de aprobacion', creating: 'Creandose', running: 'Encendida', stopped: 'Apagada', destroying: 'Destruyendose', failed: 'Fallo', destroyed: 'Destruida', rejected: 'Rechazada' };
+const VMDEFAULT = { enabled: false, connection: 'proxmox', node: '', pool: 'teamit', bridge: 'vmbr-lab', vlan: null, storage: '', templates: [{ vmid: 9000, name: 'debian-12', os: 'linux', max_cores: 4, max_memory_mb: 8192 }, { vmid: 9100, name: 'windows-2022', os: 'windows', max_cores: 4, max_memory_mb: 8192, approval: 'required' }], quotas: { max_vms: 3, max_cores: 8, max_memory_mb: 16384, max_creates_per_run: 3, max_creates_per_day: 10, max_exec_per_run: 300 }, ttl_hours: { default: 8, max: 48 }, allow_in_plan_mode: true };
+async function vmAction(v, action, body) {
+  if (action === 'destroy' && !confirm('Destruir la maquina ' + v.name + '? Se borra con su disco.')) return;
+  if (action === 'approve' && !confirm('Aprobar la creacion de ' + v.name + ' (' + v.os + ', ' + v.cores + ' CPU, ' + v.memory_mb + ' MB)?')) return;
+  if (action === 'reject') { body = { reason: prompt('Motivo del rechazo:') || 'Rechazada' }; }
+  if (action === 'extend') { const h = Number(prompt('Ampliar cuantas horas?', '4')); if (!h) return; body = { hours: h }; }
+  try { await api('vms/' + v.id + '/' + action, { method: 'POST', body: body || {} }); await renderVms(); } catch (e) { fail(e); }
+}
+async function renderVms() {
+  const box = $('#vmBox');
+  let pol; try { pol = await api('projects/' + projectId + '/vm-policy'); } catch { box.style.display = 'none'; return; }
+  const isAdmin = me && me.role === 'admin';
+  const enabled = pol.policy.enabled;
+  box.style.display = enabled || isAdmin ? 'block' : 'none';
+  $('#vmIntro').textContent = enabled ? 'Los agentes crean maquinas Linux o Windows en Proxmox cuando las necesitan, dentro de esta politica. Nunca tienen las credenciales de Proxmox: Teamit las usa por ellos y deja todo registrado.' : 'Desactivadas en este proyecto.';
+  $('#vmPolicyBox').style.display = isAdmin ? '' : 'none';
+  if (isAdmin && document.activeElement !== $('#vmPolicy')) $('#vmPolicy').value = JSON.stringify(enabled || pol.policy.templates.length ? pol.policy : VMDEFAULT, null, 2);
+  const list = $('#vmList'); list.replaceChildren();
+  if (!enabled) return;
+  const vms = await api('vms?project_id=' + projectId);
+  if (!vms.length) list.append(el('p', { style: 'color:var(--muted)' }, 'Ahora no hay ninguna maquina.'));
+  for (const v of vms) {
+    const mgr = canDecide();
+    const color = v.status === 'running' ? 'var(--ok)' : v.status === 'pending_approval' ? 'var(--warn)' : v.status === 'failed' ? 'var(--bad)' : 'var(--muted)';
+    list.append(el('div', { class: 'comment', style: v.status === 'pending_approval' ? 'border:1px solid var(--warn);border-radius:6px;padding:8px' : '' },
+      el('b', {}, v.name), ' ', el('span', { style: 'color:' + color }, VMST[v.status] || v.status),
+      el('small', { style: 'color:var(--muted)' }, '  ' + v.template + ' (' + v.os + ') · ' + v.cores + ' CPU · ' + v.memory_mb + ' MB' + (v.ip ? ' · ' + v.ip : '') + (v.expires_at && ['running', 'stopped'].includes(v.status) ? ' · caduca ' + new Date(v.expires_at).toLocaleString() : '')),
+      v.purpose ? el('div', { style: 'color:var(--muted)' }, v.purpose) : '', v.last_error ? el('div', { style: 'color:var(--bad)' }, v.last_error) : '',
+      el('div', { class: 'row' },
+        el('button', { class: 'secondary', onclick: () => vmDetail(v) }, 'Historial'),
+        ...(mgr && v.status === 'pending_approval' ? [el('button', { onclick: () => vmAction(v, 'approve') }, 'Aprobar'), el('button', { class: 'secondary', onclick: () => vmAction(v, 'reject') }, 'Rechazar')] : []),
+        ...(mgr && ['running', 'stopped'].includes(v.status) ? [el('button', { class: 'secondary', onclick: () => vmAction(v, 'extend') }, 'Ampliar'), el('button', { class: 'secondary', onclick: () => vmAction(v, 'destroy') }, 'Destruir')] : []))));
+  }
+}
+async function vmDetail(v) {
+  try {
+    const d = await api('vms/' + v.id);
+    alert(d.name + '\n\n' + (d.commands.length ? d.commands.map((c) => new Date(c.at).toLocaleTimeString() + ' [' + c.kind + '] ' + c.command.slice(0, 200) + (c.error ? '  ERROR: ' + c.error : c.exit_code !== null ? '  -> ' + c.exit_code : '')).join('\n') : 'Sin comandos todavia.'));
+  } catch (e) { fail(e); }
+}
+function vmPolicyButtons() {
+  const read = () => { try { return JSON.parse($('#vmPolicy').value); } catch { throw new Error('La politica no es un JSON valido'); } };
+  $('#vmPolicyBtns').replaceChildren(
+    el('button', { onclick: async () => { try { await api('projects/' + projectId + '/vm-policy', { method: 'PUT', body: read() }); $('#vmTest').textContent = 'Politica guardada.'; await renderVms(); } catch (e) { fail(e); } } }, 'Guardar politica'),
+    el('button', { class: 'secondary', onclick: async () => {
+      try {
+        const r = await api('projects/' + projectId + '/vm-policy/test', { method: 'POST', body: read() });
+        $('#vmTest').replaceChildren(el('b', { style: 'color:' + (r.ok ? 'var(--ok)' : 'var(--bad)') }, r.ok ? 'Todo en orden' : 'Hay problemas'),
+          ...r.results.map((x) => el('div', { style: 'color:' + (x.level === 'ok' ? 'var(--ok)' : x.level === 'warn' ? 'var(--warn)' : 'var(--bad)') }, (x.level === 'ok' ? 'OK ' : x.level === 'warn' ? 'AVISO ' : 'FALLA ') + x.name + (x.detail ? ' - ' + x.detail : ''))));
+      } catch (e) { fail(e); }
+    } }, 'Probar conexion'));
 }
 
 // ---- Auditoria del proyecto

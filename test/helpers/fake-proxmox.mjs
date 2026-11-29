@@ -15,6 +15,10 @@ export async function startFakeProxmox({
     permissions: { [`/pool/${pool}`]: { 'VM.Allocate': 1, 'VM.Clone': 1, 'VM.Config.CPU': 1, 'VM.Config.Memory': 1, 'VM.Config.Network': 1, 'VM.Config.Options': 1, 'VM.PowerMgmt': 1, 'VM.Snapshot': 1, 'VM.Monitor': 1, 'VM.GuestAgent.Unrestricted': 1, 'Pool.Audit': 1 } },
     execDelayPolls: 1, bigOutput: false,
   };
+  for (const t of templates) state.permissions[`/vms/${t.vmid}`] = { 'VM.Clone': 1, 'VM.Audit': 1 };
+  state.permissions['/storage/local-lvm'] = { 'Datastore.AllocateSpace': 1, 'Datastore.Audit': 1 };
+  state.permissions['/'] = {};
+  state.bridges = ['vmbr0', 'vmbr9'];
   for (const t of templates) {
     state.vms.set(t.vmid, { vmid: t.vmid, node, name: t.name, template: 1, os: t.os, status: 'stopped', pool: null, snapshots: new Map(), files: new Map(), tags: '', config: { cores: 2, memory: 2048, agent: 'enabled=1', net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0', scsi0: 'local-lvm:base-' + t.vmid + '-disk-0,size=20G', ostype: t.os === 'windows' ? 'win11' : 'l26' }, readyAt: 0 });
   }
@@ -39,6 +43,7 @@ export async function startFakeProxmox({
     let m;
     if (req.method === 'GET' && path === '/version') return ok(res, { version, release: version.split('.').slice(0, 2).join('.'), repoid: 'abc' });
     if (req.method === 'GET' && path === '/cluster/nextid') return ok(res, String(state.nextId));
+    if ((m = /^\/nodes\/([^/]+)\/network$/.exec(path)) && req.method === 'GET') return ok(res, state.bridges.map((iface) => ({ iface, type: 'bridge' })));
     if (req.method === 'GET' && path === '/nodes') return ok(res, [{ node, status: 'online' }]);
     if (req.method === 'GET' && path === '/access/permissions') return ok(res, url.searchParams.get('path') ? (state.permissions[url.searchParams.get('path')] ?? {}) : state.permissions);
     if ((m = /^\/pools\/([^/]+)$/.exec(path)) && req.method === 'GET') {

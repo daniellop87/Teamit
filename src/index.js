@@ -11,6 +11,7 @@ import { ensureBootstrapAdmin } from './auth.js';
 import { ensureAuditTeam } from './audit.js';
 import { actionMode } from './approvals.js';
 import { openVault } from './vault/vault.js';
+import { createVmService } from './vms.js';
 import { cleanupSandboxes, loadSandboxConfig } from './sandbox.js';
 
 const dbPath = process.env.TEAMIT_DB ?? 'data/teamit.db';
@@ -52,8 +53,13 @@ const concurrency = Number(process.env.TEAMIT_CONCURRENCY ?? 3);
 const vault = openVault({ dir: process.env.TEAMIT_VAULT_DIR ?? join(dirname(dbPath), 'vault') });
 for (const w of vault.status().warnings) console.warn(`Vault: ${w}`);
 
+// Maquinas virtuales de los agentes (Proxmox): el token vive en el vault y solo lo usa este servicio, nunca los agentes.
+const vms = createVmService({ db, vault });
+const vmsRecovered = vms.recover();
+if (vmsRecovered) console.log(`Maquinas: ${vmsRecovered} creaciones interrumpidas por el reinicio pasan al barrendero.`);
+
 const bus = new EventEmitter();
-const worker = createWorker(db, runtime, { bus, concurrency, vault });
+const worker = createWorker(db, runtime, { bus, concurrency, vault, vms });
 
 // Copias de seguridad automaticas (cada 24 h, se conservan 7). TEAMIT_BACKUP_EVERY_HOURS=0 las desactiva.
 const backups = startBackups(db, {
@@ -80,7 +86,7 @@ if (process.env.TEAMIT_NOTIFY_WEBHOOK_URL) {
 }
 
 // Vigilante siempre activo: recupera ejecuciones huerfanas, marca SLA vencidos y hace el mantenimiento.
-const stopWatchdog = startWatchdog(db, Number(process.env.TEAMIT_WATCHDOG_MS ?? 60_000), { vault });
+const stopWatchdog = startWatchdog(db, Number(process.env.TEAMIT_WATCHDOG_MS ?? 60_000), { vault, vms });
 
 if (process.env.TEAMIT_AUTORUN === '1') {
   startHeartbeat(db, worker, Number(process.env.TEAMIT_HEARTBEAT_MS ?? 30_000));
@@ -95,6 +101,7 @@ const server = createApp({
   lastBackup: backups.last,
   notifier,
   vault,
+  vms,
   secureCookie: process.env.TEAMIT_COOKIE_SECURE === '1',
   settings: {
     runtime: runtimeName,

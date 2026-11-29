@@ -1,7 +1,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { resolve, sep } from 'node:path';
+import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
 import { availableConnectors, connectorEnv } from './connectors.js';
 import { expertPrompt, webTools } from './experts.js';
 import { createImprovementsFromPlan, deliverImprovement } from './improvements.js';
@@ -16,6 +18,7 @@ import {
 import { budgetStatus, route } from './router.js';
 import { learnSkills, matchSkills, skillsLine } from './skills.js';
 import { createSubagents, expireIdleSubagents } from './subagents.js';
+import { createBroker } from './vm-broker.js';
 import { agentEnv, egressAllowList, loadSandboxConfig, runInSandbox, sandboxPreflight } from './sandbox.js';
 
 export { parseDelegation };
@@ -42,32 +45,50 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
   // Las auditorias fuerzan siempre el modo de solo lectura (ctx.permissionMode), sea cual sea el ajuste global.
   const mode = ctx.permissionMode ?? process.env.TEAMIT_PERMISSION_MODE ?? 'plan';
   const cfg = ctx.sandbox ?? loadSandboxConfig(process.env);
+  // Con maquinas virtuales, el agente solo puede usar `tvm` (ademas de leer). En modo plan el modo "plan" de Claude Code no deja ejecutar
+  // ni siquiera lo permitido, asi que se usa "default": en `-p` lo que no esta en --allowedTools se deniega, y el contenedor sigue
+  // montando el proyecto de solo lectura.
+  const tools = [...(ctx.tools ?? []), ...(ctx.broker ? ['Bash(tvm:*)', ...(mode === 'plan' ? ['Read', 'Grep', 'Glob'] : [])] : [])];
+  const cliMode = ctx.broker && mode === 'plan' ? 'default' : mode;
   const claudeArgs = [
-    '-p', prompt, '--append-system-prompt', agent.system_prompt, '--permission-mode', mode,
+    '-p', prompt, '--append-system-prompt', agent.system_prompt, '--permission-mode', cliMode,
     '--output-format', 'json',
     ...(ctx.model ? ['--model', ctx.model] : []),
     ...(ctx.effort && ctx.passEffort ? ['--effort', ctx.effort] : []),
     ...(ctx.maxBudgetUsd ? ['--max-budget-usd', String(Number(ctx.maxBudgetUsd).toFixed(4))] : []),
     // Expertos: solo pueden leer la web en los dominios de sus fuentes oficiales (y buscar si esta activado).
-    ...(ctx.tools?.length ? ['--allowedTools', ctx.tools.join(',')] : []),
+    ...(tools.length ? ['--allowedTools', tools.join(',')] : []),
   ];
   const workdir = projectWorkdir(ctx.project);
   if (cfg.mode === 'none') {
     // Sin contenedor: el agente corre en el servidor, pero SIN heredar el entorno del servidor (claves, contrasenas, vault...).
-    const { stdout } = await execFileAsync(process.env.TEAMIT_CLAUDE_BIN ?? 'claude', claudeArgs, {
-      timeout: ctx.timeoutMs ?? runTimeoutMs(),
-      signal: ctx.signal,
-      maxBuffer: 10 * 1024 * 1024,
-      cwd: workdir,
-      env: agentEnv(process.env, ctx.env ?? {}, { pass: cfg.pass }),
-    });
-    return { ...parseClaudeOutput(stdout), sandbox: 'none' };
+    let brokerDir = null;
+    const extra = { ...(ctx.env ?? {}) };
+    try {
+      if (ctx.broker) {
+        brokerDir = mkdtempSync(join(tmpdir(), 'teamit-broker-'));
+        chmodSync(brokerDir, 0o700);
+        await ctx.broker.listen(join(brokerDir, 'broker.sock'));
+        Object.assign(extra, { TVM_SOCK: join(brokerDir, 'broker.sock'), TVM_TOKEN: ctx.broker.token });
+      }
+      const { stdout } = await execFileAsync(process.env.TEAMIT_CLAUDE_BIN ?? 'claude', claudeArgs, {
+        timeout: ctx.timeoutMs ?? runTimeoutMs(),
+        signal: ctx.signal,
+        maxBuffer: 10 * 1024 * 1024,
+        cwd: workdir,
+        env: agentEnv(process.env, extra, { pass: [...cfg.pass, ...(ctx.broker ? ['TVM_SOCK', 'TVM_TOKEN'] : [])] }),
+      });
+      return { ...parseClaudeOutput(stdout), sandbox: 'none' };
+    } finally {
+      await ctx.broker?.close();
+      if (brokerDir) rmSync(brokerDir, { recursive: true, force: true });
+    }
   }
   // Con contenedor: la carpeta del proyecto se monta de solo lectura salvo que haya un plan aprobado; la red sale por el proxy filtrado.
   const writable = mode !== 'plan';
   const r = await runInSandbox(cfg, {
     runId: ctx.runId ?? 'run', claudeArgs, workdir, writable, env: ctx.env ?? {}, secretsDir: ctx.secretsDir,
-    egressAllow: ctx.egressAllow ?? [], signal: ctx.signal, timeoutMs: ctx.timeoutMs ?? runTimeoutMs(),
+    egressAllow: ctx.egressAllow ?? [], broker: ctx.broker ?? null, signal: ctx.signal, timeoutMs: ctx.timeoutMs ?? runTimeoutMs(),
   }).catch((err) => { err.sandbox = cfg.mode; throw err; });
   return { ...parseClaudeOutput(r.stdout), egress: r.egress, sandbox: cfg.mode };
 }
@@ -162,7 +183,7 @@ export function createSubtickets(db, ticket, agent, plan) {
   return created;
 }
 
-function buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines = [], actionLines = [], secretLines = [] }) {
+function buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines = [], actionLines = [], secretLines = [], vmLines = [] }) {
   const history = comments.length
     ? comments.map((c) => `- ${c.author}: ${String(c.body).slice(0, 2000)}`).join('\n')
     : '(sin comentarios)';
@@ -214,6 +235,7 @@ function buildPrompt({ ticket, comments, reports, project, connectors, agent, me
     ...auditLines,
     ...actionLines,
     ...secretLines,
+    ...vmLines,
     ...(notices.length
       ? ['Avisos de otros agentes:', ...notices.map((n) => `- de ${n.from_agent}: ${n.body.slice(0, 1000)}`), '']
       : []),
@@ -350,7 +372,26 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
         '',
       ]
     : [];
-  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines });
+  // Maquinas virtuales: solo si el proyecto las tiene activadas. El agente recibe un socket local y un token de ESTA ejecucion, nada mas.
+  let broker = null;
+  let vmLines = [];
+  try {
+    const vmPolicy = opts.vms?.policyOf(projectId);
+    if (vmPolicy?.enabled) {
+      broker = createBroker({ vms: opts.vms, ctx: { projectId, runId, ticketId, agentId: agent.id, mode: approval ? 'act' : 'plan', redact } });
+      const cat = opts.vms.catalog(projectId);
+      const mine = opts.vms.list(projectId);
+      vmLines = [
+        'MAQUINAS VIRTUALES (Linux/Windows) disponibles en este proyecto, con la orden `tvm` (ejecutala con Bash; `tvm help` lista las opciones). Son desechables y aisladas del resto; tu no tienes credenciales de Proxmox ni las necesitas.',
+        `Plantillas: ${cat.templates.map((t) => `${t.name} (${t.os}, hasta ${t.max_cores} CPU y ${t.max_memory_mb} MB${t.approval === 'required' ? ', requiere aprobacion de una persona' : ''})`).join('; ')}.`,
+        `Limites: ${cat.quotas.max_vms} maquinas a la vez, ${cat.quotas.max_creates_per_run} nuevas por ejecucion, caducan a las ${cat.ttl_hours.default} h (maximo ${cat.ttl_hours.max} h; amplia con tvm extend si hace falta).`,
+        mine.length ? `Maquinas actuales: ${mine.map((v) => `${v.name} [${v.os}, ${v.status}${v.ip ? `, ${v.ip}` : ''}]`).join('; ')}.` : 'Ahora no hay ninguna maquina creada.',
+        'Normas: crea solo lo que necesites, prueba dentro de la maquina (no en el servidor), destruyela con `tvm destroy` al terminar, haz `tvm snapshot` antes de cambios arriesgados. No metas credenciales en comandos: se registran (tapadas) y quedan en el historial. Si algo es denegado por la politica, no intentes rodearlo: explicalo en tu informe.',
+        '',
+      ];
+    }
+  } catch { broker = null; vmLines = []; }
+  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines });
   db.prepare(
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)
      VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -388,6 +429,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       sandbox: sbx,
       secretsDir: secrets?.dir ?? null,
       egressAllow: egressAllowList({ project, connectors, used: secrets?.used ?? [], agent }),
+      broker,
     });
     usage = normUsage(res, prompt);
     output = redact(usage.text); // ningun valor de credencial llega a un comentario, a la memoria ni a un hallazgo
@@ -613,7 +655,12 @@ export function watchdogOnce(db, now = Date.now(), { vault = null } = {}) {
 }
 
 export function startWatchdog(db, intervalMs = 60_000, opts = {}) {
-  const timer = setInterval(() => { try { watchdogOnce(db, Date.now(), opts); } catch { /* idem */ } }, intervalMs);
+  let reaping = false;
+  const timer = setInterval(() => {
+    try { watchdogOnce(db, Date.now(), opts); } catch { /* idem */ }
+    // Barrendero de maquinas: destruye las caducadas (una pasada a la vez; un fallo se reintenta en la siguiente vuelta).
+    if (opts.vms && !reaping) { reaping = true; opts.vms.reap().catch(() => {}).finally(() => { reaping = false; }); }
+  }, intervalMs);
   timer.unref();
   return () => clearInterval(timer);
 }

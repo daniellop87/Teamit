@@ -112,7 +112,7 @@ export function buildContainerArgs(cfg, s) {
   if (cfg.engine === 'docker') a.push('--ipc', 'none');
   if (cfg.network === 'proxy' || cfg.network === 'none') a.push('--network', 'none');
   a.push('-v', `${assertMountPath(s.workdir)}:${CONTAINER.work}:${s.writable ? 'rw' : 'ro'}`);
-  if (s.sockDir && cfg.network === 'proxy') a.push('-v', `${assertMountPath(s.sockDir)}:${CONTAINER.sock}`);
+  if (s.sockDir && (cfg.network === 'proxy' || s.broker)) a.push('-v', `${assertMountPath(s.sockDir)}:${CONTAINER.sock}`);
   if (s.secretsDir) a.push('-v', `${assertMountPath(s.secretsDir)}:${CONTAINER.secrets}:ro`);
   const fixed = { HOME: CONTAINER.home, TERM: 'dumb', LANG: 'C.UTF-8', DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' };
   if (cfg.network === 'proxy') Object.assign(fixed, { HTTPS_PROXY: CONTAINER.proxy, HTTP_PROXY: CONTAINER.proxy, https_proxy: CONTAINER.proxy, http_proxy: CONTAINER.proxy, NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' });
@@ -160,15 +160,17 @@ export async function runInSandbox(cfg, spec) {
   const sockDir = mkdtempSync(join(tmpdir(), 'teamit-egress-'));
   chmodSync(sockDir, 0o700);
   const proxy = cfg.network === 'proxy' ? createEgressProxy({ allow: spec.egressAllow ?? [] }) : null;
+  const broker = spec.broker ?? null;
   try {
     if (proxy) await proxy.listen(join(sockDir, 'egress.sock'));
-    const env = remapEnv(spec.env ?? {}, spec.secretsDir);
+    if (broker) await broker.listen(join(sockDir, 'broker.sock'));
+    const env = { ...remapEnv(spec.env ?? {}, spec.secretsDir), ...(broker ? { TVM_SOCK: `${CONTAINER.sock}/broker.sock`, TVM_TOKEN: broker.token } : {}) };
     // Del servidor solo pasa la autenticacion del modelo (y lo que se haya listado expresamente); lo demas, por el vault.
     const host = spec.hostEnv ?? process.env;
     const passthrough = {};
     for (const [k, v] of Object.entries(host)) if (v !== undefined && (k.startsWith('ANTHROPIC_') || k === 'CLAUDE_CODE_OAUTH_TOKEN' || cfg.pass.includes(k))) passthrough[k] = v;
     const containerEnv = { ...passthrough, ...env };
-    const args = buildContainerArgs(cfg, { name, runId: spec.runId, workdir: spec.workdir, writable: spec.writable, sockDir: proxy ? sockDir : null, secretsDir: spec.secretsDir, envNames: Object.keys(containerEnv), claudeArgs: spec.claudeArgs, command: spec.command });
+    const args = buildContainerArgs(cfg, { name, runId: spec.runId, workdir: spec.workdir, writable: spec.writable, sockDir: proxy || broker ? sockDir : null, broker: !!broker, secretsDir: spec.secretsDir, envNames: Object.keys(containerEnv), claudeArgs: spec.claudeArgs, command: spec.command });
     const clientEnv = { ...Object.fromEntries(DOCKER_ENV.filter((k) => (spec.hostEnv ?? process.env)[k] !== undefined).map((k) => [k, (spec.hostEnv ?? process.env)[k]])), ...containerEnv };
     try {
       const { stdout } = await execFileAsync(cfg.engine, args, { env: clientEnv, signal: spec.signal, timeout: spec.timeoutMs, maxBuffer: spec.maxBuffer ?? 10 * 1024 * 1024 });
@@ -180,6 +182,7 @@ export async function runInSandbox(cfg, spec) {
   } finally {
     await killContainer(cfg.engine, name); // si el cliente murio por tiempo o cancelacion, el contenedor tambien
     await proxy?.close();
+    await broker?.close();
     rmSync(sockDir, { recursive: true, force: true });
   }
 }

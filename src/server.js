@@ -16,6 +16,9 @@ import { AgentError, createAgent, validateAgent } from './agents.js';
 import { makeAccess, targetOf } from './access.js';
 import { approvalsApi } from './api_approvals.js';
 import { vaultApi } from './api_vault.js';
+import { vmsApi } from './api_vms.js';
+import { VmError } from './vms.js';
+import { ProxmoxError } from './proxmox.js';
 import { VaultError } from './vault/vault.js';
 import { ApprovalError } from './approvals.js';
 import { AuditError, assertCanClose, publicProject } from './audit.js';
@@ -110,12 +113,12 @@ const ADMIN_RESOURCES = new Set(['projects', 'connectors', 'experts', 'agents', 
  */
 export function createApp({
   db, runtime, fetch: fetchImpl, insecureNoAuth = false, secureCookie = false, settings = {},
-  bus, worker, concurrency, lastBackup = () => null, streamPingMs = 25_000, notifier = null, vault = null,
+  bus, worker, concurrency, lastBackup = () => null, streamPingMs = 25_000, notifier = null, vault = null, vms = null,
 }) {
   // `bus` reparte los avisos de cambio a los paneles abiertos (flujo /api/stream); `worker` es la cola de ejecuciones.
   const events = bus ?? new EventEmitter();
   events.setMaxListeners(0);
-  const jobs = worker ?? createWorker(db, runtime, { fetch: fetchImpl, bus: events, concurrency, vault });
+  const jobs = worker ?? createWorker(db, runtime, { fetch: fetchImpl, bus: events, concurrency, vault, vms });
   const limiter = createLimiter({ max: 5 });
   const ipLimiter = createLimiter({ max: 30 });
   const agentExists = (id) => !!db.prepare('SELECT 1 AS x FROM agents WHERE id = ? AND retired_at IS NULL').get(id);
@@ -288,7 +291,7 @@ export function createApp({
     if (!access.admin) {
       const qp = url.searchParams.get('project_id');
       if (qp && !access.can(qp)) throw new HttpError(404, 'Proyecto no encontrado');
-      if (id && id !== 'edges') {
+      if (id && id !== 'edges' && !(resource === 'vms' && id === 'pending')) {
         const t = targetOf(db, resource, id);
         if (t) {
           if (t.kind === 'none' || (t.kind === 'project' && !access.can(t.id))) throw new HttpError(404, 'No encontrado');
@@ -301,6 +304,7 @@ export function createApp({
       if (await learningApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await auditApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      if (await vmsApi({ db, vault, vms, req, res, url, user, parts, h: helpers, access })) return undefined;
     }
 
     if (resource === 'agents') {
@@ -761,7 +765,7 @@ export function createApp({
         return send(res, 202, { job, existing });
       }
       if (id && sub === 'run' && req.method === 'POST') {
-        const result = await runTicket(db, runtime, id, { fetch: fetchImpl, vault });
+        const result = await runTicket(db, runtime, id, { fetch: fetchImpl, vault, vms });
         return send(res, 200, { ...result, ticket: ticketWithDetail(id) });
       }
     }
@@ -808,7 +812,7 @@ export function createApp({
       if (req.method !== 'GET') throw new HttpError(405, 'Metodo no permitido');
       return await staticFile(req, res, url);
     } catch (err) {
-      const status = err instanceof HttpError || err instanceof RunError || err instanceof ConnectorError || err instanceof AuthError || err instanceof AuditError || err instanceof VaultError || err instanceof ApprovalError || err instanceof AgentError || err instanceof ExpertError ? err.status : 500;
+      const status = err instanceof HttpError || err instanceof RunError || err instanceof ConnectorError || err instanceof AuthError || err instanceof AuditError || err instanceof VaultError || err instanceof ApprovalError || err instanceof AgentError || err instanceof ExpertError || err instanceof VmError || err instanceof ProxmoxError ? err.status : 500;
       if (status === 500) console.error(err);
       send(res, status, { error: status === 500 ? 'Error interno' : err.message });
     }

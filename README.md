@@ -86,7 +86,7 @@ Puesta en marcha y detalles en [`sandbox/README.md`](sandbox/README.md): `npm ru
 
 Almacén **independiente** de las credenciales que necesitan los agentes (tokens de API, usuario y contraseña, claves SSH, certificados, clientes OAuth, cadenas de conexión...). Vive en su propia carpeta (`data/vault/`), con **su propia base de datos, su propia clave y su propio registro de accesos**; la base principal no guarda ni una credencial y sus copias de seguridad tampoco las incluyen.
 
-- **Tipos de acceso**: `ssh` (clave y/o contraseña), `http_basic`, `api_key`, `web_login` (formulario HTML), `oauth_client`, y los sencillos `token`, `password`, `ssh_key`, `certificate`, `connection_string` y `generic`. Cada credencial tiene **campos secretos** (cifrados, se tapan en cualquier salida) y **parámetros no secretos** (servidor, usuario, URL, ámbito...; sin cifrar y visibles, no se tapan). Las variables de entorno de los tipos con estructura se generan solas (prefijo = nombre en mayúsculas, p. ej. `ssh-sede` → `SSH_SEDE_...`):
+- **Tipos de acceso**: `ssh` (clave y/o contraseña), `http_basic`, `api_key`, `web_login` (formulario HTML), `oauth_client`, `proxmox` (**interno**: solo lo usa el intermediario de máquinas virtuales, nunca se entrega a un agente), y los sencillos `token`, `password`, `ssh_key`, `certificate`, `connection_string` y `generic`. Cada credencial tiene **campos secretos** (cifrados, se tapan en cualquier salida) y **parámetros no secretos** (servidor, usuario, URL, ámbito...; sin cifrar y visibles, no se tapan). Las variables de entorno de los tipos con estructura se generan solas (prefijo = nombre en mayúsculas, p. ej. `ssh-sede` → `SSH_SEDE_...`):
 
   | Tipo | Parámetros | Campos secretos | Variables que recibe el agente |
   | --- | --- | --- | --- |
@@ -107,6 +107,10 @@ Almacén **independiente** de las credenciales que necesitan los agentes (tokens
 - **Registro de accesos propio** (`/api/vault/audit`): creación, rotación, uso (agente, ticket, ejecución y modo), rechazos, concesiones, peticiones. El vigilante avisa (una vez al día, por webhook si está configurado) de credenciales **caducadas, a punto de caducar o sin rotar**, y de las peticiones de los agentes.
 - **Qué NO hace** (conviene saberlo): los valores que reciben las ejecuciones están en el entorno del proceso del agente, así que un agente en **modo acción** podría leerlos y usarlos —para eso están los planes aprobados, el nivel lectura/escritura y los permisos mínimos por credencial—; y el filtro de salida es una red de seguridad, no una garantía contra un valor transformado de forma imprevista. Para aislamiento fuerte hará falta ejecutar los agentes en contenedores o máquinas desechables, y mejor aún un intermediario que haga las llamadas con la credencial sin entregársela. El vault protege los valores **en reposo y en las copias de seguridad**, no frente a quien controle el servidor y su clave.
 - **Copias**: `npm run user -- vault-backup [fichero]` (cifrada; guarda la clave aparte). Los conectores con `secret_env` (variable de entorno del servidor) siguen funcionando, pero lo recomendable es pasarlos al vault.
+
+### Máquinas virtuales de los agentes (Proxmox)
+
+Los agentes pueden **crear y usar máquinas Linux o Windows en tu Proxmox** cuando las necesitan, de forma autónoma pero **dentro de una política por proyecto**: plantillas permitidas, tamaño máximo, red aislada, cuotas (máquinas, CPU, memoria, creaciones por ejecución y por día, comandos por ejecución), caducidad automática y aprobación humana para lo que la exija (Windows por defecto). El agente **nunca tiene el token de Proxmox**: usa la orden `tvm` contra un intermediario local con un token por ejecución; Teamit usa la credencial (tipo `proxmox`, solo interna) y aplica la política. Los comandos van por el agente invitado de QEMU (PowerShell en Windows), cada máquina y cada comando quedan registrados (con credenciales tapadas), solo se destruyen máquinas del pool de Teamit y un barrendero elimina las caducadas y las creaciones a medias. Guía completa de preparación de Proxmox, permisos mínimos, plantillas y límites: [`docs/proxmox.md`](docs/proxmox.md). **`npm run proxmox:check -- <proyecto> --create-test` comprueba tu instalación de verdad** (el desarrollo se probó contra un Proxmox simulado, no uno real).
 
 ### Avisos, SLA y vigilancia
 
@@ -247,6 +251,15 @@ Los proyectos aceptan `allow_actions` y `egress_allow` (lista de destinos de red
 | `GET /api/vault/requests` · `POST /api/vault/requests/:id/approve` \| `reject` | Peticiones de acceso de los agentes; aprobar concede por `hours`. |
 | `GET /api/vault/grants` · `DELETE /api/vault/grants/:id` | Concesiones temporales vigentes y su revocación. |
 | `GET /api/vault/audit` | Registro de accesos del vault. |
+
+### Máquinas virtuales
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET /api/vms?project_id=&status=` · `GET /api/vms/pending` · `GET /api/vms/:id` | Máquinas (solo de tus proyectos), peticiones pendientes de aprobación, detalle con los últimos comandos. |
+| `POST /api/vms/:id/approve` \| `reject` \| `destroy` \| `extend` | Decisiones (administrador o responsable del proyecto). |
+| `GET/PUT /api/projects/:id/vm-policy` | Ver / fijar la política de máquinas (fijar: solo administradores). |
+| `POST /api/projects/:id/vm-policy/test` | Comprobar la conexión con Proxmox y la política (solo administradores). |
 
 ### Avisos
 

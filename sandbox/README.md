@@ -15,7 +15,7 @@ servidor. Esto es lo que cambia:
 ## Puesta en marcha
 
 ```bash
-npm run sandbox:build            # construye la imagen teamit-agent:latest (necesita Docker o Podman)
+npm run sandbox:build            # construye la imagen teamit-agent:latest (necesita Docker o Podman). Incluye `tvm`, el cliente de maquinas virtuales (docs/proxmox.md); el contexto de construccion es la raiz del proyecto, filtrado por .dockerignore
 export TEAMIT_SANDBOX=docker
 export ANTHROPIC_API_KEY=...     # o CLAUDE_CODE_OAUTH_TOKEN: es la autenticacion del modelo dentro del contenedor
 npm run sandbox:check            # AUTOTEST: comprueba de verdad que el aislamiento funciona en tu máquina
