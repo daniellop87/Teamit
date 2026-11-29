@@ -8,7 +8,9 @@ import { assertSafeUrl, canSendSecret } from '../netsafe.js';
  *  - `params`: la configuracion NO secreta (servidor, usuario, URL, ambito...), sin cifrar y visible.
  */
 
-export const SECRET_TYPES = ['token', 'password', 'ssh', 'ssh_key', 'certificate', 'oauth_client', 'connection_string', 'http_basic', 'api_key', 'web_login', 'generic'];
+export const SECRET_TYPES = ['token', 'password', 'ssh', 'ssh_key', 'certificate', 'oauth_client', 'connection_string', 'http_basic', 'api_key', 'web_login', 'proxmox', 'generic'];
+// Tipos de uso INTERNO: los usa Teamit (intermediario) y nunca se entregan a un agente, ni como variable ni como fichero.
+export const INTERNAL_TYPES = new Set(['proxmox']);
 // Tipos cuyas variables se generan solas a partir de sus campos y parametros (no se pueden renombrar).
 export const AUTO_TYPES = new Set(['ssh', 'http_basic', 'api_key', 'web_login']);
 export const FILE_FIELDS = new Set(['private_key', 'certificate']);
@@ -25,6 +27,7 @@ const KNOWN = {
   api_key: ['header', 'scheme', 'url'],
   web_login: ['login_url', 'username', 'username_field', 'password_field'],
   oauth_client: ['grant', 'token_url', 'auth_url', 'scopes', 'audience', 'inject', 'client_auth', 'public_client', 'auth_params'],
+  proxmox: ['url', 'token_id', 'fingerprint', 'node', 'insecure_tls'],
 };
 
 const bad = (m) => { throw new VaultError(m); };
@@ -73,6 +76,16 @@ export function normalizeParams(type, raw) {
     p.username_field ??= 'username';
     p.password_field ??= 'password';
     for (const f of ['username_field', 'password_field']) if (!FORMFIELD_RE.test(p[f])) bad(`${f} no valido`);
+  } else if (type === 'proxmox') {
+    need('url'); need('token_id');
+    p.url = safeUrl('url', p.url, { https: true }).replace(/\/+$/, '');
+    if (!/^[^\s!@]+@[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+$/.test(p.token_id)) bad('token_id debe tener la forma usuario@dominio!nombre-del-token (por ejemplo teamit@pve!agentes)');
+    if (p.fingerprint) {
+      p.fingerprint = p.fingerprint.toUpperCase();
+      if (!/^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(p.fingerprint)) bad('fingerprint debe ser la huella SHA-256 del certificado (32 pares hexadecimales separados por dos puntos)');
+    }
+    if (p.node && !/^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/.test(p.node)) bad('node no valido');
+    if (p.insecure_tls && !['true', 'false'].includes(p.insecure_tls)) bad('insecure_tls debe ser true o false');
   } else if (type === 'oauth_client') {
     p.grant ??= 'client_credentials';
     if (!['client_credentials', 'refresh_token', 'authorization_code'].includes(p.grant)) bad('grant debe ser client_credentials, refresh_token o authorization_code');
@@ -101,6 +114,7 @@ export function requiredFields(type, params, present) {
     case 'connection_string': return ['url'];
     case 'http_basic': case 'web_login': return ['password'];
     case 'api_key': return ['key'];
+    case 'proxmox': return ['secret'];
     case 'ssh': return present.includes('private_key') || present.includes('password') ? [] : ['private_key'];
     case 'oauth_client': {
       const grant = params.grant ?? 'client_credentials';

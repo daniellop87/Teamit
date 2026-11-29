@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrate, openDb } from '../db.js';
 import { VaultError, keyId, loadKey, open, parseKey, seal } from './crypto.js';
-import { AUTO_TYPES, FILE_FIELDS, SECRET_TYPES, computeValue, envPlan, hostsOf, inspectPrivateKey, normalizeParams, prefixOf, requiredFields, usageHint } from './access.js';
+import { AUTO_TYPES, FILE_FIELDS, INTERNAL_TYPES, SECRET_TYPES, computeValue, envPlan, hostsOf, inspectPrivateKey, normalizeParams, prefixOf, requiredFields, usageHint } from './access.js';
 import { assertSafeUrl, canSendSecret } from '../netsafe.js';
 
 export { VaultError, SECRET_TYPES };
@@ -39,6 +39,7 @@ const ALLOWED = {
   api_key: ['key'],
   web_login: ['password'],
   oauth_client: ['client_id', 'client_secret', 'refresh_token'],
+  proxmox: ['secret'],
 };
 
 /** Valida y normaliza los campos SECRETOS de un secreto. */
@@ -261,6 +262,7 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     const candidates = [];
     const withheld = [];
     for (const r of db.prepare('SELECT * FROM secrets WHERE enabled = 1').all()) {
+      if (INTERNAL_TYPES.has(r.type)) continue; // de uso interno: nunca llegan a un agente
       if (r.scope === 'project' && r.project_id !== projectId) continue;
       if (r.connector_id && !connectorIds.includes(r.connector_id)) continue;
       const allow = parse(r.agent_ids, []);
@@ -586,6 +588,22 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
         dir, // directorio de los ficheros temporales de credenciales (null si no hay): el aislamiento lo monta en solo lectura
         cleanup: () => { if (dir) rmSync(dir, { recursive: true, force: true }); },
       };
+    },
+
+    /**
+     * Uso INTERNO de una credencial por parte de Teamit (no de un agente): devuelve { params, fields } y lo deja en el registro.
+     * Solo para tipos internos (proxmox), activos y no caducados.
+     */
+    internal(name, { purpose = '', actor = 'system:broker' } = {}) {
+      const r = db.prepare('SELECT * FROM secrets WHERE name = ?').get(String(name).toLowerCase());
+      if (!r) throw new VaultError(`No existe la credencial ${name}`, 404);
+      if (!INTERNAL_TYPES.has(r.type)) throw new VaultError('Esa credencial no es de uso interno', 403);
+      if (!r.enabled) throw new VaultError(`La credencial ${name} esta desactivada`, 409);
+      if (r.expires_at && r.expires_at < now()) throw new VaultError(`La credencial ${name} ha caducado`, 409);
+      const fields = readVersion(r.id, r.version);
+      db.prepare('UPDATE secrets SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?').run(now(), r.id);
+      audit('internal_use', { secret: r, actor, detail: { purpose: String(purpose).slice(0, 80) } });
+      return { params: parse(r.params, {}), fields, version: r.version };
     },
 
     /** Pide (o renueva) los tokens de las credenciales OAuth que va a recibir una ejecucion. Los fallos se informan en `errors` al resolver. */
