@@ -10,7 +10,7 @@ export async function reviewsApi({ db, runtime, req, res, url, user, parts, env,
 
   const visible = (reviewId) => {
     const review = getReview(db, reviewId);
-    if (!review || !canViewReview(review, user, access)) throw new h.HttpError(404, 'Evaluacion no encontrada');
+    if (!review || !canViewReview(review, user, access)) throw new h.HttpError(404, 'Evaluación no encontrada');
     return review;
   };
 

@@ -101,7 +101,7 @@ test('flujo de aprobacion por la API, con permisos y aviso', async () => {
   const v = await svc.request(ctx(P.id), { template: 'win-2022', name: 'windows-lab', purpose: 'probar el MSI' });
   assert.equal(v.status, 'pending_approval');
   await new Promise((r) => setTimeout(r, 20));
-  assert.ok(sent.some((t) => /Windows/.test(t) && /Espera tu aprobacion/.test(t)), sent.join('|'));
+  assert.ok(sent.some((t) => /Windows/.test(t) && /Espera tu aprobaci[oó]n/.test(t)), sent.join('|'));
   const pend = (await mgr.call('GET', '/api/vms/pending')).data;
   assert.equal(pend.length, 1);
   assert.equal((await plain.call('POST', `/api/vms/${v.id}/approve`, {})).status, 403, 'un miembro normal no aprueba');
@@ -148,7 +148,7 @@ test('un fallo al crear avisa por el webhook', async () => {
   await assert.rejects(svc.request(ctx(P.id), { template: 'debian-12', name: 'fallida' }));
   fake.state.failures = {};
   await new Promise((r) => setTimeout(r, 20));
-  assert.ok(sent.some((t) => /No se pudo crear una maquina/.test(t) && /sin memoria/.test(t)));
+  assert.ok(sent.some((t) => /No se pudo crear una m[aá]quina/.test(t) && /sin memoria/.test(t)));
 });
 
 test('npm run proxmox:check (CLI) contra el Proxmox de pruebas, con --create-test', async () => {
@@ -164,17 +164,17 @@ test('npm run proxmox:check (CLI) contra el Proxmox de pruebas, con --create-tes
   const run = (args) => new Promise((resolve) => execFile(process.execPath, ['--no-warnings', CLI, ...args], { env: { PATH: process.env.PATH, TEAMIT_DB: dbPath }, encoding: 'utf8' }, (e, stdout, stderr) => resolve({ code: e ? e.code : 0, out: stdout + stderr })));
   const basic = await run(['proxmox-check', 'cli-p']);
   assert.equal(basic.code, 0, basic.out);
-  assert.match(basic.out, /OK +conexion y token/);
+  assert.match(basic.out, /OK +conexi[oó]n y token/);
   assert.match(basic.out, /Todo en orden/);
   fake.reset();
   const full = await run(['proxmox-check', 'Proyecto CLI', '--create-test']);
   assert.equal(full.code, 0, full.out);
-  assert.match(full.out, /crear una maquina desde debian-12/);
+  assert.match(full.out, /crear una m[aá]quina desde debian-12/);
   assert.match(full.out, /ejecutar un comando dentro/);
-  assert.match(full.out, /destruir la maquina de prueba/);
+  assert.match(full.out, /destruir la m[aá]quina de prueba/);
   assert.ok(![...fake.state.vms.values()].some((x) => /^tm-cli-p-prueba/.test(x.name)), 'no queda ninguna maquina de prueba');
   const off = await run(['proxmox-check', 'cli-off']);
   assert.notEqual(off.code, 0);
-  assert.match(off.out, /no tiene las maquinas activadas/);
+  assert.match(off.out, /no tiene las m[aá]quinas activadas/);
   assert.ok(!(basic.out + full.out).includes(fake.secret));
 });

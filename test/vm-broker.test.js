@@ -106,7 +106,7 @@ test('tvm: los errores de politica salen con codigo distinto de cero y un motivo
   assert.equal(JSON.parse(w.stdout).status, 'pending_approval');
   const noEnv = await tvm(['list'], { TVM_SOCK: '', TVM_TOKEN: '' });
   assert.notEqual(noEnv.code, 0);
-  assert.match(noEnv.stderr, /no hay maquinas disponibles/);
+  assert.match(noEnv.stderr, /no hay m[aá]quinas disponibles/);
   assert.notEqual((await tvm(['exec'])).code, 0);
   assert.notEqual((await tvm(['create', 'debian-12', '--raro', 'x'])).code, 0);
 });

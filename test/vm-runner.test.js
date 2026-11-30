@@ -41,14 +41,14 @@ test('con maquinas activadas, el agente recibe un intermediario ligado a SU proy
   await runTicket(db, async (prompt, _agent, ctx) => { seen = { prompt, broker: ctx.broker }; return 'hecho'; }, 't1', { vms: svc });
   assert.ok(seen.broker);
   assert.ok(seen.broker.token.length >= 30);
-  assert.match(seen.prompt, /MAQUINAS VIRTUALES/);
+  assert.match(seen.prompt, /M[AÁ]QUINAS VIRTUALES/);
   assert.match(seen.prompt, /debian-12 \(linux/);
   assert.match(seen.prompt, /tvm destroy/);
   assert.ok(!seen.prompt.includes(fake.secret));
   let other;
   await runTicket(db, async (prompt, _agent, ctx) => { other = { prompt, broker: ctx.broker }; return 'hecho'; }, 't2', { vms: svc });
   assert.equal(other.broker, null);
-  assert.ok(!/MAQUINAS VIRTUALES/.test(other.prompt));
+  assert.ok(!/M[AÁ]QUINAS VIRTUALES/.test(other.prompt));
 });
 
 test('un agente real (fake claude) crea una maquina con tvm a traves del socket, en modo plan y con las herramientas justas', async () => {

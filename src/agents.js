@@ -27,7 +27,7 @@ export function validateTuning(body) {
   }
   if ('budget_usd_month' in body) {
     const b = body.budget_usd_month;
-    if (b !== null && (!Number.isFinite(b) || b < 0 || b > 1_000_000)) throw new AgentError('budget_usd_month debe ser un numero >= 0 o null');
+    if (b !== null && (!Number.isFinite(b) || b < 0 || b > 1_000_000)) throw new AgentError('budget_usd_month debe ser un número >= 0 o null');
     out.budget_usd_month = b;
   }
   if (out.model_mode === 'fixed' && !out.model && 'model' in body === false) {
@@ -60,13 +60,13 @@ export function validateAgent(db, body, current = null) {
   if (!current || 'name' in body) out.name = text(body.name, 'name', 100);
   if (!current || 'title' in body) out.title = text(body.title, 'title', 150);
   if (!current || 'department' in body) {
-    if (!DEPARTMENTS.includes(body.department)) throw new AgentError('department no valido');
+    if (!DEPARTMENTS.includes(body.department)) throw new AgentError('department no válido');
     out.department = body.department;
   }
   if (!current || 'manager_id' in body) {
     const m = body.manager_id ?? null;
     if (current && current.manager_id === null) {
-      if (m !== null) throw new AgentError('El responsable raiz del organigrama no puede tener jefe');
+      if (m !== null) throw new AgentError('El responsable raíz del organigrama no puede tener jefe');
     } else {
       if (!m) throw new AgentError('manager_id es obligatorio');
       if (!db.prepare('SELECT 1 AS x FROM agents WHERE id = ?').get(m)) throw new AgentError('manager_id no existe');

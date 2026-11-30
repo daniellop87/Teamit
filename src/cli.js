@@ -58,7 +58,7 @@ try {
     const proj = db.prepare('SELECT id, name, vm_policy FROM projects WHERE id = ? OR name = ?').get(name, name);
     if (!proj) throw new Error(`No existe el proyecto ${name}`);
     const policy = parsePolicy(proj.vm_policy);
-    if (!policy.enabled) throw new Error(`El proyecto "${proj.name}" no tiene las maquinas activadas: configura su politica primero.`);
+    if (!policy.enabled) throw new Error(`El proyecto "${proj.name}" no tiene las máquinas activadas: configura su política primero.`);
     const vault = openVault({ dir: process.env.TEAMIT_VAULT_DIR ?? join(dirname(dbPath), 'vault') });
     const { params, fields } = vault.internal(policy.connection, { purpose: 'check', actor: 'cli' });
     const px = createProxmox({ url: params.url, tokenId: params.token_id, secret: fields.secret, fingerprint: params.fingerprint ?? null, insecureTls: !!params.insecure_tls });

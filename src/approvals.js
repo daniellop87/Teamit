@@ -79,18 +79,18 @@ export function consumeApproval(db, approval, runId) {
 
 const get = (db, id) => {
   const a = db.prepare('SELECT * FROM approvals WHERE id = ?').get(id);
-  if (!a) throw new ApprovalError('Aprobacion no encontrada', 404);
+  if (!a) throw new ApprovalError('Aprobación no encontrada', 404);
   return a;
 };
 
 /** Una persona con permiso (admin o responsable del proyecto) aprueba el plan. */
 export function approve(db, id, actor, note, env = process.env) {
   const a = get(db, id);
-  if (a.status !== 'pending') throw new ApprovalError(`Esta aprobacion ya esta ${a.status}`);
+  if (a.status !== 'pending') throw new ApprovalError(`Esta aprobación ya esta ${a.status}`);
   const project = db.prepare('SELECT allow_actions FROM projects WHERE id = ?').get(a.project_id);
   if (!project?.allow_actions) throw new ApprovalError('El proyecto ya no permite acciones');
   const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(a.ticket_id);
-  if (ticketHash(ticket) !== a.ticket_hash) throw new ApprovalError('El ticket cambio despues de proponer el plan: pide uno nuevo');
+  if (ticketHash(ticket) !== a.ticket_hash) throw new ApprovalError('El ticket cambio después de proponer el plan: pide uno nuevo');
   db.prepare("UPDATE approvals SET status = 'approved', decided_by = ?, decided_at = ?, note = ?, expires_at = ? WHERE id = ?").run(
     actor, Date.now(), String(note ?? '').slice(0, 1000), Date.now() + approvalTtlMs(env), id,
   );
@@ -105,9 +105,9 @@ export function reopen(db, id) {
 
 export function reject(db, id, actor, reason) {
   const why = typeof reason === 'string' ? reason.trim() : '';
-  if (why.length < 5) throw new ApprovalError('Indica el motivo del rechazo (minimo 5 caracteres)', 400);
+  if (why.length < 5) throw new ApprovalError('Indica el motivo del rechazo (mínimo 5 caracteres)', 400);
   const a = get(db, id);
-  if (a.status !== 'pending') throw new ApprovalError(`Esta aprobacion ya esta ${a.status}`);
+  if (a.status !== 'pending') throw new ApprovalError(`Esta aprobación ya esta ${a.status}`);
   db.prepare("UPDATE approvals SET status = 'rejected', decided_by = ?, decided_at = ?, note = ? WHERE id = ?").run(actor, Date.now(), why.slice(0, 1000), id);
   logEvent(db, { actor, type: 'approval_rejected', entity_type: 'approval', entity_id: id, project_id: a.project_id, detail: { ticket: a.ticket_id } });
   return get(db, id);
@@ -115,7 +115,7 @@ export function reject(db, id, actor, reason) {
 
 export function revoke(db, id, actor, reason) {
   const a = get(db, id);
-  if (a.status !== 'approved') throw new ApprovalError('Solo se puede revocar una aprobacion vigente que aun no se ha usado');
+  if (a.status !== 'approved') throw new ApprovalError('Solo se puede revocar una aprobación vigente que aun no se ha usado');
   db.prepare("UPDATE approvals SET status = 'revoked', decided_by = ?, decided_at = ?, note = ? WHERE id = ?").run(actor, Date.now(), String(reason ?? 'Revocada').slice(0, 1000), id);
   logEvent(db, { actor, type: 'approval_revoked', entity_type: 'approval', entity_id: id, project_id: a.project_id });
   return get(db, id);

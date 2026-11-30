@@ -53,8 +53,8 @@ export const DEFAULT_TEAM = [
   },
   {
     id: 'backups-monitor',
-    name: 'Backups y Monitorizacion',
-    title: 'Responsable de copias y monitorizacion',
+    name: 'Backups y Monitorización',
+    title: 'Responsable de copias y monitorización',
     department: 'infraestructura',
     manager_id: 'it-manager',
     role: 'Responsable de copias de seguridad y monitorizacion. Verificas backups, alertas, capacidad y planes de recuperacion.',
@@ -70,7 +70,7 @@ export const DEFAULT_TEAM = [
   {
     id: 'soporte-n2',
     name: 'Soporte N2',
-    title: 'Tecnico de soporte nivel 2',
+    title: 'Técnico de soporte nivel 2',
     department: 'seguridad_soporte',
     manager_id: 'service-desk-lead',
     role: 'Tecnico de soporte de nivel 2. Resuelves incidencias complejas que N1 no puede cerrar y documentas la causa raiz.',
@@ -78,15 +78,15 @@ export const DEFAULT_TEAM = [
   {
     id: 'soporte-n1',
     name: 'Soporte N1',
-    title: 'Tecnico de soporte nivel 1',
+    title: 'Técnico de soporte nivel 1',
     department: 'seguridad_soporte',
     manager_id: 'soporte-n2',
     role: 'Tecnico de soporte de nivel 1. Atiendes consultas y problemas habituales de usuario con pasos claros; escalas a N2 lo que no resuelvas.',
   },
   {
     id: 'docs',
-    name: 'Documentacion Tecnica',
-    title: 'Responsable de documentacion tecnica',
+    name: 'Documentación Técnica',
+    title: 'Responsable de documentación técnica',
     department: 'seguridad_soporte',
     manager_id: 'service-desk-lead',
     role: 'Responsable de documentacion tecnica. Conviertes soluciones y procedimientos en manuales claros y reutilizables.',

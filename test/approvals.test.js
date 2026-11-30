@@ -66,7 +66,7 @@ test('sin acciones permitidas el proyecto es solo lectura, y los ajustes globale
     assert.equal(lastCall().ctx.permissionMode, 'plan');
     assert.equal((await root.call('GET', `/api/approvals?ticket_id=${t.id}`)).data.length, 0);
     assert.equal((await detail(t.id)).runs[0].mode, 'plan');
-    assert.doesNotMatch(lastCall().prompt, /MODO PLAN|MODO ACCION/);
+    assert.doesNotMatch(lastCall().prompt, /MODO PLAN|MODO ACCI[OÓ]N/);
   } finally { delete process.env.TEAMIT_ACTION_MODE; delete process.env.TEAMIT_PERMISSION_MODE; }
 });
 
@@ -81,7 +81,7 @@ test('con acciones permitidas, toda ejecucion empieza en modo plan y genera una 
   const d = await detail(t.id);
   assert.equal(d.status, 'review');
   assert.equal(d.approval.status, 'pending');
-  assert.ok(d.comments.some((c) => /pendiente de aprobacion/.test(c.body)));
+  assert.ok(d.comments.some((c) => /pendiente de aprobaci[oó]n/.test(c.body)));
   const a = (await root.call('GET', `/api/approvals/${d.approval.id}`)).data;
   assert.match(a.plan_text, /Reiniciar el servicio web/);
   assert.equal(a.plan_hash.length, 64);
@@ -115,7 +115,7 @@ test('flujo completo: aprobar -> se ejecuta con permisos de actuacion y el plan 
   assert.ok(ok.data.expires_at > Date.now() + 23 * 3_600_000, 'caduca en 24 h');
   await waitActRun(t.id);
   assert.equal(lastCall().ctx.permissionMode, 'acceptEdits');
-  assert.match(lastCall().prompt, /MODO ACCION/);
+  assert.match(lastCall().prompt, /MODO ACCI[OÓ]N/);
   assert.match(lastCall().prompt, /apt-get install -y parche/);
   assert.match(lastCall().prompt, /Ejecuta SOLO lo aprobado/);
   assert.match(lastCall().prompt, /mgr ha aprobado/);

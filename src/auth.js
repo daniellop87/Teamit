@@ -44,8 +44,8 @@ export function validateUsername(v) {
 }
 
 export function validatePassword(v) {
-  if (typeof v !== 'string' || v.length < 12) throw new AuthError('La contrasena debe tener al menos 12 caracteres');
-  if (v.length > 200) throw new AuthError('La contrasena es demasiado larga');
+  if (typeof v !== 'string' || v.length < 12) throw new AuthError('La contraseña debe tener al menos 12 caracteres');
+  if (v.length > 200) throw new AuthError('La contraseña es demasiado larga');
   return v;
 }
 

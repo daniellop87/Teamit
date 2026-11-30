@@ -16,14 +16,14 @@ import { normalizePolicy, parsePolicy } from './vm-policy.js';
 export async function vmsApi({ db, vault, vms, req, res, user, parts, url, h, access }) {
   const [resource, id, sub, sub2] = parts;
   const actor = `user:${user.username}`;
-  const off = () => { throw new h.HttpError(409, 'Las maquinas virtuales no estan activas en este servidor (hace falta el vault)'); };
+  const off = () => { throw new h.HttpError(409, 'Las máquinas virtuales no están activas en este servidor (hace falta el vault)'); };
 
   if (resource === 'projects' && id && sub === 'vm-policy') {
     if (!vms || !vault) off();
     if (!access.can(id) && !access.admin) throw new h.HttpError(404, 'Proyecto no encontrado');
     if (!db.prepare('SELECT 1 FROM projects WHERE id = ?').get(id)) throw new h.HttpError(404, 'Proyecto no encontrado');
     if (!sub2 && req.method === 'GET') { h.send(res, 200, { policy: parsePolicy(db.prepare('SELECT vm_policy FROM projects WHERE id = ?').get(id).vm_policy), connections: vault.list().filter((s) => s.type === 'proxmox').map((s) => ({ name: s.name, enabled: !!s.enabled })) }); return true; }
-    if (!access.admin) throw new h.HttpError(403, 'Solo los administradores cambian la politica de maquinas');
+    if (!access.admin) throw new h.HttpError(403, 'Solo los administradores cambian la política de máquinas');
     if (!sub2 && req.method === 'PUT') {
       const body = await h.readJson(req);
       let policy;
@@ -75,7 +75,7 @@ export async function vmsApi({ db, vault, vms, req, res, user, parts, url, h, ac
   if (!access.can(row.project_id)) throw new h.HttpError(404, 'No encontrado');
   if (!sub && req.method === 'GET') { h.send(res, 200, view(vms.get(row.project_id, row.id))); return true; }
   if (req.method === 'POST' && ['approve', 'reject', 'destroy', 'extend'].includes(sub)) {
-    if (!access.isManager(row.project_id)) throw new h.HttpError(403, 'Solo los administradores y responsables del proyecto deciden sobre las maquinas');
+    if (!access.isManager(row.project_id)) throw new h.HttpError(403, 'Solo los administradores y responsables del proyecto deciden sobre las máquinas');
     const body = await h.readJson(req);
     const c = { projectId: row.project_id };
     if (sub === 'approve') { h.send(res, 200, view(await vms.decide(row.id, true, actor))); return true; }

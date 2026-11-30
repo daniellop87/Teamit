@@ -147,13 +147,13 @@ export async function learningApi({ db, req, res, url, user, parts, env, h, acce
       if ('title' in b) sets.title = sanitize(b.title, 200) || cur.title;
       if ('body' in b) sets.body = sanitize(b.body, 4000);
       if ('kind' in b) {
-        if (!KINDS.includes(b.kind)) throw new h.HttpError(400, 'kind no valido');
+        if (!KINDS.includes(b.kind)) throw new h.HttpError(400, 'kind no válido');
         sets.kind = b.kind;
       }
       if ('tags' in b) sets.tags = JSON.stringify((Array.isArray(b.tags) ? b.tags : []).filter((t) => typeof t === 'string').map((t) => t.toLowerCase().slice(0, 30)).slice(0, 8));
       if ('pinned' in b) sets.pinned = b.pinned ? 1 : 0;
       if ('status' in b) {
-        if (!['active', 'archived'].includes(b.status)) throw new h.HttpError(400, 'status no valido');
+        if (!['active', 'archived'].includes(b.status)) throw new h.HttpError(400, 'status no válido');
         sets.status = b.status;
       }
       if ('confidence' in b) {
@@ -164,7 +164,7 @@ export async function learningApi({ db, req, res, url, user, parts, env, h, acce
         if (!isAdmin) throw new h.HttpError(403, 'Solo los administradores cambian el ambito');
         if (b.scope === 'global') { sets.scope = 'global'; sets.project_id = null; }
         else if (b.scope === 'project' && db.prepare('SELECT 1 AS x FROM projects WHERE id = ?').get(b.project_id)) { sets.scope = 'project'; sets.project_id = b.project_id; }
-        else throw new h.HttpError(400, 'scope/project_id no validos');
+        else throw new h.HttpError(400, 'scope/project_id no válidos');
       }
       const keys = Object.keys(sets);
       if (!keys.length) throw new h.HttpError(400, 'Nada que actualizar');

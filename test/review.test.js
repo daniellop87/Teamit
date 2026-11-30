@@ -40,15 +40,15 @@ test('un diseno bien descrito no genera hallazgos graves', () => {
 test('detecta ausencias: sin backups, sin monitorizacion, sin costes', () => {
   const titles = scanDesign('Un servidor con la aplicacion y su base de datos en la oficina, accesible por la web.').map((x) => x.title);
   assert.ok(titles.includes('No se mencionan copias de seguridad'));
-  assert.ok(titles.includes('No se mencionan monitorizacion ni logs'));
-  assert.ok(titles.includes('Sin informacion economica'));
-  assert.ok(titles.includes('Diseno muy escueto'));
+  assert.ok(titles.includes('No se mencionan monitorización ni logs'));
+  assert.ok(titles.includes('Sin información económica'));
+  assert.ok(titles.includes('Diseño muy escueto'));
 });
 
 test('detecta software sin soporte y punto unico de fallo', () => {
   const titles = scanDesign(`${GOOD_DESIGN}\nEl ERP corre en Windows Server 2012 en un unico servidor.`).map((x) => x.title);
   assert.ok(titles.includes('Software sin soporte del fabricante'));
-  assert.ok(titles.includes('Punto unico de fallo'));
+  assert.ok(titles.includes('Punto único de fallo'));
 });
 
 /* ---------- Parser ---------- */
@@ -63,7 +63,7 @@ test('el parser acepta JSON dentro de un bloque de codigo y normaliza valores', 
 
 test('el parser rechaza respuestas sin JSON o sin puntuacion', () => {
   assert.throws(() => parseAgentOutput('no hay json', 'security'), /JSON/);
-  assert.throws(() => parseAgentOutput('{"summary": "x"}', 'security'), /puntuacion/);
+  assert.throws(() => parseAgentOutput('{"summary": "x"}', 'security'), /puntuaci[oó]n/);
 });
 
 test('la dimension de coste exige estimacion y ordena el rango', () => {
@@ -175,7 +175,7 @@ test('el equipo de revision: Arquitecto y FinOps cuelgan del IT Manager, son ide
   for (const a of REVIEW_TEAM) {
     const row = db.prepare('SELECT * FROM agents WHERE id = ?').get(a.id);
     assert.equal(row.manager_id, 'it-manager');
-    assert.match(row.system_prompt, /supervision humana/, 'hereda el preambulo de seguridad');
+    assert.match(row.system_prompt, /supervisi[oó]n humana/, 'hereda el preambulo de seguridad');
     assert.match(row.system_prompt, /solo lectura/);
     assert.ok(db.prepare('SELECT COUNT(*) AS n FROM agent_skills WHERE agent_id = ?').get(a.id).n >= 2);
   }
@@ -251,7 +251,7 @@ test('si el IT Manager no puede redactar el resumen, se usa el automatico y se g
   const r = await waitDone(created.data.id);
   assert.equal(r.status, 'completed');
   assert.equal(r.summary_source, 'fallback');
-  assert.match(r.summary_error, /limite de uso/);
+  assert.match(r.summary_error, /l[ií]mite de uso/);
   assert.match(r.summary, /Aprobado/);
 });
 
@@ -311,7 +311,7 @@ test('si un agente falla la evaluacion queda incompleta y no se aprueba', async 
   assert.equal(r.verdict, 'approve_with_changes');
   const sec = r.dimensions.find((d) => d.dimension === 'security');
   assert.equal(sec.status, 'failed');
-  assert.match(sec.error, /sin conexion/);
+  assert.match(sec.error, /sin conexi[oó]n/);
 });
 
 test('una respuesta que no es JSON marca la dimension como fallida', async () => {
@@ -398,6 +398,6 @@ test('el prompt del resumen incluye coste y presupuesto, y los de dimension evit
   assert.match(withCost, /presupuesto: 150 EUR/);
   assert.match(buildSummaryPrompt(review, c, c.findings, null), /no disponible/);
   const dim = buildDimensionPrompt('security', review, []);
-  assert.match(dim, /No repitas un problema que pertenece principalmente a otra dimension/);
+  assert.match(dim, /No repitas un problema que pertenece principalmente a otra dimensi[oó]n/);
   assert.match(dim, /como mucho 8 hallazgos/);
 });

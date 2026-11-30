@@ -145,8 +145,8 @@ test('rutas y nombres que acaban en el comando se validan: nada de coma, dos pun
   for (const bad of ['relativa/ruta', '/srv/a,b', '/srv/a:b', '/srv/a\nb', '/srv/../etc', '/srv/a"b', '/srv/$(id)', '/srv/a;b', '']) assert.throws(() => assertMountPath(bad), /Ruta no admitida/, JSON.stringify(bad));
   assert.equal(assertMountPath('/srv/Mi Proyecto/cliente-1_a.b'), '/srv/Mi Proyecto/cliente-1_a.b');
   assert.throws(() => buildContainerArgs(docker(), spec({ workdir: '/srv/a:/etc:rw' })), /Ruta no admitida/);
-  assert.throws(() => buildContainerArgs(docker(), spec({ envNames: ['MAL=valor'] })), /Nombre de variable no valido/);
-  assert.throws(() => buildContainerArgs(docker(), spec({ envNames: ['--privileged'] })), /Nombre de variable no valido/);
+  assert.throws(() => buildContainerArgs(docker(), spec({ envNames: ['MAL=valor'] })), /Nombre de variable no v[aá]lido/);
+  assert.throws(() => buildContainerArgs(docker(), spec({ envNames: ['--privileged'] })), /Nombre de variable no v[aá]lido/);
 });
 
 test('el cliente REAL de Docker acepta estos argumentos: si falla es por no haber demonio, no por una opcion mal escrita', { skip: !existsSync('/usr/bin/docker') && !existsSync('/usr/local/bin/docker') }, () => {

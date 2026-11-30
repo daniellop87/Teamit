@@ -106,7 +106,36 @@
   .banner { border-left: 4px solid var(--warn); background: var(--soft); border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; }
   .empty { color: var(--muted); padding: 18px 0; text-align: center; }
 
-  /* Equipo */
+  /* Equipo: tarjetas por departamento */
+  .team-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+  .pill b { color: var(--text); font-weight: 600; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); flex: none; }
+  .dot.on { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 20%, transparent); }
+  .dept-block { margin-bottom: 26px; }
+  .dept-head { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .dept-head .count { background: var(--soft); color: var(--muted); }
+  .agent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+  .agent-card { position: relative; display: flex; gap: 12px; align-items: center; text-align: left; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 14px; font-weight: 400; box-shadow: var(--shadow); }
+  .agent-card:hover { border-color: var(--accent); filter: none; }
+  .agent-card .ac-body { min-width: 0; display: grid; gap: 1px; }
+  .agent-card .ac-body b { font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .agent-card .ac-body small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .agent-card .dot { position: absolute; top: 12px; right: 12px; }
+  .avatar { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-weight: 650; font-size: 14px; color: #fff; flex: none; background: var(--muted); letter-spacing: .02em; }
+  .avatar.big { width: 56px; height: 56px; border-radius: 16px; font-size: 19px; }
+  .d-direccion { background: #e8590c; } .d-infraestructura { background: #3b82c4; } .d-seguridad_soporte { background: #2b8a3e; }
+  .d-auditoria { background: #7c4dcc; } .d-expertos { background: #b7791f; }
+  .ad-head { display: flex; gap: 14px; align-items: center; margin-bottom: 18px; }
+  .ad-head h2 { font-size: 20px; margin: 0; }
+  .ad-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 18px; }
+  .ad-meta div { background: var(--soft); border-radius: 10px; padding: 10px 12px; }
+  .ad-meta small { display: block; color: var(--muted); font-size: 12px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { background: var(--soft); border-radius: 999px; padding: 3px 10px; font-size: 12px; }
+  button.chip { border: 1px solid var(--line); color: var(--text); font-weight: 500; }
+  button.chip:hover { border-color: var(--accent); filter: none; }
+  /* Equipo (arbol antiguo, por si alguna vista lo usa) */
   ul.tree, ul.tree ul { list-style: none; margin: 0; padding-left: 18px; border-left: 1px solid var(--line); }
   ul.tree { padding-left: 0; border: 0; }
   .agent { padding: 6px 0; } .agent small { display: block; color: var(--muted); }
@@ -273,10 +302,13 @@
 
     <!-- Agentes -->
     <div class="view" data-view="equipo" hidden>
-      <div class="view-head"><h1>Agentes</h1><p>Quién forma tu equipo y de quién depende cada uno. Cada agente tiene un rol y trabaja en solo lectura salvo que apruebes una acción.</p></div>
-      <section><div id="team"></div><div class="row admin-only"><button class="secondary" id="newAgent">+ Agente</button></div></section>
-      <section class="admin-only">
-        <h2>Añadir un experto en una tecnología</h2>
+      <div class="view-head" style="display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap">
+        <div style="flex:1;min-width:260px"><h1>Agentes</h1><p>Tu equipo de IT. Pulsa un agente para ver qué hace, de quién depende y en qué está trabajando, o para encargarle algo.</p></div>
+        <button class="secondary admin-only" id="newAgent">+ Agente</button>
+      </div>
+      <div id="team"></div>
+      <details class="admin-only" style="margin-top:8px"><summary>Añadir un experto en una tecnología</summary>
+      <section style="margin-top:10px">
         <p class="muted" style="margin-top:0">Un experto solo lee la web en los dominios de sus fuentes oficiales, cita lo que consulta y sigue sus buenas prácticas.</p>
         <form id="newExpert" style="display:grid;gap:8px;max-width:560px">
           <input name="name" placeholder="Nombre (p. ej. Experto PostgreSQL)" required maxlength="100">
@@ -286,6 +318,7 @@
           <div><button>Añadir experto</button></div>
         </form>
       </section>
+      </details>
     </div>
 
     <!-- Administracion (sin proyecto) -->
@@ -430,6 +463,7 @@
 <div id="scrim"></div>
 <aside class="drawer" id="ticketDrawer" aria-label="Detalle del ticket"><button class="secondary drawer-close" data-close>Cerrar</button><section id="detail"></section></aside>
 <aside class="drawer" id="reviewDrawer" aria-label="Detalle de la evaluación"><button class="secondary drawer-close" data-close>Cerrar</button><div id="reviewDetail"></div></aside>
+<aside class="drawer" id="agentDrawer" aria-label="Ficha del agente"><button class="secondary drawer-close" data-close>Cerrar</button><div id="agentDetail"></div></aside>
 <div id="toast" role="status" aria-live="polite"></div>
 <script>
 const STATUS = { backlog: 'Backlog', todo: 'Por hacer', in_progress: 'En curso', review: 'Revisión', done: 'Hecho', blocked: 'Bloqueado' };
@@ -449,28 +483,96 @@ function el(tag, props = {}, ...kids) {
 async function api(path, opts = {}) {
   const r = await fetch('/api/' + path, { headers: { 'content-type': 'application/json' }, ...opts, body: opts.body && JSON.stringify(opts.body) });
   const data = await r.json();
-  if (r.status === 401 && !path.startsWith('auth/')) { showLogin(); throw new Error(data.error || 'Sesion caducada'); }
+  if (r.status === 401 && !path.startsWith('auth/')) { showLogin(); throw new Error(data.error || 'Sesión caducada'); }
   if (!r.ok) throw new Error(data.error || 'Error');
   return data;
 }
 const agentName = (id) => (agents.find((a) => a.id === id) || {}).name || 'Sin asignar';
 function fail(e) { $('#error').textContent = e.message; toast(e.message, 'bad'); }
 
+const DEPT_ORDER = ['direccion', 'infraestructura', 'seguridad_soporte', 'auditoria', 'expertos'];
+const STOP = new Set(['y', 'e', 'de', 'del', 'la', 'las', 'el', 'los', 'en', 'para', 'con']);
+function initials(name) {
+  // "Auditor de Copias y continuidad" -> CC; "Soporte N1" -> SN1; "Backups y Monitorizacion" -> BM
+  const words = String(name).replace(/^(Auditor|Coordinador) de /i, (m, w) => (/^Coordinador/i.test(w) ? 'Coordinador ' : '')).split(/\s+/)
+    .filter((w) => /^[\p{L}\p{N}]/u.test(w) && !STOP.has(w.toLowerCase()));
+  const part = (w) => (/^[A-Za-z]\d{1,2}$/.test(w) ? w : w[0]);
+  return (words.slice(0, 2).map(part).join('') || '?').toUpperCase();
+}
+// Trabajo del agente en el proyecto abierto (los tickets cargados son los de ese proyecto).
+function agentWork(a) {
+  const open = tickets.filter((t) => t.assignee_id === a.id && t.status !== 'done');
+  const busy = open.some((t) => t.job_status === 'running' || t.status === 'in_progress');
+  return { open, busy };
+}
 function renderTeam() {
   const root = $('#team'); root.replaceChildren();
-  const nodes = (parent) => {
-    const kids = agents.filter((a) => a.manager_id === parent && !a.retired_at);
-    if (!kids.length) return null;
-    const ul = el('ul', { class: 'tree' });
-    for (const a of kids) {
-      const li = el('li', {}, el('div', { class: 'agent' }, a.name, el('button', { class: 'secondary admin-only', style: 'margin-left:8px;padding:1px 6px;font-size:12px', onclick: () => editAgent(a) }, 'Editar'),
-        el('small', {}, a.title + (a.kind === 'expert' ? ' · ' + a.sources.length + ' fuentes' : a.kind === 'sub' ? ' · subagente temporal' : '')), el('small', { class: 'dept' }, DEPT[a.department])));
-      const sub = nodes(a.id); if (sub) li.append(sub); ul.append(li);
+  const live = agents.filter((a) => !a.retired_at);
+  const busy = live.filter((a) => agentWork(a).busy).length;
+  const pending = tickets.filter((t) => t.status !== 'done' && t.assignee_id).length;
+  root.append(el('div', { class: 'team-top' },
+    el('span', { class: 'pill' }, el('b', {}, String(live.length)), 'agentes'),
+    el('span', { class: 'pill' }, el('span', { class: 'dot' + (busy ? ' on' : '') }), el('b', {}, String(busy)), 'trabajando ahora'),
+    el('span', { class: 'pill' }, el('b', {}, String(pending)), pending === 1 ? 'ticket abierto en este proyecto' : 'tickets abiertos en este proyecto')));
+  const depts = [...DEPT_ORDER, ...new Set(live.map((a) => a.department).filter((d) => !DEPT_ORDER.includes(d)))];
+  const depth = (a) => { let d = 0, cur = a; while (cur && cur.manager_id && d < 10) { cur = agents.find((x) => x.id === cur.manager_id); d++; } return d; };
+  for (const d of depts) {
+    const members = live.filter((a) => a.department === d).sort((x, y) => depth(x) - depth(y) || x.name.localeCompare(y.name, 'es'));
+    if (!members.length) continue;
+    const grid = el('div', { class: 'agent-grid' });
+    for (const a of members) {
+      const w = agentWork(a);
+      const boss = agents.find((x) => x.id === a.manager_id);
+      grid.append(el('button', { class: 'agent-card', title: 'Ver ficha de ' + a.name, onclick: () => showAgent(a.id) },
+        el('span', { class: 'avatar d-' + a.department }, initials(a.name)),
+        el('span', { class: 'ac-body' }, el('b', {}, a.name), el('small', {}, a.title),
+          el('small', {}, w.busy ? 'Trabajando ahora' : w.open.length ? w.open.length + (w.open.length === 1 ? ' ticket abierto' : ' tickets abiertos') : boss ? 'Depende de ' + boss.name : 'Responsable del equipo')),
+        el('span', { class: 'dot' + (w.busy ? ' on' : ''), title: w.busy ? 'Trabajando ahora' : 'Disponible' })));
     }
-    return ul;
-  };
-  const tree = nodes(null);
-  if (tree) root.append(tree);
+    root.append(el('div', { class: 'dept-block' },
+      el('div', { class: 'dept-head' }, DEPT[d] || d, el('span', { class: 'count' }, String(members.length))), grid));
+  }
+}
+function showAgent(id) {
+  const a = agents.find((x) => x.id === id); if (!a) return;
+  const box = $('#agentDetail'); box.replaceChildren(); openDrawer('agentDrawer');
+  const boss = agents.find((x) => x.id === a.manager_id);
+  const team = agents.filter((x) => x.manager_id === a.id && !x.retired_at);
+  const w = agentWork(a);
+  const meta = (label, value) => el('div', {}, el('small', {}, label), value);
+  const nodes = [
+    el('div', { class: 'ad-head' }, el('span', { class: 'avatar big d-' + a.department }, initials(a.name)),
+      el('div', {}, el('h2', {}, a.name), el('div', { class: 'muted' }, a.title))),
+    el('div', { class: 'ad-meta' },
+      meta('Estado', el('span', { style: 'display:flex;align-items:center;gap:6px' }, el('span', { class: 'dot' + (w.busy ? ' on' : '') }), w.busy ? 'Trabajando ahora' : 'Disponible')),
+      meta('Departamento', DEPT[a.department] || a.department),
+      meta('Depende de', boss ? el('a', { href: '#', onclick: (e) => { e.preventDefault(); showAgent(boss.id); } }, boss.name) : 'Nadie: dirige el equipo'),
+      ...(a.budget_usd_month != null ? [meta('Presupuesto', a.budget_usd_month + ' USD al mes')] : []),
+      ...(a.kind === 'expert' ? [meta('Tecnología', a.technology || '—')] : []),
+      ...(a.kind === 'sub' ? [meta('Tipo', 'Subagente temporal')] : [])),
+  ];
+  if (team.length) nodes.push(el('h3', {}, 'Su equipo'), el('div', { class: 'chips' }, ...team.map((x) => el('button', { class: 'chip', onclick: () => showAgent(x.id) }, x.name))));
+  const skills = (a.skills || []).map((x) => x.skill);
+  if (skills.length) nodes.push(el('h3', {}, 'Habilidades'), el('div', { class: 'chips' }, ...skills.map((x) => el('span', { class: 'chip' }, x))));
+  if (a.kind === 'expert' && a.sources.length) nodes.push(el('h3', {}, 'Fuentes oficiales'), ...a.sources.map((x) => el('div', {}, el('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer' }, x.name || x.url))));
+  nodes.push(el('h3', {}, 'Trabajo en este proyecto'));
+  if (!w.open.length) nodes.push(el('p', { class: 'muted', style: 'margin:0' }, 'No tiene tickets abiertos en este proyecto.'));
+  for (const t of w.open) {
+    nodes.push(el('div', { class: 'list-item', onclick: () => openTicket(t.id) },
+      el('span', { class: 'rv-badge ' + (t.status === 'blocked' ? 'reject' : t.status === 'review' ? 'approve_with_changes' : '') }, STATUS[t.status]),
+      el('span', { class: 'li-title' }, t.title)));
+  }
+  nodes.push(el('div', { class: 'row', style: 'margin-top:20px' },
+    ...(projectId ? [el('button', { onclick: () => assignTo(a.id) }, 'Encargarle un trabajo')] : []),
+    el('button', { class: 'secondary admin-only', onclick: () => editAgent(a) }, 'Editar agente')));
+  box.replaceChildren(...nodes);
+}
+function assignTo(agentId) {
+  closeDrawers(); go('tickets');
+  setTimeout(() => {
+    const sel = document.querySelector('#newTicket [name=assignee_id]'); if (sel) sel.value = agentId;
+    document.querySelector('#newTicket [name=title]').focus();
+  }, 50);
 }
 
 function dueTag(t) {
@@ -507,7 +609,7 @@ async function openTicket(id) {
     el('h3', {}, t.title),
     el('p', {}, t.description || '(sin descripción)'),
     el('div', { class: 'row' }, 'Asignado a', assignee, 'Estado', status,
-      ...(t.job ? [el('b', { style: 'color:var(--warn)' }, t.job.status === 'queued' ? 'En cola (posicion ' + t.queue_position + ')' : 'Ejecutando desde las ' + new Date(t.job.started_at).toLocaleTimeString()),
+      ...(t.job ? [el('b', { style: 'color:var(--warn)' }, t.job.status === 'queued' ? 'En cola (posición ' + t.queue_position + ')' : 'Ejecutando desde las ' + new Date(t.job.started_at).toLocaleTimeString()),
         el('button', { class: 'secondary', onclick: cancelIt }, 'Cancelar')]
         : [el('button', { onclick: runIt }, 'Ejecutar con el agente')])),
     ...(!t.job && t.last_failed_job && (!t.runs.length || t.last_failed_job.finished_at > t.runs[0].started_at)
@@ -520,7 +622,7 @@ async function openTicket(id) {
       el('button', { onclick: () => patch({ status: 'done' }) }, 'Aprobar (hecho)'),
       el('button', { class: 'secondary', onclick: () => patch({ status: 'todo' }) }, 'Rehacer'))] : []),
     ...(t.runs.length ? [el('details', {}, el('summary', {}, 'Ejecuciones (' + t.runs.length + ')'), ...t.runs.map((r) =>
-      el('div', { class: 'comment', title: r.route_reason || '' }, agentName(r.agent_id) + ' · ' + (r.model || '-') + (r.effort ? '/' + r.effort : '') + ' · $' + Number(r.cost_usd).toFixed(4) + ' · ' + (r.input_tokens + r.output_tokens) + ' tokens · ' + (r.mode === 'act' ? 'ACCION (aprobada) · ' : '') + (r.sandbox && r.sandbox !== 'none' ? 'aislada (' + r.sandbox + ') · ' : '') + egressText(r) + (JSON.parse(r.secrets || '[]').length ? 'credenciales: ' + JSON.parse(r.secrets).map((x) => x.name).join(', ') + ' · ' : '') + (r.outcome === 'good' ? 'aprobada' : r.outcome === 'bad' ? 'devuelta' : r.status),
+      el('div', { class: 'comment', title: r.route_reason || '' }, agentName(r.agent_id) + ' · ' + (r.model || '-') + (r.effort ? '/' + r.effort : '') + ' · $' + Number(r.cost_usd).toFixed(4) + ' · ' + (r.input_tokens + r.output_tokens) + ' tokens · ' + (r.mode === 'act' ? 'ACCIÓN (aprobada) · ' : '') + (r.sandbox && r.sandbox !== 'none' ? 'aislada (' + r.sandbox + ') · ' : '') + egressText(r) + (JSON.parse(r.secrets || '[]').length ? 'credenciales: ' + JSON.parse(r.secrets).map((x) => x.name).join(', ') + ' · ' : '') + (r.outcome === 'good' ? 'aprobada' : r.outcome === 'bad' ? 'devuelta' : r.status),
         el('small', {}, r.route_reason ? '\n' + r.route_reason : ''))))] : []),
     ...(t.messages.length ? [el('h3', {}, 'Mensajes entre agentes'), ...t.messages.map((m) =>
       el('div', { class: 'comment' }, el('b', {}, agentName(m.from_agent) + ' → ' + agentName(m.to_agent) + ' (' + m.kind + ', ' + m.status + '): '), m.body))] : []),
@@ -646,7 +748,7 @@ function openEditor({ title, fields, values, onSave, onDelete, deleteLabel = 'Bo
       for (const f of fields) {
         const inp = form.elements[f.name];
         if (f.type === 'checkbox') body[f.name] = inp.checked;
-        else if (f.type === 'json') { try { body[f.name] = JSON.parse(inp.value || '{}'); } catch { throw new Error(f.label + ': JSON no valido'); } }
+        else if (f.type === 'json') { try { body[f.name] = JSON.parse(inp.value || '{}'); } catch { throw new Error(f.label + ': JSON no válido'); } }
         else body[f.name] = inp.value;
       }
       await onSave(body); $('#editor').close(); await load();
@@ -659,16 +761,16 @@ function openEditor({ title, fields, values, onSave, onDelete, deleteLabel = 'Bo
 }
 const managerOptions = (selfId) => agents.filter((a) => a.id !== selfId && !a.retired_at).map((a) => [a.id, a.name]);
 const DEPT_OPTS = Object.entries(DEPT);
-const EFFORT_OPTS = [['', 'Automatico (lo decide el sistema)'], ['low', 'Bajo'], ['medium', 'Medio'], ['high', 'Alto'], ['xhigh', 'Muy alto'], ['max', 'Maximo']];
+const EFFORT_OPTS = [['', 'Automático (lo decide el sistema)'], ['low', 'Bajo'], ['medium', 'Medio'], ['high', 'Alto'], ['xhigh', 'Muy alto'], ['max', 'Máximo']];
 const num = (v) => (String(v).trim() === '' ? null : Number(v));
 const skillsText = (a) => a.skills.filter((x) => x.source === 'declared').map((x) => x.skill + ':' + Number(x.level).toFixed(2)).join('\n');
 const parseSkills = (t) => t.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const [skill, lv] = l.split(':'); return lv !== undefined && lv.trim() !== '' && !isNaN(Number(lv)) ? { skill: skill.trim(), level: Number(lv) } : skill.trim(); });
-const learnedHint = (a) => { const l = a.skills.filter((x) => x.source === 'learned'); return 'Una por linea, opcionalmente con nivel 0-1 (ej. vpn:0.8). ' + (l.length ? 'Aprendidas por el sistema: ' + l.map((x) => x.skill + ' ' + x.level.toFixed(2)).join(', ') + '.' : ''); };
+const learnedHint = (a) => { const l = a.skills.filter((x) => x.source === 'learned'); return 'Una por línea, opcionalmente con nivel 0-1 (ej. vpn:0.8). ' + (l.length ? 'Aprendidas por el sistema: ' + l.map((x) => x.skill + ' ' + x.level.toFixed(2)).join(', ') + '.' : ''); };
 const tuningFields = [
-  { name: 'model_mode', label: 'Eleccion de modelo', type: 'select', options: [['auto', 'Automatica (barato si basta, potente si hace falta)'], ['fixed', 'Fijar un modelo']] },
+  { name: 'model_mode', label: 'Elección de modelo', type: 'select', options: [['auto', 'Automática (barato si basta, potente si hace falta)'], ['fixed', 'Fijar un modelo']] },
   { name: 'model', label: 'Modelo fijo (solo si lo fijas)', hint: 'Ej.: haiku, sonnet, opus o un identificador completo.' },
   { name: 'effort', label: 'Esfuerzo', type: 'select', options: EFFORT_OPTS },
-  { name: 'budget_usd_month', label: 'Presupuesto mensual (USD, vacio = sin limite)', hint: 'Cuenta tambien lo que gasten sus subagentes.' },
+  { name: 'budget_usd_month', label: 'Presupuesto mensual (USD, vacío = sin límite)', hint: 'Cuenta también lo que gasten sus subagentes.' },
 ];
 const tuningBody = (b) => ({ model_mode: b.model_mode, model: b.model.trim() || null, effort: b.effort || null, budget_usd_month: num(b.budget_usd_month) });
 
@@ -676,9 +778,9 @@ function editAgent(a) {
   const isRoot = a.manager_id === null;
   if (a.kind === 'expert') {
     return openEditor({ title: 'Experto: ' + a.name, values: { ...a, sources: a.sources.map((x) => x.url).join('\n'), skills: skillsText(a), budget_usd_month: a.budget_usd_month ?? '', effort: a.effort ?? '', model: a.model ?? '' },
-      fields: [{ name: 'name', label: 'Nombre' }, { name: 'technology', label: 'Tecnologia' },
-        { name: 'sources', label: 'Fuentes oficiales (una URL https por linea)', type: 'textarea', hint: 'Es lo unico que el experto puede leer en la web.' },
-        { name: 'web_search', label: 'Puede ademas buscar en la web', type: 'checkbox' },
+      fields: [{ name: 'name', label: 'Nombre' }, { name: 'technology', label: 'Tecnología' },
+        { name: 'sources', label: 'Fuentes oficiales (una URL https por línea)', type: 'textarea', hint: 'Es lo único que el experto puede leer en la web.' },
+        { name: 'web_search', label: 'Puede además buscar en la web', type: 'checkbox' },
         { name: 'manager_id', label: 'Responsable', type: 'select', options: managerOptions(a.id) },
         { name: 'skills', label: 'Habilidades', type: 'textarea', hint: learnedHint(a) }, ...tuningFields],
       onSave: (b) => api('experts/' + a.id, { method: 'PATCH', body: { name: b.name, technology: b.technology, web_search: b.web_search, manager_id: b.manager_id, skills: parseSkills(b.skills), ...tuningBody(b), sources: b.sources.split('\n').map((x) => x.trim()).filter(Boolean) } }),
@@ -688,7 +790,7 @@ function editAgent(a) {
     fields: [{ name: 'name', label: 'Nombre' }, { name: 'title', label: 'Cargo' },
       { name: 'department', label: 'Departamento', type: 'select', options: DEPT_OPTS },
       ...(isRoot ? [] : [{ name: 'manager_id', label: 'Responsable', type: 'select', options: managerOptions(a.id) }]),
-      { name: 'system_prompt', label: 'Instrucciones del agente (prompt de sistema)', type: 'textarea', hint: 'Define su rol y limites. Conviene mantener la regla de no actuar sin aprobacion humana.' },
+      { name: 'system_prompt', label: 'Instrucciones del agente (prompt de sistema)', type: 'textarea', hint: 'Define su rol y límites. Conviene mantener la regla de no actuar sin aprobación humana.' },
       { name: 'skills', label: 'Habilidades', type: 'textarea', hint: learnedHint(a) }, ...tuningFields],
     onSave: (b) => api('agents/' + a.id, { method: 'PATCH', body: { name: b.name, title: b.title, department: b.department, ...(isRoot ? {} : { manager_id: b.manager_id }), system_prompt: b.system_prompt, skills: parseSkills(b.skills), ...tuningBody(b) } }),
     deleteLabel: a.kind === 'sub' ? 'Retirar' : 'Borrar',
@@ -698,21 +800,21 @@ $('#newAgent').addEventListener('click', () => openEditor({ title: 'Nuevo agente
   fields: [{ name: 'name', label: 'Nombre' }, { name: 'title', label: 'Cargo' },
     { name: 'department', label: 'Departamento', type: 'select', options: DEPT_OPTS },
     { name: 'manager_id', label: 'Responsable', type: 'select', options: managerOptions(null) },
-    { name: 'role', label: 'Rol (describe que hace)', type: 'textarea', hint: 'Se le anaden automaticamente las reglas de seguridad comunes del equipo.' },
-    { name: 'skills', label: 'Habilidades', type: 'textarea', hint: 'Una por linea, opcionalmente con nivel 0-1 (ej. vpn:0.8).' }, ...tuningFields],
+    { name: 'role', label: 'Rol (describe que hace)', type: 'textarea', hint: 'Se le anaden automáticamente las reglas de seguridad comunes del equipo.' },
+    { name: 'skills', label: 'Habilidades', type: 'textarea', hint: 'Una por línea, opcionalmente con nivel 0-1 (ej. vpn:0.8).' }, ...tuningFields],
   onSave: (b) => api('agents', { method: 'POST', body: { name: b.name, title: b.title, department: b.department, manager_id: b.manager_id, role: b.role, skills: parseSkills(b.skills), ...tuningBody(b) } }) }));
 $('#editProject').addEventListener('click', async () => {
   const p = projects.find((x) => x.id === projectId);
   const members = await api('projects/' + p.id + '/members').catch(() => []);
   openEditor({ title: 'Proyecto: ' + p.name, values: { ...p, egress_allow: (p.egress_allow || []).join('\n'), members: members.map((m) => m.username + (m.role === 'manager' ? ':manager' : '')).join('\n'), budget_usd_month: p.budget_usd_month ?? '', workdir: p.workdir ?? '' },
-    fields: [{ name: 'name', label: 'Nombre' }, { name: 'description', label: 'Descripcion', type: 'textarea' },
+    fields: [{ name: 'name', label: 'Nombre' }, { name: 'description', label: 'Descripción', type: 'textarea' },
       { name: 'workdir', label: 'Carpeta de trabajo (relativa, opcional)', hint: 'Subcarpeta de TEAMIT_WORKDIR donde trabajan los agentes de este proyecto.' },
       { name: 'allow_actions', label: 'Permitir que los agentes actuen (siempre tras aprobar su plan)', type: 'checkbox' },
-      { name: 'egress_allow', label: 'Destinos de red permitidos a sus agentes (uno por linea: host, host:puerto o *.dominio)', type: 'textarea', hint: 'Solo con aislamiento activado. Ademas de lo imprescindible (el modelo) y de lo que usan sus conectores y credenciales. Ej.: registry.npmjs.org, *.pypi.org' },
-      { name: 'members', label: 'Quien tiene acceso (uno por linea: usuario o usuario:manager)', type: 'textarea', hint: 'Los administradores ven todos los proyectos. El responsable (manager) ademas aprueba o rechaza las acciones de los agentes.' },
+      { name: 'egress_allow', label: 'Destinos de red permitidos a sus agentes (uno por línea: host, host:puerto o *.dominio)', type: 'textarea', hint: 'Solo con aislamiento activado. Además de lo imprescindible (el modelo) y de lo que usan sus conectores y credenciales. Ej.: registry.npmjs.org, *.pypi.org' },
+      { name: 'members', label: 'Quien tiene acceso (uno por línea: usuario o usuario:manager)', type: 'textarea', hint: 'Los administradores ven todos los proyectos. El responsable (manager) además aprueba o rechaza las acciones de los agentes.' },
       { name: 'origin_type', label: 'Origen del proyecto', type: 'select', options: [['existing', 'Ya existe un entorno/sistema que auditar'], ['new', 'Parte de cero (se audita el origen: requisitos, alcance, dependencias)']] },
-      { name: 'origin_notes', label: 'Notas del origen (lo que sepas)', type: 'textarea', hint: 'Dominios, servidores, repositorios, proveedores, contactos... Cuanto mas des, menos lagunas tendra la auditoria.' },
-      { name: 'budget_usd_month', label: 'Presupuesto mensual del proyecto (USD, vacio = sin limite)', hint: 'Al acercarse al limite el sistema usa modelos mas baratos; al agotarse deja de ejecutar.' }],
+      { name: 'origin_notes', label: 'Notas del origen (lo que sepas)', type: 'textarea', hint: 'Dominios, servidores, repositorios, proveedores, contactos... Cuanto más des, menos lagunas tendrá la auditoría.' },
+      { name: 'budget_usd_month', label: 'Presupuesto mensual del proyecto (USD, vacío = sin límite)', hint: 'Al acercarse al límite el sistema usa modelos más baratos; al agotarse deja de ejecutar.' }],
     onSave: async (b) => {
       const list = b.members.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const [username, role] = l.split(':'); return { username: username.trim(), role: (role || 'member').trim() }; });
       await api('projects/' + p.id + '/members', { method: 'PUT', body: { members: list } });
@@ -722,7 +824,7 @@ $('#editProject').addEventListener('click', async () => {
 function editConnector(c) {
   openEditor({ title: 'Conector: ' + c.name, values: c,
     fields: [{ name: 'name', label: 'Nombre' }, { name: 'type', label: 'Tipo' },
-      { name: 'config', label: 'Configuracion (JSON, sin secretos)', type: 'json', hint: 'Ej.: {"url": "https://...", "improvements_webhook": "https://.../mejoras"}' },
+      { name: 'config', label: 'Configuración (JSON, sin secretos)', type: 'json', hint: 'Ej.: {"url": "https://...", "improvements_webhook": "https://.../mejoras"}' },
       { name: 'secret_env', label: 'Variable de entorno del secreto', hint: 'El NOMBRE de la variable (MAYUSCULAS_Y_GUIONES_BAJOS), nunca el secreto.' }],
     onSave: (b) => api('connectors/' + c.id, { method: 'PATCH', body: { ...b, secret_env: b.secret_env.trim() || null } }) });
 }
@@ -734,10 +836,10 @@ async function renderSettings() {
   if (!me || me.role !== 'admin') return;
   const st = await api('settings');
   const bk = st.last_backup ? new Date(st.last_backup).toLocaleString() : (st.backups_every_hours ? 'aun ninguna' : 'desactivadas');
-  $('#settings').replaceChildren(document.createTextNode(`Aislamiento de agentes: ${st.sandbox.mode === 'none' ? 'DESACTIVADO (corren en el servidor con entorno minimo; las acciones aprobadas se rechazan' + (st.sandbox.unsandboxed_actions_allowed ? ' salvo que se permitan sin aislamiento: PERMITIDAS SIN AISLAMIENTO' : ' hasta activarlo: TEAMIT_SANDBOX=docker, ver sandbox/README.md') + ')' : st.sandbox.mode + ' · imagen ' + st.sandbox.image + ' · red ' + (st.sandbox.network === 'proxy' ? 'sin red + proxy filtrado' : st.sandbox.network === 'open' ? 'LIBRE (inseguro)' : 'ninguna') + ' · ' + st.sandbox.memory + ' / ' + st.sandbox.cpus + ' CPU / ' + st.sandbox.pids + ' procesos'}\n` + `Acciones de agentes: solo con plan aprobado (modo ${st.action_mode}, la aprobacion caduca a las ${st.approval_ttl_hours} h) · Cola: ${st.queue.running} ejecutandose, ${st.queue.queued} en espera (max. ${st.queue.concurrency} a la vez) · Tiempo maximo por ejecucion: ${st.run_timeout_min} min · Ultima copia automatica: ${bk} · `),
+  $('#settings').replaceChildren(document.createTextNode(`Aislamiento de agentes: ${st.sandbox.mode === 'none' ? 'DESACTIVADO (corren en el servidor con entorno minimo; las acciones aprobadas se rechazan' + (st.sandbox.unsandboxed_actions_allowed ? ' salvo que se permitan sin aislamiento: PERMITIDAS SIN AISLAMIENTO' : ' hasta activarlo: TEAMIT_SANDBOX=docker, ver sandbox/README.md') + ')' : st.sandbox.mode + ' · imagen ' + st.sandbox.image + ' · red ' + (st.sandbox.network === 'proxy' ? 'sin red + proxy filtrado' : st.sandbox.network === 'open' ? 'LIBRE (inseguro)' : 'ninguna') + ' · ' + st.sandbox.memory + ' / ' + st.sandbox.cpus + ' CPU / ' + st.sandbox.pids + ' procesos'}\n` + `Acciones de agentes: solo con plan aprobado (modo ${st.action_mode}, la aprobación caduca a las ${st.approval_ttl_hours} h) · Cola: ${st.queue.running} ejecutandose, ${st.queue.queued} en espera (max. ${st.queue.concurrency} a la vez) · Tiempo máximo por ejecución: ${st.run_timeout_min} min · Última copia automática: ${bk} · `),
     el('a', { href: '/api/backup', download: '' }, 'Descargar copia de seguridad'), document.createElement('br'),
-    document.createTextNode(st.notifications.enabled ? `Avisos por webhook a ${st.notifications.host}: ${st.notifications.sent} enviados` + (st.notifications.last_error ? ` (ultimo error: ${st.notifications.last_error})` : '') + ' · ' : 'Avisos por webhook: desactivados (TEAMIT_NOTIFY_WEBHOOK_URL) '),
-    ...(st.notifications.enabled ? [el('button', { class: 'secondary', onclick: testNotify }, 'Enviar prueba')] : []), document.createElement('br'), document.createTextNode(`Runtime: ${st.runtime} · Permisos de Claude Code: ${st.permission_mode} · Latido automatico: ${st.autorun ? 'cada ' + st.heartbeat_ms / 1000 + ' s' : 'desactivado'} · Cookie solo HTTPS: ${st.cookie_secure ? 'si' : 'no'}`));
+    document.createTextNode(st.notifications.enabled ? `Avisos por webhook a ${st.notifications.host}: ${st.notifications.sent} enviados` + (st.notifications.last_error ? ` (último error: ${st.notifications.last_error})` : '') + ' · ' : 'Avisos por webhook: desactivados (TEAMIT_NOTIFY_WEBHOOK_URL) '),
+    ...(st.notifications.enabled ? [el('button', { class: 'secondary', onclick: testNotify }, 'Enviar prueba')] : []), document.createElement('br'), document.createTextNode(`Runtime: ${st.runtime} · Permisos de Claude Code: ${st.permission_mode} · Latido automático: ${st.autorun ? 'cada ' + st.heartbeat_ms / 1000 + ' s' : 'desactivado'} · Cookie solo HTTPS: ${st.cookie_secure ? 'si' : 'no'}`));
 }
 
 function egressText(r) {
@@ -758,22 +860,22 @@ function approvalBox(t) {
   const when = (ms) => new Date(ms).toLocaleString();
   if (a.status === 'pending') {
     return [el('div', { class: 'comment', style: 'border:1px solid var(--warn);border-radius:6px;padding:8px' },
-      el('b', {}, 'Acciones pendientes de aprobacion. '), 'El agente propone el plan del ultimo comentario. Hasta que lo apruebes no ejecuta nada (solo lee).',
+      el('b', {}, 'Acciones pendientes de aprobación. '), 'El agente propone el plan del último comentario. Hasta que lo apruebes no ejecuta nada (solo lee).',
       mine ? el('div', { class: 'row' },
         el('button', { onclick: () => decide(a.id, 'approve') }, 'Aprobar y ejecutar'),
         el('button', { class: 'secondary', onclick: () => decide(a.id, 'reject') }, 'Rechazar')) : el('div', { style: 'color:var(--muted)' }, 'Solo un administrador o el responsable del proyecto puede decidir.'))];
   }
   if (a.status === 'approved') {
-    return [el('div', { class: 'comment' }, el('b', { style: 'color:var(--ok)' }, 'Plan aprobado'), ' por ' + String(a.decided_by).replace('user:', '') + '. Valido hasta ' + when(a.expires_at) + '. ',
+    return [el('div', { class: 'comment' }, el('b', { style: 'color:var(--ok)' }, 'Plan aprobado'), ' por ' + String(a.decided_by).replace('user:', '') + '. Válido hasta ' + when(a.expires_at) + '. ',
       mine ? el('button', { class: 'secondary', onclick: () => decide(a.id, 'revoke') }, 'Revocar') : '')];
   }
-  const label = { consumed: 'Plan aprobado y ejecutado', rejected: 'Plan rechazado', revoked: 'Aprobacion revocada', expired: 'Aprobacion caducada', cancelled: 'Aprobacion anulada' }[a.status];
+  const label = { consumed: 'Plan aprobado y ejecutado', rejected: 'Plan rechazado', revoked: 'Aprobación revocada', expired: 'Aprobación caducada', cancelled: 'Aprobación anulada' }[a.status];
   return [el('p', { style: 'color:var(--muted)' }, label + (a.decided_by ? ' (' + String(a.decided_by).replace('user:', '') + ')' : '') + (a.note ? ': ' + a.note : ''))];
 }
 async function decide(id, action) {
   const body = {};
-  if (action === 'reject') { body.reason = prompt('Motivo del rechazo (el agente lo vera para rehacer el plan):'); if (!body.reason) return; }
-  else if (action === 'revoke') { body.reason = prompt('Motivo de la revocacion:') || 'Revocada'; }
+  if (action === 'reject') { body.reason = prompt('Motivo del rechazo (el agente lo verá para rehacer el plan):'); if (!body.reason) return; }
+  else if (action === 'revoke') { body.reason = prompt('Motivo de la revocación:') || 'Revocada'; }
   else if (!confirm('Vas a autorizar al agente a EJECUTAR exactamente el plan propuesto, una sola vez. Lo has revisado?')) return;
   try { await api('approvals/' + id + '/' + action, { method: 'POST', body }); await load(); if (openId) await openTicket(openId); } catch (e) { fail(e); }
 }
@@ -790,11 +892,11 @@ async function renderApprovals() {
 }
 
 // ---- Maquinas virtuales (Proxmox)
-const VMST = { pending_approval: 'Pendiente de aprobacion', creating: 'Creandose', running: 'Encendida', stopped: 'Apagada', destroying: 'Destruyendose', failed: 'Fallo', destroyed: 'Destruida', rejected: 'Rechazada' };
+const VMST = { pending_approval: 'Pendiente de aprobación', creating: 'Creandose', running: 'Encendida', stopped: 'Apagada', destroying: 'Destruyendose', failed: 'Fallo', destroyed: 'Destruida', rejected: 'Rechazada' };
 const VMDEFAULT = { enabled: false, connection: 'proxmox', node: '', pool: 'teamit', bridge: 'vmbr-lab', vlan: null, storage: '', templates: [{ vmid: 9000, name: 'debian-12', os: 'linux', max_cores: 4, max_memory_mb: 8192 }, { vmid: 9100, name: 'windows-2022', os: 'windows', max_cores: 4, max_memory_mb: 8192, approval: 'required' }], quotas: { max_vms: 3, max_cores: 8, max_memory_mb: 16384, max_creates_per_run: 3, max_creates_per_day: 10, max_exec_per_run: 300 }, ttl_hours: { default: 8, max: 48 }, allow_in_plan_mode: true };
 async function vmAction(v, action, body) {
-  if (action === 'destroy' && !confirm('Destruir la maquina ' + v.name + '? Se borra con su disco.')) return;
-  if (action === 'approve' && !confirm('Aprobar la creacion de ' + v.name + ' (' + v.os + ', ' + v.cores + ' CPU, ' + v.memory_mb + ' MB)?')) return;
+  if (action === 'destroy' && !confirm('Destruir la máquina ' + v.name + '? Se borra con su disco.')) return;
+  if (action === 'approve' && !confirm('Aprobar la creación de ' + v.name + ' (' + v.os + ', ' + v.cores + ' CPU, ' + v.memory_mb + ' MB)?')) return;
   if (action === 'reject') { body = { reason: prompt('Motivo del rechazo:') || 'Rechazada' }; }
   if (action === 'extend') { const h = Number(prompt('Ampliar cuantas horas?', '4')); if (!h) return; body = { hours: h }; }
   try { await api('vms/' + v.id + '/' + action, { method: 'POST', body: body || {} }); await renderVms(); } catch (e) { fail(e); }
@@ -805,13 +907,13 @@ async function renderVms() {
   const isAdmin = me && me.role === 'admin';
   const enabled = pol.policy.enabled;
   box.style.display = enabled || isAdmin ? 'block' : 'none';
-  $('#vmIntro').textContent = enabled ? 'Los agentes crean maquinas Linux o Windows en Proxmox cuando las necesitan, dentro de esta politica. Nunca tienen las credenciales de Proxmox: Teamit las usa por ellos y deja todo registrado.' : 'Desactivadas en este proyecto.';
+  $('#vmIntro').textContent = enabled ? 'Los agentes crean máquinas Linux o Windows en Proxmox cuando las necesitan, dentro de esta política. Nunca tienen las credenciales de Proxmox: Teamit las usa por ellos y deja todo registrado.' : 'Desactivadas en este proyecto.';
   $('#vmPolicyBox').style.display = isAdmin ? '' : 'none';
   if (isAdmin && document.activeElement !== $('#vmPolicy')) $('#vmPolicy').value = JSON.stringify(enabled || pol.policy.templates.length ? pol.policy : VMDEFAULT, null, 2);
   const list = $('#vmList'); list.replaceChildren();
   if (!enabled) return;
   const vms = await api('vms?project_id=' + projectId);
-  if (!vms.length) list.append(el('p', { style: 'color:var(--muted)' }, 'Ahora no hay ninguna maquina.'));
+  if (!vms.length) list.append(el('p', { style: 'color:var(--muted)' }, 'Ahora no hay ninguna máquina.'));
   for (const v of vms) {
     const mgr = canDecide();
     const color = v.status === 'running' ? 'var(--ok)' : v.status === 'pending_approval' ? 'var(--warn)' : v.status === 'failed' ? 'var(--bad)' : 'var(--muted)';
@@ -828,20 +930,20 @@ async function renderVms() {
 async function vmDetail(v) {
   try {
     const d = await api('vms/' + v.id);
-    alert(d.name + '\n\n' + (d.commands.length ? d.commands.map((c) => new Date(c.at).toLocaleTimeString() + ' [' + c.kind + '] ' + c.command.slice(0, 200) + (c.error ? '  ERROR: ' + c.error : c.exit_code !== null ? '  -> ' + c.exit_code : '')).join('\n') : 'Sin comandos todavia.'));
+    alert(d.name + '\n\n' + (d.commands.length ? d.commands.map((c) => new Date(c.at).toLocaleTimeString() + ' [' + c.kind + '] ' + c.command.slice(0, 200) + (c.error ? '  ERROR: ' + c.error : c.exit_code !== null ? '  -> ' + c.exit_code : '')).join('\n') : 'Sin comandos todavía.'));
   } catch (e) { fail(e); }
 }
 function vmPolicyButtons() {
-  const read = () => { try { return JSON.parse($('#vmPolicy').value); } catch { throw new Error('La politica no es un JSON valido'); } };
+  const read = () => { try { return JSON.parse($('#vmPolicy').value); } catch { throw new Error('La política no es un JSON válido'); } };
   $('#vmPolicyBtns').replaceChildren(
-    el('button', { onclick: async () => { try { await api('projects/' + projectId + '/vm-policy', { method: 'PUT', body: read() }); $('#vmTest').textContent = 'Politica guardada.'; await renderVms(); } catch (e) { fail(e); } } }, 'Guardar politica'),
+    el('button', { onclick: async () => { try { await api('projects/' + projectId + '/vm-policy', { method: 'PUT', body: read() }); $('#vmTest').textContent = 'Política guardada.'; await renderVms(); } catch (e) { fail(e); } } }, 'Guardar política'),
     el('button', { class: 'secondary', onclick: async () => {
       try {
         const r = await api('projects/' + projectId + '/vm-policy/test', { method: 'POST', body: read() });
         $('#vmTest').replaceChildren(el('b', { style: 'color:' + (r.ok ? 'var(--ok)' : 'var(--bad)') }, r.ok ? 'Todo en orden' : 'Hay problemas'),
           ...r.results.map((x) => el('div', { style: 'color:' + (x.level === 'ok' ? 'var(--ok)' : x.level === 'warn' ? 'var(--warn)' : 'var(--bad)') }, (x.level === 'ok' ? 'OK ' : x.level === 'warn' ? 'AVISO ' : 'FALLA ') + x.name + (x.detail ? ' - ' + x.detail : ''))));
       } catch (e) { fail(e); }
-    } }, 'Probar conexion'));
+    } }, 'Probar conexión'));
 }
 
 // ---- Auditoria del proyecto
@@ -852,25 +954,25 @@ function banner(color, ...kids) { return el('div', { style: `border-left:4px sol
 async function renderAudit() {
   const d = auditData = await api('projects/' + projectId + '/audit'); const box = $('#auditStatus'); box.replaceChildren();
   const p = d.project, admin = me && me.role === 'admin';
-  const start = el('button', { class: 'admin-only', onclick: startAuditUi }, p.audit_status === 'completed' || p.audit_status === 'waived' ? 'Iniciar nueva auditoria' : 'Iniciar auditoria');
+  const start = el('button', { class: 'admin-only', onclick: startAuditUi }, p.audit_status === 'completed' || p.audit_status === 'waived' ? 'Iniciar nueva auditoría' : 'Iniciar auditoría');
   const waive = el('button', { class: 'secondary admin-only', onclick: waiveUi }, 'Eximir con motivo');
   if (p.audit_status === 'pending') {
-    box.append(banner('var(--bad)', el('b', {}, 'Proyecto sin auditar. '), p.audit_required ? 'Los agentes no trabajaran en tickets normales hasta completar la auditoria inicial (solo lectura: inventario, hallazgos con evidencia y lagunas).' : 'La auditoria obligatoria esta desactivada en este servidor.',
+    box.append(banner('var(--bad)', el('b', {}, 'Proyecto sin auditar. '), p.audit_required ? 'Los agentes no trabajarán en tickets normales hasta completar la auditoría inicial (solo lectura: inventario, hallazgos con evidencia y lagunas).' : 'La auditoría obligatoria esta desactivada en este servidor.',
       el('div', { class: 'row' }, start, waive)));
   } else if (p.audit_status === 'in_progress') {
     const t = d.current_tickets, areas = t.filter((x) => x.kind === 'audit_area'), done = areas.filter((x) => x.status === 'done').length;
-    box.append(banner('var(--warn)', el('b', {}, 'Auditoria en curso: '), done + ' de ' + areas.length + ' areas aprobadas. ',
-      'Cada area la revisa un auditor especializado; apruebala en su ticket. Cuando todas esten aprobadas, el coordinador consolida el informe y tu lo apruebas.',
+    box.append(banner('var(--warn)', el('b', {}, 'Auditoría en curso: '), done + ' de ' + areas.length + ' áreas aprobadas. ',
+      'Cada área la revisa un auditor especializado; apruebala en su ticket. Cuando todas esten aprobadas, el coordinador consolida el informe y tu lo apruebas.',
       ...t.map((x) => el('div', {}, el('a', { href: '#', onclick: (e) => { e.preventDefault(); openTicket(x.id); } }, x.title), el('small', { style: 'color:var(--muted)' }, ' · ' + agentName(x.assignee_id) + ' · ' + STATUS[x.status]))),
-      el('div', { class: 'row' }, el('button', { class: 'secondary admin-only', onclick: cancelAuditUi }, 'Cancelar auditoria'))));
+      el('div', { class: 'row' }, el('button', { class: 'secondary admin-only', onclick: cancelAuditUi }, 'Cancelar auditoría'))));
   } else if (p.audit_status === 'completed') {
-    box.append(banner(p.audit_stale ? 'var(--warn)' : 'var(--ok)', el('b', {}, 'Auditado'), ' el ' + new Date(p.audited_at).toLocaleDateString() + ' (hace ' + p.audit_age_days + ' dias). ' + (p.audit_stale ? 'La auditoria esta caducada: conviene repetirla. ' : ''),
+    box.append(banner(p.audit_stale ? 'var(--warn)' : 'var(--ok)', el('b', {}, 'Auditado'), ' el ' + new Date(p.audited_at).toLocaleDateString() + ' (hace ' + p.audit_age_days + ' días). ' + (p.audit_stale ? 'La auditoría esta caducada: conviene repetirla. ' : ''),
       'Abiertos: ' + Object.entries(d.findings).map(([k, v]) => v + ' ' + k).join(', ') + (d.gaps ? ' · ' + d.gaps + ' lagunas por verificar' : '') + ' · ' + d.inventory + ' elementos de inventario.',
       el('div', { class: 'row' }, start)));
   } else {
-    box.append(banner('var(--muted)', el('b', {}, 'Eximido de la auditoria inicial. '), 'Motivo: ' + (p.audit_waived_reason || '-'), el('div', { class: 'row' }, start)));
+    box.append(banner('var(--muted)', el('b', {}, 'Eximido de la auditoría inicial. '), 'Motivo: ' + (p.audit_waived_reason || '-'), el('div', { class: 'row' }, start)));
   }
-  $('#auditReport').textContent = d.report || '(todavia no hay informe)';
+  $('#auditReport').textContent = d.report || '(todavía no hay informe)';
   const [fnd, inv] = await Promise.all([api('findings?project_id=' + projectId), api('inventory?project_id=' + projectId)]);
   renderFindings(fnd); renderInventory(inv);
 }
@@ -883,14 +985,14 @@ function renderFindings(all) {
     const st = el('select', { onchange: (e) => patchFinding(f.id, { status: e.target.value }) }, ...Object.entries(FSTATE).map(([k, v]) => el('option', { value: k, selected: k === f.status }, v)));
     box.append(el('div', { class: 'comment' },
       el('b', { style: `color:${SEVCOLOR[f.severity]}` }, f.kind === 'gap' ? '[laguna - no verificado] ' : '[' + f.severity + '] '), f.title, el('small', { style: 'color:var(--muted)' }, '  ' + f.area + ' · ' + agentName(f.author)),
-      f.evidence ? '\nEvidencia: ' + f.evidence : '', f.recommendation ? '\nRecomendacion: ' + f.recommendation : '',
-      el('div', { class: 'row' }, st, ...(f.kind === 'finding' && (f.status === 'open' || f.status === 'accepted') ? [el('button', { class: 'secondary', onclick: () => findingTicket(f.id) }, 'Crear ticket de correccion')] : []))));
+      f.evidence ? '\nEvidencia: ' + f.evidence : '', f.recommendation ? '\nRecomendación: ' + f.recommendation : '',
+      el('div', { class: 'row' }, st, ...(f.kind === 'finding' && (f.status === 'open' || f.status === 'accepted') ? [el('button', { class: 'secondary', onclick: () => findingTicket(f.id) }, 'Crear ticket de corrección')] : []))));
   }
   box.dataset.all = '1'; renderFindings.cache = all;
 }
 function renderInventory(items) {
   const box = $('#inventory'); box.replaceChildren();
-  if (!items.length) { box.append(el('p', {}, 'Inventario vacio.')); return; }
+  if (!items.length) { box.append(el('p', {}, 'Inventario vacío.')); return; }
   const byCat = {}; for (const i of items) (byCat[i.category] ||= []).push(i);
   for (const [cat, list] of Object.entries(byCat)) box.append(el('div', { class: 'comment' }, el('b', {}, cat + ' (' + list.length + '): '), list.map((i) => i.name + (i.details ? ' - ' + i.details : '')).join(' · ')));
 }
@@ -899,15 +1001,15 @@ $('#findState').addEventListener('change', () => renderFindings(renderFindings.c
 async function patchFinding(id, body) { try { await api('findings/' + id, { method: 'PATCH', body }); await refreshLearning(); } catch (e) { fail(e); } }
 async function findingTicket(id) { try { const t = await api('findings/' + id + '/ticket', { method: 'POST' }); await load(); await openTicket(t.id); } catch (e) { fail(e); } }
 async function startAuditUi() {
-  if (!confirm('Se crearan un ticket para el coordinador y uno por cada area (infraestructura, redes, seguridad, identidad, copias, documentacion y costes). Los auditores trabajan en solo lectura. Continuar?')) return;
+  if (!confirm('Se crearan un ticket para el coordinador y uno por cada área (infraestructura, redes, seguridad, identidad, copias, documentación y costes). Los auditores trabajan en solo lectura. Continuar?')) return;
   try { await api('projects/' + projectId + '/audit/start', { method: 'POST' }); await load(); } catch (e) { fail(e); }
 }
 async function waiveUi() {
-  const reason = prompt('Motivo de la exencion (minimo 10 caracteres; queda registrado):'); if (!reason) return;
+  const reason = prompt('Motivo de la exención (mínimo 10 caracteres; queda registrado):'); if (!reason) return;
   try { await api('projects/' + projectId + '/audit/waive', { method: 'POST', body: { reason } }); await load(); } catch (e) { fail(e); }
 }
 async function cancelAuditUi() {
-  if (!confirm('Cancelar la auditoria en curso? Sus tickets quedaran bloqueados.')) return;
+  if (!confirm('Cancelar la auditoría en curso? Sus tickets quedaran bloqueados.')) return;
   try { await api('projects/' + projectId + '/audit/cancel', { method: 'POST' }); await load(); } catch (e) { fail(e); }
 }
 
@@ -924,13 +1026,13 @@ const parseFields = (text) => {
 const parseEnvMap = (text) => text.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const [env, rest] = l.split('='); const [field, as] = (rest || '').split(':'); return { env: env.trim(), field: field.trim(), ...(as ? { as: as.trim() === 'file' ? 'file' : 'env' } : {}) }; });
 const dateOrNull = (t) => { const v = t.trim(); if (!v) return null; const ms = Date.parse(v); if (isNaN(ms)) throw new Error('Fecha no valida (usa AAAA-MM-DD)'); return ms; };
 const SECRET_TYPES = [
-  ['ssh', 'SSH (campos: private_key y/o password, passphrase · parametros: host, username, port, known_hosts)'],
-  ['http_basic', 'HTTP Basic (campo: password · parametros: username, url)'],
-  ['api_key', 'Clave de API (campo: key · parametros: header, scheme, url)'],
-  ['web_login', 'Login web con formulario HTML (campo: password · parametros: login_url, username, username_field, password_field)'],
-  ['oauth_client', 'OAuth (campos: client_id, client_secret, refresh_token · parametros: token_url, scopes, grant, inject, auth_url...)'],
-  ['token', 'Token / API key simple (campo: token)'], ['password', 'Usuario y contrasena (campo: password)'], ['ssh_key', 'Clave SSH sin servidor (campo: private_key)'],
-  ['certificate', 'Certificado (campos: certificate, private_key)'], ['connection_string', 'Cadena de conexion (campo: url)'], ['generic', 'Otro (campos libres)'],
+  ['ssh', 'SSH (campos: private_key y/o password, passphrase · parámetros: host, username, port, known_hosts)'],
+  ['http_basic', 'HTTP Basic (campo: password · parámetros: username, url)'],
+  ['api_key', 'Clave de API (campo: key · parámetros: header, scheme, url)'],
+  ['web_login', 'Login web con formulario HTML (campo: password · parámetros: login_url, username, username_field, password_field)'],
+  ['oauth_client', 'OAuth (campos: client_id, client_secret, refresh_token · parámetros: token_url, scopes, grant, inject, auth_url...)'],
+  ['token', 'Token / API key simple (campo: token)'], ['password', 'Usuario y contraseña (campo: password)'], ['ssh_key', 'Clave SSH sin servidor (campo: private_key)'],
+  ['certificate', 'Certificado (campos: certificate, private_key)'], ['connection_string', 'Cadena de conexión (campo: url)'], ['generic', 'Otro (campos libres)'],
 ];
 
 async function renderVault() {
@@ -943,21 +1045,21 @@ async function renderVault() {
   for (const w of st.warnings) box.append(el('p', { style: 'color:var(--warn)' }, w));
   const [secrets, requests, audit] = await Promise.all([api('vault/secrets'), api('vault/requests?status=pending'), api('vault/audit?limit=50')]);
   const list = $('#vaultList'); list.replaceChildren();
-  if (!secrets.length) list.append(el('p', {}, 'Todavia no hay credenciales.'));
+  if (!secrets.length) list.append(el('p', {}, 'Todavía no hay credenciales.'));
   const projName = (id) => (projects.find((p) => p.id === id) || {}).name || id;
   for (const x of secrets) {
     const flags = [x.expired ? 'CADUCADA' : '', x.expiring_soon ? 'caduca pronto' : '', x.stale ? 'sin rotar' : '', x.enabled ? '' : 'desactivada'].filter(Boolean);
     list.append(el('div', { class: 'comment' },
       el('b', {}, x.name), el('small', { style: 'color:var(--muted)' }, `  ${x.type} · ${x.level === 'write' ? 'ESCRITURA (solo con plan aprobado)' : 'lectura'} · ${x.scope === 'global' ? 'global' : 'proyecto ' + projName(x.project_id)}${x.connector_id ? ' · conector ' + ((connectors.find((c) => c.id === x.connector_id) || {}).name || x.connector_id) : ''}${x.agent_ids.length ? ' · solo ' + x.agent_ids.join(', ') : ''}`),
       flags.length ? el('b', { style: 'color:var(--bad)' }, '  ' + flags.join(' · ')) : '',
-      Object.keys(x.params).length ? el('div', { style: 'color:var(--muted)' }, 'Parametros: ' + Object.entries(x.params).filter(([k]) => k !== 'known_hosts').map(([k, v]) => k + '=' + String(v).slice(0, 60)).join(' · ') + (x.params.known_hosts ? ' · known_hosts: si' : '')) : '',
+      Object.keys(x.params).length ? el('div', { style: 'color:var(--muted)' }, 'Parámetros: ' + Object.entries(x.params).filter(([k]) => k !== 'known_hosts').map(([k, v]) => k + '=' + String(v).slice(0, 60)).join(' · ') + (x.params.known_hosts ? ' · known_hosts: si' : '')) : '',
       x.authorization ? el('b', { style: 'color:' + (x.authorization === 'authorized' ? 'var(--ok)' : 'var(--warn)') }, x.authorization === 'authorized' ? 'OAuth autorizado. ' : 'OAuth pendiente de autorizar. ') : '',
-      el('div', { style: 'color:var(--muted)' }, `Variables: ${x.env.map((m) => m.env + (m.as === 'file' ? ' (fichero)' : m.kind === 'calculada' ? ' (calculada)' : '')).join(', ')} · version ${x.version} · usada ${x.use_count} veces${x.last_used_at ? ' (ultima ' + new Date(x.last_used_at).toLocaleString() + ')' : ''}${x.expires_at ? ' · caduca ' + new Date(x.expires_at).toLocaleDateString() : ''}${x.rotate_every_days ? ' · rotar cada ' + x.rotate_every_days + ' dias' : ''}`),
+      el('div', { style: 'color:var(--muted)' }, `Variables: ${x.env.map((m) => m.env + (m.as === 'file' ? ' (fichero)' : m.kind === 'calculada' ? ' (calculada)' : '')).join(', ')} · versión ${x.version} · usada ${x.use_count} veces${x.last_used_at ? ' (ultima ' + new Date(x.last_used_at).toLocaleString() + ')' : ''}${x.expires_at ? ' · caduca ' + new Date(x.expires_at).toLocaleDateString() : ''}${x.rotate_every_days ? ' · rotar cada ' + x.rotate_every_days + ' dias' : ''}`),
       el('div', { class: 'row' },
         el('button', { class: 'secondary', onclick: () => testSecret(x) }, 'Probar'),
         ...(x.authorization ? [el('button', { onclick: () => authorizeSecret(x) }, x.authorization === 'authorized' ? 'Volver a autorizar' : 'Autorizar')] : []),
         el('button', { class: 'secondary', onclick: () => rotateSecret(x) }, 'Rotar valor'),
-        el('button', { class: 'secondary', onclick: () => editSecret(x) }, 'Politica'),
+        el('button', { class: 'secondary', onclick: () => editSecret(x) }, 'Política'),
         ...(st.reveal_enabled ? [el('button', { class: 'secondary', onclick: () => revealSecret(x) }, 'Ver valor')] : []),
         el('button', { class: 'secondary', onclick: () => delSecret(x) }, 'Borrar'))));
   }
@@ -976,35 +1078,35 @@ async function renderVault() {
 function secretForm(x) {
   return [
     { name: 'name', label: 'Nombre (minusculas, sin espacios)' },
-    { name: 'description', label: 'Descripcion' },
+    { name: 'description', label: 'Descripción' },
     { name: 'type', label: 'Tipo', type: 'select', options: SECRET_TYPES },
     { name: 'level', label: 'Nivel de acceso', type: 'select', options: [['read', 'Lectura (disponible siempre)'], ['write', 'Escritura (solo en ejecuciones con plan aprobado)']], hint: 'Si la herramienta permite credenciales distintas para leer y para modificar, guarda cada una por separado.' },
     { name: 'scope', label: 'Ambito', type: 'select', options: [['project', 'Solo este proyecto'], ['global', 'Global (todos los proyectos)']] },
     { name: 'connector_id', label: 'Conector (opcional)', type: 'select', options: [['', 'Cualquiera'], ...connectors.map((c) => [c.id, c.name])], hint: 'Si eliges uno, solo se entrega cuando ese conector esta disponible.' },
-    { name: 'agent_ids', label: 'Agentes autorizados (uno por linea; vacio = cualquiera)', type: 'textarea', hint: 'Ids: ' + agents.filter((a) => !a.retired_at).map((a) => a.id).slice(0, 14).join(', ') },
-    { name: 'params', label: 'Parametros NO secretos (una linea clave=valor)', type: 'textarea', hint: 'Ej. SSH: host=srv.example.com, username=deploy, port=22, known_hosts=<linea de known_hosts> (verifica la huella del servidor). OAuth: token_url=https://..., scopes=..., grant=client_credentials|refresh_token|authorization_code, inject=token (el agente recibe un token de corta duracion, no el secreto). Para quitar un parametro deja clave= vacio.' },
-    ...(x ? [] : [{ name: 'fields', label: 'Valores secretos (una linea campo=valor)', type: 'textarea', hint: 'Ej.: token=eyJ... · password=... · client_id=... y client_secret=... · private_key= seguido de la clave en varias lineas. Lo que no es secreto (servidor, usuario, URL) va en los parametros.' },
-      { name: 'env_map', label: 'Variables de entorno (solo tipos libres: VARIABLE=campo o VARIABLE=campo:file)', type: 'textarea', hint: 'Si lo dejas vacio se generan solas a partir del nombre. SSH, HTTP, clave de API, login web y OAuth las generan siempre.' }]),
+    { name: 'agent_ids', label: 'Agentes autorizados (uno por línea; vacío = cualquiera)', type: 'textarea', hint: 'Ids: ' + agents.filter((a) => !a.retired_at).map((a) => a.id).slice(0, 14).join(', ') },
+    { name: 'params', label: 'Parámetros NO secretos (una línea clave=valor)', type: 'textarea', hint: 'Ej. SSH: host=srv.example.com, username=deploy, port=22, known_hosts=<línea de known_hosts> (verifica la huella del servidor). OAuth: token_url=https://..., scopes=..., grant=client_credentials|refresh_token|authorization_code, inject=token (el agente recibe un token de corta duración, no el secreto). Para quitar un parámetro deja clave= vacío.' },
+    ...(x ? [] : [{ name: 'fields', label: 'Valores secretos (una línea campo=valor)', type: 'textarea', hint: 'Ej.: token=eyJ... · password=... · client_id=... y client_secret=... · private_key= seguido de la clave en varias líneas. Lo que no es secreto (servidor, usuario, URL) va en los parámetros.' },
+      { name: 'env_map', label: 'Variables de entorno (solo tipos libres: VARIABLE=campo o VARIABLE=campo:file)', type: 'textarea', hint: 'Si lo dejas vacío se generan solas a partir del nombre. SSH, HTTP, clave de API, login web y OAuth las generan siempre.' }]),
     { name: 'expires', label: 'Caduca el (AAAA-MM-DD, opcional)' },
-    { name: 'rotate', label: 'Rotar cada N dias (opcional, para avisar)' },
+    { name: 'rotate', label: 'Rotar cada N días (opcional, para avisar)' },
   ];
 }
 $('#newSecret').addEventListener('click', () => openEditor({ title: 'Nueva credencial', values: { type: 'ssh', level: 'read', scope: 'project', connector_id: '', agent_ids: '', params: '' }, fields: secretForm(null),
   onSave: (b) => api('vault/secrets', { method: 'POST', body: { name: b.name, description: b.description, type: b.type, level: b.level, scope: b.scope, project_id: b.scope === 'project' ? projectId : undefined, connector_id: b.connector_id || undefined, agent_ids: b.agent_ids.split('\n').map((a) => a.trim()).filter(Boolean), fields: parseFields(b.fields), params: parseFields(b.params), ...(b.env_map.trim() ? { env_map: parseEnvMap(b.env_map) } : {}), expires_at: dateOrNull(b.expires), rotate_every_days: b.rotate.trim() ? Number(b.rotate) : null } }).then(renderVault) }));
 function editSecret(x) {
-  openEditor({ title: 'Politica de ' + x.name, values: { ...x, params: Object.entries(x.params).map(([k, v]) => k + '=' + v).join('\n'), agent_ids: x.agent_ids.join('\n'), connector_id: x.connector_id || '', expires: x.expires_at ? new Date(x.expires_at).toISOString().slice(0, 10) : '', rotate: x.rotate_every_days ?? '', enabled: x.enabled }, fields: [...secretForm(x), { name: 'enabled', label: 'Activa', type: 'checkbox' }],
+  openEditor({ title: 'Política de ' + x.name, values: { ...x, params: Object.entries(x.params).map(([k, v]) => k + '=' + v).join('\n'), agent_ids: x.agent_ids.join('\n'), connector_id: x.connector_id || '', expires: x.expires_at ? new Date(x.expires_at).toISOString().slice(0, 10) : '', rotate: x.rotate_every_days ?? '', enabled: x.enabled }, fields: [...secretForm(x), { name: 'enabled', label: 'Activa', type: 'checkbox' }],
     onSave: (b) => api('vault/secrets/' + x.id, { method: 'PATCH', body: { name: b.name, description: b.description, level: b.level, scope: b.scope, project_id: b.scope === 'project' ? (x.project_id || projectId) : undefined, connector_id: b.connector_id || null, agent_ids: b.agent_ids.split('\n').map((a) => a.trim()).filter(Boolean), params: parseFields(b.params), enabled: b.enabled, expires_at: dateOrNull(b.expires), rotate_every_days: String(b.rotate).trim() ? Number(b.rotate) : null } }).then(renderVault) });
 }
 function rotateSecret(x) {
-  openEditor({ title: 'Rotar ' + x.name + ' (version ' + x.version + ' -> ' + (x.version + 1) + ')', values: {}, fields: [
-    { name: 'fields', label: 'Valores nuevos (campo=valor; solo los campos que cambian)', type: 'textarea', hint: 'No se muestran los valores actuales. Se conservan las ultimas 5 versiones por si hay que volver atras.' },
+  openEditor({ title: 'Rotar ' + x.name + ' (versión ' + x.version + ' -> ' + (x.version + 1) + ')', values: {}, fields: [
+    { name: 'fields', label: 'Valores nuevos (campo=valor; solo los campos que cambian)', type: 'textarea', hint: 'No se muestran los valores actuales. Se conservan las últimas 5 versiones por si hay que volver atras.' },
     { name: 'reason', label: 'Motivo (queda en el registro)' }],
     onSave: (b) => api('vault/secrets/' + x.id + '/value', { method: 'PUT', body: { fields: parseFields(b.fields), reason: b.reason } }).then(renderVault) });
 }
 async function testSecret(x) {
   try {
     const r = await api('vault/secrets/' + x.id + '/test', { method: 'POST' });
-    alert((r.ok === true ? 'FUNCIONA' : r.ok === false ? 'FALLA' : 'SIN PRUEBA') + '\n' + [r.status ? 'Respuesta HTTP ' + r.status : '', r.type ? 'Tipo de clave: ' + r.type : '', r.fingerprint ? 'Huella: ' + r.fingerprint : '', r.expires_in ? 'Token valido ' + r.expires_in + ' s' : '', r.scope ? 'Ambito: ' + r.scope : '', r.error || '', r.note || '', r.warning || ''].filter(Boolean).join('\n'));
+    alert((r.ok === true ? 'FUNCIONA' : r.ok === false ? 'FALLA' : 'SIN PRUEBA') + '\n' + [r.status ? 'Respuesta HTTP ' + r.status : '', r.type ? 'Tipo de clave: ' + r.type : '', r.fingerprint ? 'Huella: ' + r.fingerprint : '', r.expires_in ? 'Token válido ' + r.expires_in + ' s' : '', r.scope ? 'Ambito: ' + r.scope : '', r.error || '', r.note || '', r.warning || ''].filter(Boolean).join('\n'));
     renderVault();
   } catch (e) { fail(e); }
 }
@@ -1012,19 +1114,19 @@ async function authorizeSecret(x) {
   try {
     const r = await api('vault/secrets/' + x.id + '/oauth/start', { method: 'POST' });
     window.open(r.url, '_blank', 'noopener');
-    alert('Se ha abierto la pagina del proveedor para conceder el acceso. Cuando termines volveras a Teamit; recarga el panel para ver el estado.');
+    alert('Se ha abierto la página del proveedor para conceder el acceso. Cuando termines volveras a Teamit; recarga el panel para ver el estado.');
   } catch (e) { fail(e); }
 }
 async function revealSecret(x) {
   const reason = prompt('Motivo para ver el valor (queda en el registro):'); if (!reason) return;
   try { const r = await api('vault/secrets/' + x.id + '/reveal', { method: 'POST', body: { reason } }); alert(Object.entries(r.fields).map(([k, v]) => k + '=' + v).join('\n')); renderVault(); } catch (e) { fail(e); }
 }
-async function delSecret(x) { if (!confirm('Borrar la credencial ' + x.name + ' y todas sus versiones? Los agentes dejaran de recibirla.')) return; try { await api('vault/secrets/' + x.id, { method: 'DELETE' }); renderVault(); } catch (e) { fail(e); } }
+async function delSecret(x) { if (!confirm('Borrar la credencial ' + x.name + ' y todas sus versiones? Los agentes dejarán de recibirla.')) return; try { await api('vault/secrets/' + x.id, { method: 'DELETE' }); renderVault(); } catch (e) { fail(e); } }
 async function decideRequest(r, action) {
   const body = {};
   if (action === 'approve') {
     body.hours = Number(prompt('Horas de acceso (1-168):', '24')); if (!body.hours) return;
-    if (!r.secret_id) { const name = prompt('La peticion no apunta a una credencial existente. Nombre de la credencial a conceder:'); if (!name) return; const found = (await api('vault/secrets')).find((x) => x.name === name.trim().toLowerCase()); if (!found) { fail(new Error('No existe esa credencial')); return; } body.secret_id = found.id; }
+    if (!r.secret_id) { const name = prompt('La petición no apunta a una credencial existente. Nombre de la credencial a conceder:'); if (!name) return; const found = (await api('vault/secrets')).find((x) => x.name === name.trim().toLowerCase()); if (!found) { fail(new Error('No existe esa credencial')); return; } body.secret_id = found.id; }
   } else { body.note = prompt('Motivo (opcional):') || ''; }
   try { await api('vault/requests/' + r.id + '/' + action, { method: 'POST', body }); renderVault(); } catch (e) { fail(e); }
 }
@@ -1044,7 +1146,7 @@ async function renderStats() {
   const pr = projects.find((x) => x.id === projectId), spent = (st.by_project.find((x) => x.project_id === projectId) || {}).cost_usd || 0;
   if (pr && pr.budget_usd_month != null) box.append(el('div', {}, 'Presupuesto del proyecto: ' + usd(spent) + ' de ' + usd(pr.budget_usd_month), bar(spent, pr.budget_usd_month || 0.0001)));
   for (const a of st.by_agent.filter((x) => x.budget_usd_month != null)) box.append(el('div', {}, a.name + ': ' + usd(a.cost_usd) + ' de ' + usd(a.budget_usd_month), bar(a.cost_usd, a.budget_usd_month || 0.0001)));
-  box.append(el('p', { style: 'color:var(--muted)' }, 'Memoria: ' + st.memory.active + ' recuerdos activos, ' + st.memory.archived + ' archivados · Subagentes activos: ' + st.subagents.active + ' · Consultas entre agentes pendientes: ' + st.pending_consultas + ' · Proyectos pendientes de auditar: ' + st.audits.pending + ' · Riesgos altos/criticos abiertos: ' + st.audits.open_critical + ' · Aprobaciones pendientes: ' + st.approvals.pending + ' · SLA vencidos: ' + st.sla.overdue + ' (vencen en 24 h: ' + st.sla.due_soon + ')'));
+  box.append(el('p', { style: 'color:var(--muted)' }, 'Memoria: ' + st.memory.active + ' recuerdos activos, ' + st.memory.archived + ' archivados · Subagentes activos: ' + st.subagents.active + ' · Consultas entre agentes pendientes: ' + st.pending_consultas + ' · Proyectos pendientes de auditar: ' + st.audits.pending + ' · Riesgos altos/críticos abiertos: ' + st.audits.open_critical + ' · Aprobaciones pendientes: ' + st.approvals.pending + ' · SLA vencidos: ' + st.sla.overdue + ' (vencen en 24 h: ' + st.sla.due_soon + ')'));
 }
 async function renderEvents() {
   if (!me || me.role !== 'admin') return;
@@ -1059,7 +1161,7 @@ async function renderMemory() {
   const q = $('#memQ').value.trim(), archived = $('#memArchived').checked;
   const list = await api('memory?project_id=' + projectId + (q ? '&q=' + encodeURIComponent(q) : '&status=' + (archived ? 'archived' : 'active')));
   const box = $('#memory'); box.replaceChildren();
-  if (!list.length) box.append(el('p', {}, q ? 'Sin resultados.' : 'La memoria esta vacia: se ira llenando a medida que el equipo trabaje.'));
+  if (!list.length) box.append(el('p', {}, q ? 'Sin resultados.' : 'La memoria esta vacía: se ira llenando a medida que el equipo trabaje.'));
   for (const m of list) {
     box.append(el('div', { class: 'comment' },
       el('b', {}, '[' + m.kind + '] ' + m.title), el('small', { style: 'color:var(--muted)' }, '  confianza ' + m.confidence.toFixed(2) + ' · ' + (m.scope === 'global' ? 'global' : 'proyecto') + ' · ' + (m.author === 'humano' ? 'Persona' : agentName(m.author)) + ' · usada ' + m.uses + ' veces' + (m.pinned ? ' · fijada' : '')),
@@ -1107,8 +1209,8 @@ async function renderGraph() {
     if (n.type !== 'memory') grp.append(svgEl('text', { x: n.x + r + 3, y: n.y + 3, 'font-size': 10, fill: 'currentColor' }, n.label.slice(0, 22)));
     svg.append(grp);
   }
-  $('#legend').textContent = Object.entries(GNAME).map(([k, v]) => '● ' + v).join('   ') + '  (los recuerdos mas opacos tienen mas confianza)';
-  const l = $('#legend'); l.replaceChildren(...Object.entries(GNAME).map(([k, v]) => el('span', { style: `color:${GCOLOR[k]};margin-right:12px` }, '● ' + v)), document.createTextNode('Mas opaco = mas confianza.'));
+  $('#legend').textContent = Object.entries(GNAME).map(([k, v]) => '● ' + v).join('   ') + '  (los recuerdos más opacos tienen más confianza)';
+  const l = $('#legend'); l.replaceChildren(...Object.entries(GNAME).map(([k, v]) => el('span', { style: `color:${GCOLOR[k]};margin-right:12px` }, '● ' + v)), document.createTextNode('Más opaco = más confianza.'));
 }
 async function refreshLearning() {
   await Promise.all([renderApprovals(), renderAudit(), renderStats(), renderMemory(), renderGraph(), renderEvents()]);
@@ -1150,9 +1252,9 @@ $('#loginForm').addEventListener('submit', async (e) => {
 });
 $('#logout').addEventListener('click', async () => { await api('auth/logout', { method: 'POST' }).catch(() => {}); showLogin(); });
 $('#pwBtn').addEventListener('click', async () => {
-  const current = prompt('Contrasena actual'); if (!current) return;
-  const nw = prompt('Contrasena nueva (min. 12 caracteres)'); if (!nw) return;
-  try { await api('auth/password', { method: 'POST', body: { current, new: nw } }); alert('Contrasena cambiada. Se han cerrado tus otras sesiones.'); } catch (e) { fail(e); }
+  const current = prompt('Contraseña actual'); if (!current) return;
+  const nw = prompt('Contraseña nueva (min. 12 caracteres)'); if (!nw) return;
+  try { await api('auth/password', { method: 'POST', body: { current, new: nw } }); alert('Contraseña cambiada. Se han cerrado tus otras sesiones.'); } catch (e) { fail(e); }
 });
 async function renderUsers() {
   if (!me || me.role !== 'admin') return;
@@ -1162,12 +1264,12 @@ async function renderUsers() {
       el('option', { value: 'member', selected: u.role === 'member' }, 'Miembro'), el('option', { value: 'admin', selected: u.role === 'admin' }, 'Admin'));
     box.append(el('div', { class: 'row' }, el('b', {}, u.username), role,
       el('label', {}, el('input', { type: 'checkbox', checked: !u.disabled, onchange: (e) => patchUser(u.id, { disabled: !e.target.checked }) }), ' activo'),
-      el('button', { class: 'secondary', onclick: () => resetPw(u) }, 'Nueva contrasena'),
+      el('button', { class: 'secondary', onclick: () => resetPw(u) }, 'Nueva contraseña'),
       el('button', { class: 'secondary', onclick: () => delUser(u) }, 'Borrar')));
   }
 }
 async function patchUser(id, body) { try { await api('users/' + id, { method: 'PATCH', body }); } catch (e) { fail(e); } await renderUsers(); }
-async function resetPw(u) { const p = prompt('Nueva contrasena para ' + u.username + ' (min. 12 caracteres)'); if (p) await patchUser(u.id, { password: p }); }
+async function resetPw(u) { const p = prompt('Nueva contraseña para ' + u.username + ' (min. 12 caracteres)'); if (p) await patchUser(u.id, { password: p }); }
 async function delUser(u) { if (!confirm('Borrar el usuario ' + u.username + '?')) return; try { await api('users/' + u.id, { method: 'DELETE' }); } catch (e) { fail(e); } await renderUsers(); }
 $('#newUser').addEventListener('submit', async (e) => {
   e.preventDefault(); $('#error').textContent = '';
@@ -1298,6 +1400,7 @@ function route() {
   currentView = name;
   document.querySelectorAll('.view').forEach((v) => { v.hidden = v.dataset.view !== name; });
   document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === name));
+  const act = document.querySelector('[data-nav].active'); if (act && window.innerWidth <= 900) act.scrollIntoView({ block: 'nearest', inline: 'center' });
   syncNav();
   if (name === 'inicio') renderHome().catch(() => {});
   if (name === 'disenos') renderReviews().catch(failReview);

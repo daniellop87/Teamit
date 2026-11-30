@@ -232,7 +232,7 @@ test('alta de expertos: fuentes https, prompt con reglas y departamento expertos
   assert.equal(r.data.kind, 'expert');
   assert.equal(r.data.manager_id, 'it-manager');
   assert.equal(r.data.sources.length, 2);
-  assert.match(r.data.system_prompt, /documentacion oficial/);
+  assert.match(r.data.system_prompt, /documentaci[oó]n oficial/);
   assert.match(r.data.system_prompt, /postgresql\.org/);
   assert.equal((await call('POST', '/api/experts', { name: 'x', technology: 'y', sources: ['http://inseguro.com'] })).status, 400);
   assert.equal((await call('POST', '/api/experts', { name: 'x', technology: 'y', sources: ['no-url'] })).status, 400);
@@ -329,7 +329,7 @@ test('fallo del webhook: la solicitud se guarda y registra el error; se puede re
 test('agentes base: alta con rol, edicion de prompt y organigrama sin ciclos', async () => {
   const a = await call('POST', '/api/agents', { name: 'DBA', title: 'Administrador de bases de datos', department: 'infraestructura', manager_id: 'sysadmin', role: 'Administras bases de datos.' });
   assert.equal(a.status, 201);
-  assert.match(a.data.system_prompt, /supervision humana/); // hereda el preambulo de seguridad
+  assert.match(a.data.system_prompt, /supervisi[oó]n humana/); // hereda el preambulo de seguridad
   assert.match(a.data.system_prompt, /Administras bases de datos/);
   assert.equal(a.data.kind, 'core');
   const b = await call('POST', '/api/agents', { name: 'DBA Jr', title: 'Junior', department: 'infraestructura', manager_id: a.data.id, role: 'Ayudas.' });

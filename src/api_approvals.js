@@ -41,7 +41,7 @@ export async function approvalsApi({ db, req, res, url, user, parts, h, access, 
           h.jobs.enqueue(a.ticket_id, actor);
         } catch (err) {
           reopen(db, id); // si no se puede lanzar la ejecucion, no queda una aprobacion suelta
-          throw new ApprovalError(`No se pudo lanzar la ejecucion: ${err.message}`);
+          throw new ApprovalError(`No se pudo lanzar la ejecución: ${err.message}`);
         }
       }
       applyVerdict(db, a.ticket_id, true, actor); // el plan era bueno: refuerza lo aprendido
