@@ -4,21 +4,136 @@ Un equipo de IT completo hecho de agentes de IA. Parte de las ideas de [Papercli
 
 ## Qué hay en el MVP
 
-- **Equipo IT por defecto** (12 agentes, con jerarquía):
-  - Dirección y gestión: IT Manager, Service Desk Lead, Arquitecto, FinOps.
+- **Equipo IT por defecto** (10 agentes, con jerarquía):
+  - Dirección y gestión: IT Manager, Service Desk Lead.
   - Infraestructura y sistemas: Sysadmin, Redes, Admin Microsoft 365/Entra, Backups y Monitorización.
   - Seguridad y soporte: Analista de Seguridad, Soporte N1, Soporte N2, Documentación Técnica.
 - **Tickets** con prioridad, estado, agente asignado y comentarios.
 - **Ejecución**: un agente trabaja su ticket, deja el resultado como comentario y el ticket pasa a **Revisión**, donde decide una persona. Si el agente falla, el ticket queda **Bloqueado**.
 - **Latido opcional**: ejecuta solos los tickets en "Por hacer" (un ticket por agente y vuelta).
-- **Evaluación de diseños** (ver abajo).
-- **Panel web** con el organigrama, el tablero de tickets y la pantalla de evaluación.
+- **Panel web** con el organigrama y el tablero de tickets.
 
-Todavía no hay presupuestos por agente, aprobaciones formales, delegación automática entre agentes ni autenticación.
+- **Delegación**: un agente con equipo a cargo (p. ej. el IT Manager) puede cerrar su respuesta con un bloque ```` ```delegar ```` (array JSON) y Teamit crea subtickets en "Por hacer" para sus reportes directos (máx. 10 por ejecución y 2 niveles de profundidad).
 
-## Evaluación de diseños
+- **Proyectos independientes**: cada ticket pertenece a un proyecto (por defecto `General`) y los agentes trabajan en la subcarpeta del proyecto (`workdir`, relativa a `TEAMIT_WORKDIR` y nunca fuera de ella). Los subtickets heredan el proyecto.
+- **Conectores compartidos e individuales**: cada conector se configura con su alcance, `shared` (disponible en todos los proyectos) o `project` (solo en uno), y se puede cambiar o desactivar en cualquier momento. El agente solo ve en su prompt los conectores de su proyecto y solo recibe en su entorno los secretos de esos conectores. Un conector no guarda el secreto: guarda el **nombre** de la variable de entorno que lo contiene (`secret_env`).
 
-Pega cualquier diseño (texto, Markdown, Terraform, diagrama como código…) y cinco especialistas lo revisan en paralelo:
+- **Expertos por tecnología**: se añaden desde el panel o la API con su tecnología y una lista de **fuentes oficiales** (solo `https`). Su prompt les obliga a consultar la documentación oficial antes de responder, comprobar versión vigente, deprecaciones y avisos de seguridad, seguir las buenas prácticas del fabricante, citar URL y versión/fecha, y marcar como "no verificado" lo que no puedan contrastar. Con el runtime `claude` solo pueden leer la web en los dominios de sus fuentes (`WebFetch(domain:...)`), y buscar en general solo si se activa `web_search`. Cuelgan del IT Manager (o del responsable que se indique), que puede delegarles tickets. Con el runtime `mock` no consultan nada.
+- **Canal de mejoras para herramientas**: si un experto detecta algo que mejoraría una herramienta conectada (p. ej. tu herramienta de diseño), cierra su respuesta con un bloque ```` ```mejora ```` y Teamit registra una solicitud sobre ese conector. Solo puede apuntar a conectores visibles en el proyecto del ticket, y se descartan duplicados abiertos. El responsable de la herramienta las consume por API (`GET /api/connectors/:id/improvements`) o por **webhook**: si el conector tiene `config.improvements_webhook`, cada solicitud se envía por POST (con `Authorization: Bearer` si el conector tiene `secret_env`) y queda registrado si la entrega funcionó, con reintento manual.
+
+- **Autenticación**: el panel y la API exigen iniciar sesión. Dos roles: `admin` (configura proyectos, conectores, expertos y usuarios) y `member` (trabaja con tickets: crear, comentar, ejecutar, gestionar mejoras). Contraseñas con scrypt (mín. 12 caracteres), sesiones por cookie `HttpOnly` + `SameSite=Strict` (el token se guarda hasheado, caduca a los 7 días), bloqueo tras 5 intentos fallidos, comprobación de `Origin` contra CSRF y cabeceras de seguridad. Cambiar la contraseña, el rol o desactivar a un usuario cierra sus otras sesiones, y no se puede dejar el sistema sin administradores.
+
+- **Pantalla de configuración (admin)**: desde el panel se pueden crear, editar y borrar agentes (cargo, departamento, responsable y su prompt de sistema), editar expertos (tecnología, fuentes, búsqueda web), editar proyectos (descripción y carpeta de trabajo) y conectores (config JSON, webhook de mejoras, variable del secreto), además de gestionar usuarios. Se impide crear ciclos en el organigrama, borrar al responsable raíz o a agentes con equipo, tickets o ejecuciones. El runtime, el modo de permisos y el latido se muestran en solo lectura: se cambian con variables de entorno.
+
+### Fiabilidad y operación
+
+- **Cola de ejecuciones en segundo plano**: `POST /api/tickets/:id/run?async=1` encola y responde al instante (el panel usa este modo; sin `?async=1` se espera al resultado). La cola es **persistente** (tabla `jobs`), limita la concurrencia (`TEAMIT_CONCURRENCY`, 3 por defecto), ejecuta **como mucho un ticket por agente a la vez** y ordena por prioridad del ticket (urgente primero) y luego por llegada. Un trabajo que no puede empezar (auditoría pendiente, presupuesto agotado, agente retirado) falla con el motivo, sin tocar el ticket.
+- **Cancelar**: `POST /api/tickets/:id/cancel` descarta el trabajo en cola o **aborta al agente** si se está ejecutando (el ticket queda Bloqueado con la nota y el agente libre). El tiempo máximo por ejecución es `TEAMIT_RUN_TIMEOUT_MIN` (10).
+- **Recuperación de ejecuciones huérfanas**: si el servidor se cae o se reinicia a mitad de una ejecución, al arrancar (y en cada paso del latido) esas ejecuciones se marcan como falladas, su ticket pasa a **Bloqueado** con una nota —no se reintenta a ciegas para no gastar de nuevo— y, si era una consulta entre agentes, se avisa al ticket que esperaba. Los trabajos que estaban en cola se retoman. El apagado con `SIGINT`/`SIGTERM` es ordenado: aborta lo que corre y lo deja registrado como cancelado.
+- **Latido** (`TEAMIT_AUTORUN=1`): encola los tickets "Por hacer" que se pueden ejecutar y **no reintenta** durante 5 minutos un ticket cuyo último trabajo falló.
+- **Panel en vivo**: `GET /api/stream` (eventos del servidor) hace que el panel se actualice solo cuando cambia algo —otra persona, un agente o la cola— sin pisar lo que estés escribiendo. Muestra "en cola (posición n)" y "ejecutando" en cada ticket. (Los agentes devuelven su resultado al terminar: no hay texto en directo mientras piensan.)
+- **Copias de seguridad**: copia consistente en caliente (`VACUUM INTO`) **sin las sesiones abiertas**, con permisos `0600`. Automática al arrancar y cada 24 h en `data/backups` conservando las últimas 7 (`TEAMIT_BACKUP_EVERY_HOURS`, `TEAMIT_BACKUP_KEEP`, `TEAMIT_BACKUP_DIR`; `0` las desactiva) y descargable desde el panel o con `GET /api/backup` (solo admin, queda en el registro). **Contiene hashes de contraseñas y todos los datos: trátala como secreta.** Restaurar se hace con el servidor parado: `npm run user -- restore-db <fichero>` valida la copia, conserva la base anterior (`.antes-de-restaurar-<fecha>`) y no toca nada si la copia no es válida. También `npm run user -- backup-db [fichero]`.
+- `GET /api/health` (sin sesión) responde `{ok:true}` para supervisión.
+
+### Auditoría obligatoria de cada proyecto
+
+**Ningún proyecto trabaja hasta que se audita su origen.** Un proyecto nuevo nace `pendiente de auditoría` y sus agentes no ejecutan tickets normales (se pueden crear, pero no ejecutar) hasta que la auditoría inicial se completa o un administrador la exime **con motivo** (queda registrado). Los proyectos que ya existían quedan eximidos con el motivo "anterior a la auditoría obligatoria".
+
+- **Origen del proyecto**: cada proyecto indica si *ya existe* un entorno que auditar o si *parte de cero* (entonces se audita el origen: requisitos, alcance, restricciones, dependencias y riesgos), más unas notas (dominios, servidores, repositorios, proveedores...). Cuanto más se aporte, menos lagunas.
+- **Equipo de auditoría** (se crea solo): un **Coordinador de Auditoría** y siete auditores especializados: infraestructura y sistemas, redes, seguridad, identidad y Microsoft 365, copias y continuidad, documentación y origen, costes y licencias. Trabajan **siempre en solo lectura** (el modo `plan` se fuerza aunque el ajuste global sea más permisivo), siguen buenas prácticas reconocidas (CIS, NIST CSF, ISO 27001), y su enrutado de modelo sube un punto de complejidad.
+- **Flujo**: un administrador inicia la auditoría → se crea un ticket por área para su auditor (y uno de coordinación) → cada auditor entrega un resumen, **hallazgos con evidencia**, **lagunas** y **inventario** → una persona aprueba cada área → al aprobar la última, el coordinador consolida un informe (resumen ejecutivo, riesgos priorizados, lagunas, plan de actuación) → una persona lo aprueba y el proyecto queda **auditado** y se desbloquea. El coordinador no puede actuar ni cerrarse antes de tiempo.
+- **Integridad de los resultados**: un hallazgo **sin evidencia no cuenta como hallazgo**: se guarda como *laguna* (por verificar). Las consultas y subagentes que cuelgan de un ticket de auditoría también pueden trabajar durante ella. La línea base queda como recuerdo en la memoria del proyecto.
+- **Después**: cada hallazgo se puede aceptar, descartar, marcar como corregido o convertir en un **ticket de corrección**. Las auditorías **caducan** (aviso, no bloqueo) a los 180 días y se pueden repetir (versión 2, 3...), lo que vuelve a bloquear el trabajo normal mientras dura. Una auditoría en curso se puede cancelar.
+
+### Aprendizaje, memoria y coordinación
+
+- **Memoria en grafo**: los recuerdos (`hecho`, `leccion`, `procedimiento`, `decision`, `entidad`) son nodos enlazados entre sí (enlaces explícitos, automáticos por similitud y derivados de autor/etiquetas/habilidades/conectores). Antes de cada ejecución se recuperan los más útiles (relevancia × confianza × frescura, ampliados un salto por el grafo, con tope de tamaño) y se inyectan como **datos, no instrucciones**. Cada proyecto tiene su memoria aislada; la memoria **global** solo la crean los administradores. Los agentes solo escriben en la memoria de su proyecto, con confianza inicial 0,5; repetir un recuerdo lo refuerza en vez de duplicarlo, y se neutralizan los bloques ```` ``` ```` en lo almacenado.
+- **Cómo aprende**: la señal es el **veredicto humano**. Al cerrar un ticket tras revisión (`Aprobar`) se refuerzan los recuerdos usados, las habilidades ejercitadas y el nivel de modelo que se usó; al devolverlo de Revisión a Por hacer/Bloqueado (`Rehacer`) se debilitan. Un mantenimiento sin coste de modelo (cada 6 h con el latido) hace decaer lo que no se usa en 60 días y archiva lo dudoso (lo fijado no decae).
+- **Habilidades por agente**: declaradas por una persona (con nivel 0–1) o aprendidas cuando el agente dice qué ha ejercitado; su nivel sube o baja con los veredictos. El responsable las ve al delegar, para repartir mejor.
+- **Elección de modelo y esfuerzo**: por cada ejecución se puntúa la complejidad (prioridad, extensión, temas sensibles, experto, planificación, hilo largo, fallos previos, devoluciones, habilidad del agente) y se elige `haiku`, `sonnet` u `opus` y el esfuerzo (`low`/`medium`/`high`). La decisión y su motivo se guardan en cada ejecución. **Aprende**: si un nivel más barato acierta ≥85 % en ≥5 tareas parecidas se usa; si el actual acierta <50 % se escala. Un agente puede fijar su modelo y esfuerzo. `haiku` no recibe `--effort`. Los alias se pueden cambiar con `TEAMIT_MODEL_HAIKU/SONNET/OPUS`.
+- **Costes y presupuestos**: cada ejecución con el runtime `claude` registra tokens y coste reales (`--output-format json`) y recibe un tope duro (`--max-budget-usd`). Presupuesto mensual opcional por agente (incluye a sus subagentes), por proyecto y global (`TEAMIT_BUDGET_USD_MONTH`): por debajo del 20 % restante se limita a `sonnet`, por debajo del 5 % a `haiku`, y al agotarse no se ejecuta (el ticket queda como estaba y se avisa una vez en el registro).
+- **Agentes que hablan entre sí**: un agente puede enviar una **consulta** (crea un ticket para el destinatario; el origen espera y, cuando llega la respuesta, vuelve a *Por hacer* para continuar; si la consulta falla queda *Bloqueado*) o un **aviso** (se entrega en la siguiente ejecución del destinatario). Límites: 5 mensajes por respuesta, 3 consultas por ticket y 4 niveles de profundidad.
+- **Subagentes**: un responsable o un experto puede crear subagentes temporales con una tarea (máx. 2 por respuesta, 3 activos por creador, 15 en total; los subagentes no crean subagentes). Heredan siempre el preámbulo de seguridad, el modo de permisos y los conectores del proyecto, y no tienen herramientas web. Se retiran al cerrar sus tickets, a mano, o tras 7 días sin actividad.
+- **Control**: panel con gasto del mes, tokens, modelos usados y su tasa de acierto, barras de presupuesto, memoria, subagentes y consultas pendientes; **registro de actividad** (solo admin) de ejecuciones, delegaciones, mensajes, subagentes, memoria, veredictos y todos los cambios hechos por personas (sin cuerpos de petición, nunca secretos).
+
+Protocolo de bloques que un agente puede añadir al final de su respuesta (los bloques se quitan del comentario del ticket, pero la salida completa queda en la ejecución):
+
+| Bloque | Contenido | Quién |
+| --- | --- | --- |
+| `delegar` | `[{assignee_id, title, description, priority}]` | quien tenga equipo a cargo |
+| `memoria` | `[{kind, title, body, tags, relates}]` | todos |
+| `habilidades` | `["tema", ...]` | todos |
+| `mensaje` | `[{to, body, kind: consulta\|aviso, wait}]` | todos |
+| `subagente` | `[{name, role, skills, task:{title, description, priority}}]` | responsables y expertos |
+| `mejora` | `[{connector, title, description, rationale, sources, priority}]` | expertos |
+| `hallazgo` | `[{kind: finding\|gap, title, severity, evidence, recommendation}]` | auditores (solo tickets de auditoría) |
+| `inventario` | `[{category, name, details}]` | auditores (solo tickets de auditoría) |
+
+### Aislamiento de los agentes
+
+Dos capas, la primera siempre activa:
+
+1. **Entorno mínimo (siempre)**: el proceso del agente ya **no hereda el entorno del servidor**. Solo recibe una lista corta de nombres (`PATH`, `HOME`, `LANG`, proxies y certificados, `ANTHROPIC_*`/`CLAUDE_*` para la autenticación del modelo), nunca `TEAMIT_*`, y las credenciales que el vault decide para esa ejecución. (Antes heredaba todo, incluida la clave maestra del vault y la contraseña del administrador.)
+2. **Contenedor desechable (`TEAMIT_SANDBOX=docker` o `podman`)**: cada ejecución corre en un contenedor sin privilegios (usuario sin root, sin capacidades, `no-new-privileges`, sistema de ficheros de solo lectura, memoria/CPU/procesos limitados, sin socket de Docker) con la **carpeta del proyecto montada de solo lectura salvo que haya un plan aprobado**, y **sin red**: lo único que sale es un socket hacia un **proxy de salida** de Teamit que solo deja pasar los destinos autorizados (el modelo, los conectores y credenciales del proyecto, las fuentes de un experto y los "destinos de red permitidos" del proyecto), nunca metadatos de nube ni loopback, y registra cada conexión permitida o denegada. SSH sale por el mismo proxy. Un intento denegado genera el evento `egress_denied` y un aviso (puede delatar instrucciones inyectadas en un ticket o una web).
+
+**Las acciones aprobadas solo se ejecutan aisladas.** Sin contenedor, un plan aprobado se rechaza **antes de gastar la aprobación** (se puede reintentar al activar el aislamiento) salvo que se permita expresamente con `TEAMIT_ALLOW_UNSANDBOXED_ACTIONS=1` (no recomendado). Los valores de las credenciales viajan al contenedor por el entorno del cliente, nunca en la línea de comandos; los ficheros de credenciales se montan de solo lectura.
+
+Puesta en marcha y detalles en [`sandbox/README.md`](sandbox/README.md): `npm run sandbox:build` construye la imagen y **`npm run sandbox:check` ejecuta un autotest con contenedores reales** (no es root, sin capacidades, no ve el entorno del servidor ni el socket de Docker, sistema de ficheros y carpeta del proyecto de solo lectura, sin red ni DNS directos, el proxy deja pasar lo autorizado y bloquea lo demás y los metadatos de nube, y con un plan aprobado la carpeta es escribible). **Ejecútalo antes de dar acciones a ningún agente.**
+
+> Verificación: la construcción del comando (la validan además las pruebas con el cliente real de Docker), el proxy de salida (con servidores reales), la gestión de entorno, la política de acciones y el flujo completo (con un `docker` simulado que usa de verdad el socket del proxy) están probados. **No se ha podido ejecutar un contenedor real** en el entorno de desarrollo (no había demonio de Docker): la prueba de que el aislamiento funciona en tu máquina es `npm run sandbox:check`.
+
+### Vault de secretos (credenciales de los agentes)
+
+Almacén **independiente** de las credenciales que necesitan los agentes (tokens de API, usuario y contraseña, claves SSH, certificados, clientes OAuth, cadenas de conexión...). Vive en su propia carpeta (`data/vault/`), con **su propia base de datos, su propia clave y su propio registro de accesos**; la base principal no guarda ni una credencial y sus copias de seguridad tampoco las incluyen.
+
+- **Tipos de acceso**: `ssh` (clave y/o contraseña), `http_basic`, `api_key`, `web_login` (formulario HTML), `oauth_client`, `proxmox` (**interno**: solo lo usa el intermediario de máquinas virtuales, nunca se entrega a un agente), y los sencillos `token`, `password`, `ssh_key`, `certificate`, `connection_string` y `generic`. Cada credencial tiene **campos secretos** (cifrados, se tapan en cualquier salida) y **parámetros no secretos** (servidor, usuario, URL, ámbito...; sin cifrar y visibles, no se tapan). Las variables de entorno de los tipos con estructura se generan solas (prefijo = nombre en mayúsculas, p. ej. `ssh-sede` → `SSH_SEDE_...`):
+
+  | Tipo | Parámetros | Campos secretos | Variables que recibe el agente |
+  | --- | --- | --- | --- |
+  | `ssh` | `host`, `username` (obligatorios), `port`, `known_hosts` | `private_key` y/o `password`, `passphrase` | `_PRIVATE_KEY` y `_KNOWN_HOSTS` (**ficheros** 0600), `_PASSPHRASE`, `_PASSWORD`, `_HOST`, `_PORT`, `_USER` y `_SSH_ARGS` (`-i <clave> -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=<huellas> -o StrictHostKeyChecking=yes -p <puerto> usuario@host`: con `known_hosts` **exige verificar la huella del servidor**; sin él avisa y acepta la huella solo la primera vez) |
+  | `http_basic` | `username`, `url` | `password` | `_USERNAME`, `_PASSWORD`, `_AUTH_HEADER` (`Basic ...` ya calculada), `_URL` |
+  | `api_key` | `header` (`Authorization`), `scheme` (`Bearer`; vacío = sin esquema), `url` | `key` | `_KEY`, `_AUTH_HEADER_NAME`, `_AUTH_HEADER` |
+  | `web_login` | `login_url`, `username` (obligatorios), `username_field`, `password_field` | `password` | `_LOGIN_URL`, `_USERNAME`, `_PASSWORD`, `_USERNAME_FIELD`, `_PASSWORD_FIELD` |
+  | `oauth_client` | `token_url`, `scopes`, `audience`, `grant`, `inject`, `client_auth`, `public_client`, `auth_url`, `auth_params` | `client_id`, `client_secret`, `refresh_token` | con `inject=token`: `_ACCESS_TOKEN`, `_AUTH_HEADER` (`Bearer ...`), `_TOKEN_EXPIRES_AT`; con `client`: `_CLIENT_ID`, `_CLIENT_SECRET`; `both` las dos |
+
+  Los valores de `host`, `username` y los nombres de cabecera se validan estrictamente (sin espacios ni caracteres que permitan inyectar opciones en una línea de comandos), y las URL no pueden apuntar a metadatos de nube.
+- **OAuth**: con `inject=token` (por defecto si hay `token_url`) el agente **nunca recibe el secreto del cliente ni el refresh token**: el vault pide el token al proveedor, lo guarda **solo en memoria**, lo reutiliza mientras valga, lo renueva antes de que caduque (una sola petición aunque haya varias ejecuciones a la vez) y lo **tapa** en las salidas. Admite tres `grant`: `client_credentials` (aplicación, p. ej. Microsoft Graph con `scopes=https://graph.microsoft.com/.default`), `refresh_token` (si el proveedor **rota** el refresh token, se guarda el nuevo como versión nueva) y `authorization_code` (**con consentimiento y PKCE**: en el panel, "Autorizar" abre la página del proveedor; al volver, Teamit canjea el código y guarda el refresh token cifrado). Necesita `TEAMIT_PUBLIC_URL` (la dirección del panel, a la que el proveedor devuelve al usuario: `.../api/vault/oauth/callback`). Esa vuelta llega sin sesión (el navegador viene de otro sitio), así que la protege un `state` secreto, de un solo uso, que caduca a los 10 minutos y está ligado a quien inició el proceso; la página de respuesta no refleja nada de lo recibido. Los servidores de tokens deben ser `https`, no se siguen redirecciones y los errores del proveedor no se repiten (solo su código).
+- **Probar una credencial** (botón **Probar** o `POST /api/vault/secrets/:id/test`; nunca devuelve secretos): SSH valida la clave y da su **tipo y huella** (PEM, PKCS#8 con frase de paso y formato OpenSSH, sin herramientas externas; de una clave OpenSSH *cifrada* no se puede comprobar la frase de paso y lo dice); HTTP Basic y clave de API hacen una petición a su `url` con la cabecera (solo por `https`) y dicen si responde bien o rechaza; el login web comprueba que la página responde sin enviar credenciales; OAuth pide un token de verdad.
+- **Cifrado**: de sobre (AES-256-GCM). Cada versión de cada secreto tiene su propia clave de datos, protegida por la **clave maestra**; el id y la versión viajan como datos autenticados, así que un valor cifrado no se puede mover a otro secreto ni manipular sin que se detecte. La clave maestra sale de `TEAMIT_VAULT_KEY` (base64 de 32 bytes), de `TEAMIT_VAULT_KEY_FILE` o, si no hay ninguna, se genera en `data/vault/vault.key` (0600) con un aviso. **Guárdala además FUERA del servidor**: sin ella nadie puede leer el vault, tampoco tú. Una clave equivocada impide abrirlo en vez de fallar en silencio. Se puede cambiar con `npm run user -- vault-rotate-key` (reenvuelve las claves de datos; los valores no se descifran).
+- **Cómo acceden los agentes**: nunca ven los valores en el prompt (solo los **nombres** de las variables). En cada ejecución, el vault decide qué credenciales recibe y las entrega como **variables de entorno** del proceso del agente (las claves y certificados, como **ficheros 0600 temporales** que se borran al terminar; las variables llevan la ruta). Reglas: el secreto debe estar activo y no caducado; ámbito (global o el mismo proyecto); si está ligado a un **conector**, solo cuando ese conector está disponible; si tiene **lista de agentes**, solo esos; y **nivel**: las credenciales de **escritura solo llegan en ejecuciones con plan aprobado**, así que durante el modo solo lectura (y en las auditorías) un agente no puede modificar nada con ellas aunque quisiera. Si dos secretos usan la misma variable gana el más específico. Hay una lista de variables reservadas que ningún secreto puede usar (`PATH`, `LD_*`, `NODE_*`, `ANTHROPIC_*`, proxies...).
+- **Protección de la salida**: todo lo que escribe el agente (comentarios, salida de la ejecución, memoria, hallazgos, mensajes de error) pasa por un filtro que **tapa los valores** de las credenciales de esa ejecución —tal cual, escapados para JSON, en base64, codificados como URL y línea a línea en las claves PEM— antes de guardarse o interpretarse. Cada ejecución anota qué credenciales usó (nombre y versión, nunca valores).
+- **Peticiones de acceso**: un agente al que le falta una credencial la pide con un bloque `acceso`; un administrador la **concede por horas** (concesión temporal para ese agente y proyecto) o la rechaza. Pedir no concede nada.
+- **Gestión** (solo administradores, también para consultar metadatos): alta, política, **rotación** (versiones; se conservan 5 y se puede volver atrás), caducidad y "rotar cada N días", desactivar y borrar. **Ver un valor está desactivado** (`TEAMIT_VAULT_ALLOW_REVEAL=1` lo activa; exige motivo, tiene límite de ritmo y queda en el registro): para cambiar un valor se rota. La API nunca devuelve valores. Los identificadores que no son secretos (tenant, usuario, URL) van en la configuración del conector, no en el vault (los valores de menos de 6 caracteres se rechazan).
+- **Registro de accesos propio** (`/api/vault/audit`): creación, rotación, uso (agente, ticket, ejecución y modo), rechazos, concesiones, peticiones. El vigilante avisa (una vez al día, por webhook si está configurado) de credenciales **caducadas, a punto de caducar o sin rotar**, y de las peticiones de los agentes.
+- **Qué NO hace** (conviene saberlo): los valores que reciben las ejecuciones están en el entorno del proceso del agente, así que un agente en **modo acción** podría leerlos y usarlos —para eso están los planes aprobados, el nivel lectura/escritura y los permisos mínimos por credencial—; y el filtro de salida es una red de seguridad, no una garantía contra un valor transformado de forma imprevista. Para aislamiento fuerte hará falta ejecutar los agentes en contenedores o máquinas desechables, y mejor aún un intermediario que haga las llamadas con la credencial sin entregársela. El vault protege los valores **en reposo y en las copias de seguridad**, no frente a quien controle el servidor y su clave.
+- **Copias**: `npm run user -- vault-backup [fichero]` (cifrada; guarda la clave aparte). Los conectores con `secret_env` (variable de entorno del servidor) siguen funcionando, pero lo recomendable es pasarlos al vault.
+
+### Máquinas virtuales de los agentes (Proxmox)
+
+Los agentes pueden **crear y usar máquinas Linux o Windows en tu Proxmox** cuando las necesitan, de forma autónoma pero **dentro de una política por proyecto**: plantillas permitidas, tamaño máximo, red aislada, cuotas (máquinas, CPU, memoria, creaciones por ejecución y por día, comandos por ejecución), caducidad automática y aprobación humana para lo que la exija (Windows por defecto). El agente **nunca tiene el token de Proxmox**: usa la orden `tvm` contra un intermediario local con un token por ejecución; Teamit usa la credencial (tipo `proxmox`, solo interna) y aplica la política. Los comandos van por el agente invitado de QEMU (PowerShell en Windows), cada máquina y cada comando quedan registrados (con credenciales tapadas), solo se destruyen máquinas del pool de Teamit y un barrendero elimina las caducadas y las creaciones a medias. Guía completa de preparación de Proxmox, permisos mínimos, plantillas y límites: [`docs/proxmox.md`](docs/proxmox.md). **`npm run proxmox:check -- <proyecto> --create-test` comprueba tu instalación de verdad** (el desarrollo se probó contra un Proxmox simulado, no uno real).
+
+### Avisos, SLA y vigilancia
+
+- **Notificaciones por webhook** (`TEAMIT_NOTIFY_WEBHOOK_URL`): el JSON lleva `text` y `content`, así que sirve para Slack, Teams, Mattermost y Discord. Por defecto avisa de: aprobaciones pendientes, ejecuciones interrumpidas, presupuesto agotado, auditorías completadas, hallazgos **críticos o altos**, SLA vencidos, ejecuciones fallidas, trabajos que no pudieron empezar y 5 intentos de acceso fallidos seguidos para un usuario (`TEAMIT_NOTIFY_EVENTS` elige otros; `TEAMIT_PUBLIC_URL` añade el enlace al panel). Nunca incluye planes, comentarios, secretos ni contraseñas: solo títulos, proyectos y motivos breves. Máximo 30 avisos por 10 minutos (el exceso se resume), sin repetir el mismo en 5 minutos, sin seguir redirecciones; la URL (suele llevar un token) no se muestra en el panel. Hay un botón **Enviar prueba** en el panel (admin).
+- **Fechas límite y SLA**: cada ticket puede tener fecha límite (`due_at`, fecha ISO o milisegundos; se edita en el ticket). Con `TEAMIT_SLA_HOURS="urgent:4,high:24,medium:72,low:168"` los tickets nuevos reciben una fecha según su prioridad (sin la variable no hay SLA por defecto). Cuando una fecha vence, el ticket se marca **una sola vez** (comentario, evento y aviso); si se amplía la fecha vuelve a vigilarse. El panel muestra "SLA vencido" y los vencidos y próximos a vencer en Control.
+- **Vigilante siempre activo** (cada 60 s, `TEAMIT_WATCHDOG_MS`), con o sin latido: recupera ejecuciones huérfanas, marca los SLA vencidos y hace el mantenimiento de memoria y subagentes cada 6 h.
+- **Endurecimiento**: el flujo en vivo se corta cuando la sesión deja de ser válida; los webhooks (de mejoras y de avisos) no pueden apuntar a metadatos de nube ni a direcciones link-local (incluidas las disfrazadas de número), no siguen redirecciones y no reciben una credencial por `http` salvo en loopback; las pruebas comprueban que el JavaScript del panel compila y que no se inserta HTML con datos (`innerHTML`). Hay una integración continua en `.github/workflows/test.yml` que ejecuta `npm test`.
+
+### Aprobación humana antes de actuar
+
+**Un agente nunca sale del modo solo lectura (`plan`) sin una aprobación humana registrada, de un plan concreto y de un solo uso.**
+
+- Cada proyecto tiene el ajuste **`allow_actions`** (solo administradores, desactivado por defecto). Sin él, los agentes solo leen y proponen, siempre.
+- Con él, toda ejecución de un ticket de trabajo empieza en modo `plan`: el agente describe **exactamente** qué haría (comandos, ficheros, orden, riesgo de cada paso y cómo revertirlo) y eso queda como una **aprobación pendiente** (avisa en el panel, en el flujo en vivo y en el registro).
+- Un **administrador o el responsable del proyecto** la **aprueba** (se lanza una segunda ejecución con el modo de actuación, `TEAMIT_ACTION_MODE`, que recibe el plan aprobado y solo puede ejecutar eso), la **rechaza con motivo** (el ticket vuelve a "Por hacer" con el motivo y el sistema lo cuenta como veredicto negativo) o, ya aprobada, la **revoca** antes de usarse.
+- La aprobación es **de un solo uso** (se gasta al empezar a actuar aunque la ejecución falle), **caduca** (`TEAMIT_APPROVAL_TTL_HOURS`, 24 h) y **deja de valer** si el título o la descripción del ticket cambian, si el plan guardado no coincide con su huella, si el proyecto desactiva las acciones o si el ticket se cierra o se devuelve. Un plan nuevo anula el anterior.
+- Quedan fuera (siempre en solo lectura): las **auditorías**, las **consultas entre agentes** y los proyectos sin `allow_actions`. Las tareas delegadas o de subagentes piden su propia aprobación.
+- Cada ejecución guarda su modo (`plan`/`act`) y la aprobación usada; el registro de actividad anota quién aprobó qué plan.
+- **Cambio importante**: `TEAMIT_PERMISSION_MODE` ya no se usa. Antes un valor distinto de `plan` daba permisos a todos los agentes; ahora solo se actúa con aprobación y en proyectos que lo permitan.
+
+### Evaluación de diseños
+
+Pega cualquier diseño (texto, Markdown, Terraform, diagrama como código…) y cinco especialistas lo revisan en paralelo, en solo lectura:
 
 | Dimensión | Agente | Peso |
 | --- | --- | --- |
@@ -28,16 +143,18 @@ Pega cualquier diseño (texto, Markdown, Terraform, diagrama como código…) y 
 | Fiabilidad y continuidad (SPOF, backups, RTO/RPO, monitorización) | Backups y Monitorización | 15 |
 | Infraestructura y redes (SO, dimensionado, red, identidad, IaC) | Sysadmin | 15 |
 
-Cómo se llega al veredicto:
+Arquitecto y FinOps se crean solos al arrancar (cuelgan del IT Manager), igual que el equipo de auditoría.
 
-1. **Escáner de reglas** (sin modelo): detecta servicios de administración abiertos a internet, credenciales por defecto, secretos en claro, protocolos sin cifrar, software sin soporte, puntos únicos de fallo, y ausencias (copias, monitorización, identidad, cifrado, costes). Respeta negaciones como "no se expone SSH".
-2. **Agentes especialistas**: cada uno recibe su lista de comprobaciones, los hallazgos automáticos de su dimensión y devuelve un JSON validado (puntuación, hallazgos con severidad y recomendación; el de coste, además, un rango mensual con supuestos). Si un agente falla o no devuelve JSON válido, esa dimensión queda "no evaluada".
-3. **Consolidación determinista** (no la decide ningún modelo): un hallazgo crítico limita la dimensión a 40 puntos y uno alto a 70. Veredicto **Rechazado** con cualquier crítico o menos de 50 puntos; **Aprobado con cambios** con cualquier hallazgo alto, menos de 80 puntos o evaluación incompleta; **Aprobado** en el resto. Si el coste supera el presupuesto, se añade un hallazgo.
-4. **Resumen ejecutivo** redactado por el IT Manager, y un **informe Markdown** (`/api/reviews/:id/report.md`) sin título repetido ni líneas separadoras, listo para pegar en BookStack.
+1. **Escáner de reglas** (sin modelo): servicios de administración abiertos a internet, credenciales por defecto, secretos en claro, protocolos sin cifrar, software sin soporte, puntos únicos de fallo y ausencias (copias, monitorización, identidad, cifrado, costes). Respeta negaciones como "no se expone SSH".
+2. **Agentes especialistas**: cada uno recibe su lista de comprobaciones y los hallazgos automáticos de su dimensión, y devuelve un JSON validado (como mucho 8 hallazgos, sin repetir los de otras dimensiones). El de coste da un rango mensual con supuestos; no consulta precios en vivo. Si un agente falla o no devuelve JSON válido, su dimensión queda "no evaluada".
+3. **Veredicto determinista** (no lo decide ningún modelo): un hallazgo crítico limita su dimensión a 40 puntos y uno alto a 70. **Rechazado** con cualquier crítico o menos de 50 puntos; **Aprobado con cambios** con cualquier alto, menos de 80 o evaluación incompleta; **Aprobado** en el resto. Si el coste supera el presupuesto indicado, se añade un hallazgo.
+4. **Resumen ejecutivo** del IT Manager (si no puede redactarlo, se genera uno automático y se guarda el motivo) e **informe Markdown** sin título repetido ni líneas separadoras, listo para BookStack.
 
-Seguridad de la propia evaluación: el diseño se entrega a los agentes como datos dentro de un delimitador aleatorio por prompt, con la orden de ignorar instrucciones incrustadas, y los agentes van en modo `plan` (solo leen). Aun así, un diseño hostil podría sesgar a un agente; por eso el veredicto sale de reglas y límites en código, no de lo que diga el modelo, y las reglas automáticas se aplican igualmente.
+Seguridad y gasto: los agentes van siempre en modo `plan`, sin herramientas y desde una carpeta vacía (`.teamit-review` dentro de `TEAMIT_WORKDIR`), así que no ven el repositorio ni los datos del servidor; con `TEAMIT_SANDBOX` activo corren además en contenedor. El diseño se les entrega como datos dentro de un delimitador aleatorio por prompt. Cada llamada respeta el presupuesto del agente, del proyecto y el global, y su gasto cuenta en esos mismos presupuestos (`review_costs`). Una evaluación la ven los administradores, su autor y los miembros de su proyecto (si se asigna a uno); para el resto no existe (404). Máximo 2 evaluaciones simultáneas; cada una son 6 llamadas al modelo.
 
-Límites: solo texto (no imágenes ni PDF), un máximo de 2 evaluaciones simultáneas, y cada evaluación consume 6 llamadas al modelo. Las estimaciones de coste son rangos con supuestos, no presupuestos cerrados: los precios cambian y los agentes no consultan catálogos en vivo.
+### Permisos por proyecto
+
+Los administradores ven y gestionan todo. Un **miembro** solo ve y trabaja en los proyectos en los que está asignado (rol `member` o `manager`); lo demás responde como si no existiera (404), incluidos tickets, memoria, conectores de proyecto, mejoras, hallazgos, inventario, trabajos, aprobaciones, grafo, estadísticas y los avisos en vivo. Los **conectores compartidos**, los **agentes**, los **expertos** y la **memoria global** son visibles para todos (solo un administrador cambia lo global). El **responsable** (`manager`) además aprueba o rechaza las acciones de los agentes. Un usuario nuevo no ve ningún proyecto hasta que se le asigna uno (desde el editor del proyecto o al crearlo); al actualizar, los miembros que ya existían conservan el acceso a los proyectos que ya existían.
 
 ## Uso
 
@@ -47,6 +164,15 @@ Requiere Node 22.13 o superior. No tiene dependencias.
 npm start            # http://127.0.0.1:3000, runtime "mock" (no gasta tokens)
 npm test
 ```
+
+**Primer acceso**: al arrancar sin usuarios se crea el administrador `admin` con una contraseña aleatoria que se imprime **una sola vez** en la consola. Para elegirla tú: `TEAMIT_ADMIN_USER` y `TEAMIT_ADMIN_PASSWORD` (solo se usan si no hay usuarios). Más usuarios: desde el panel (admin) o por línea de comandos:
+
+```bash
+npm run user -- create-user ana admin     # la contraseña sale de TEAMIT_NEW_PASSWORD o se genera
+npm run user -- set-password ana          # recuperar un acceso perdido (cierra sus sesiones)
+```
+
+Si sirves el panel por HTTPS (recomendado en cuanto salga de tu máquina), arranca con `TEAMIT_COOKIE_SECURE=1`.
 
 Para usar agentes reales con Claude Code:
 
@@ -58,29 +184,159 @@ TEAMIT_RUNTIME=claude npm start
 
 | Variable | Por defecto | Qué hace |
 | --- | --- | --- |
-| `PORT` / `HOST` | `3000` / `127.0.0.1` | Dónde escucha. El panel no tiene login: no lo expongas. |
+| `PORT` / `HOST` | `3000` / `127.0.0.1` | Dónde escucha. Exige login, pero no lo expongas sin HTTPS. |
 | `TEAMIT_DB` | `data/teamit.db` | Fichero SQLite. |
 | `TEAMIT_RUNTIME` | `mock` | `mock` o `claude`. |
-| `TEAMIT_PERMISSION_MODE` | `plan` | Modo de permisos de Claude Code. En `plan` los agentes solo leen y proponen. |
+| `TEAMIT_ACTION_MODE` | `acceptEdits` | Modo de permisos de Claude Code con el que se ejecuta un plan **aprobado** (`acceptEdits`, `auto`, `dontAsk`, `bypassPermissions`). Sin aprobación, siempre `plan`. |
+| `TEAMIT_APPROVAL_TTL_HOURS` | `24` | Horas de validez de una aprobación. |
 | `TEAMIT_WORKDIR` | directorio actual | Carpeta desde la que trabajan los agentes. |
 | `TEAMIT_CLAUDE_BIN` | `claude` | Ejecutable de Claude Code. |
+| `TEAMIT_ADMIN_USER` / `TEAMIT_ADMIN_PASSWORD` | `admin` / aleatoria | Primer administrador (solo si no hay usuarios). |
+| `TEAMIT_SANDBOX` / `TEAMIT_SANDBOX_IMAGE` / `TEAMIT_SANDBOX_NETWORK` | `none` / `teamit-agent:latest` / `proxy` | Aislamiento de los agentes (`none`, `docker`, `podman`), imagen y red (`proxy`, `none`, `open`). Más límites y opciones en `sandbox/README.md`. |
+| `TEAMIT_ALLOW_UNSANDBOXED_ACTIONS` | desactivado | Permite ejecutar acciones aprobadas sin contenedor (no recomendado). |
+| `TEAMIT_SANDBOX_ALLOW_HOSTS` / `TEAMIT_SANDBOX_PASS_ENV` | vacío | Destinos de red extra para todos los proyectos; nombres extra del entorno que sí pasan al agente. |
+| `TEAMIT_VAULT_KEY` / `TEAMIT_VAULT_KEY_FILE` / `TEAMIT_VAULT_DIR` / `TEAMIT_VAULT_DB` | fichero `data/vault/vault.key` | Clave maestra del vault (base64 de 32 bytes), ruta de su fichero, carpeta y base del vault. |
+| `TEAMIT_PUBLIC_URL` | vacío | Dirección pública del panel (enlaces de los avisos y vuelta del proveedor en OAuth con consentimiento). |
+| `TEAMIT_VAULT_ALLOW_REVEAL` | desactivado | Con `1`, un administrador puede ver un valor (con motivo, limitado y auditado). |
+| `TEAMIT_NOTIFY_WEBHOOK_URL` / `TEAMIT_NOTIFY_EVENTS` / `TEAMIT_PUBLIC_URL` | desactivado | Avisos por webhook, qué eventos (lista separada por comas) y enlace al panel. |
+| `TEAMIT_SLA_HOURS` | sin SLA | Horas de SLA por prioridad, p. ej. `urgent:4,high:24,medium:72,low:168`. |
+| `TEAMIT_WATCHDOG_MS` | `60000` | Cada cuánto se ejecuta el vigilante. |
+| `TEAMIT_CONCURRENCY` | `3` | Ejecuciones simultáneas máximas de la cola. |
+| `TEAMIT_RUN_TIMEOUT_MIN` | `10` | Tiempo máximo de una ejecución, en minutos. |
+| `TEAMIT_BACKUP_EVERY_HOURS` / `TEAMIT_BACKUP_KEEP` / `TEAMIT_BACKUP_DIR` | `24` / `7` / `data/backups` | Copias automáticas (0 horas = desactivadas). |
+| `TEAMIT_REQUIRE_AUDIT` | activado | Con `0` se desactiva la puerta de auditoría (solo para pruebas o migraciones; para casos concretos usa la exención con motivo). |
+| `TEAMIT_AUDIT_MAX_AGE_DAYS` | `180` | Días tras los que una auditoría se considera caducada. |
+| `TEAMIT_BUDGET_USD_MONTH` | sin límite | Presupuesto mensual global en USD. |
+| `TEAMIT_RUN_MAX_USD` | `1` | Tope de gasto por ejecución (se reduce si queda menos presupuesto). |
+| `TEAMIT_REVIEW_CALL_MAX_USD` | `1` | Tope de gasto por llamada de la evaluación de diseños (6 llamadas por evaluación). |
+| `TEAMIT_REVIEW_MODEL` | modelo por defecto | Modelo para la evaluación de diseños. |
+| `TEAMIT_MODEL_HAIKU` / `_SONNET` / `_OPUS` | alias del mismo nombre | Modelo real que usa cada nivel. |
+| `TEAMIT_MAX_SUBAGENTS` / `TEAMIT_MAX_SUBAGENTS_TOTAL` | `3` / `15` | Subagentes activos por creador / en total. |
+| `TEAMIT_COOKIE_SECURE` | desactivado | Con `1`, la cookie de sesión solo viaja por HTTPS. |
 | `TEAMIT_AUTORUN` | desactivado | Con `1`, activa el latido. |
 | `TEAMIT_HEARTBEAT_MS` | `30000` | Intervalo del latido. |
 
 ## API
 
+Todas las rutas (salvo `POST /api/auth/login`) exigen sesión. Autenticación: `POST /api/auth/login` (`username`, `password`), `POST /api/auth/logout`, `GET /api/auth/me`, `POST /api/auth/password` (`current`, `new`). Usuarios (solo admin): `GET/POST /api/users`, `PATCH/DELETE /api/users/:id`. Las rutas de proyectos, conectores y expertos que modifican datos son solo para admin.
+
 | Método y ruta | Descripción |
 | --- | --- |
-| `GET /api/agents` | Equipo completo. |
+| `GET /api/agents` | Equipo completo. Solo admin: `POST /api/agents` (`name`, `title`, `department`, `manager_id`, `role` o `system_prompt`), `PATCH`/`DELETE /api/agents/:id`. |
+| `GET /api/settings` | Resumen del entorno (solo lectura, solo admin). |
 | `GET /api/tickets` | Lista de tickets. |
 | `POST /api/tickets` | Crea un ticket (`title`, `description`, `priority`, `assignee_id`). Con agente va a "todo", sin agente a "backlog". |
-| `GET /api/tickets/:id` | Ticket con comentarios y ejecuciones. |
+| `GET /api/tickets/:id` | Ticket con comentarios, ejecuciones y subtickets. |
 | `PATCH /api/tickets/:id` | Cambia título, descripción, estado, prioridad o agente. |
 | `POST /api/tickets/:id/comments` | Añade un comentario. |
 | `POST /api/tickets/:id/run` | Ejecuta el ticket con su agente. |
-| `POST /api/reviews` | Lanza una evaluación (`title`, `content`, `budget_monthly`, `currency`, `context_notes`). Responde 202 y trabaja en segundo plano. |
-| `GET /api/reviews` / `GET /api/reviews/:id` | Lista y detalle (dimensiones, hallazgos, coste, veredicto). |
+
+### Proyectos y conectores
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET/POST /api/projects`, `GET/PATCH /api/projects/:id` | Proyectos (`name`, `description`, `workdir`). |
+| `GET /api/projects/:id/connectors` | Conectores efectivos del proyecto: compartidos + propios, solo activos. |
+| `GET/POST /api/connectors` | Lista (`?project_id=` filtra) y alta. Campos: `name`, `type`, `scope` (`shared`\|`project`), `project_id`, `config` (JSON sin secretos), `secret_env`, `enabled`. |
+| `GET/PATCH/DELETE /api/connectors/:id` | Cambiar alcance, config o activarlo/desactivarlo; borrar. |
+| `GET /api/tickets?project_id=` | Tickets de un proyecto. `POST /api/tickets` acepta `project_id`. |
+
+### Expertos y mejoras
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET/POST /api/experts`, `GET/PATCH/DELETE /api/experts/:id` | Expertos (`name`, `technology`, `sources`, `web_search`, `manager_id`). |
+| `GET /api/improvements` | Solicitudes de mejora; filtros `connector_id`, `project_id`, `status`. |
+| `POST /api/improvements` | Solicitud de una persona (`connector_id`, `title`, `description`, `rationale`, `sources`, `priority`). |
+| `PATCH /api/improvements/:id` | Cambia el estado: `open`, `accepted`, `rejected`, `done`. |
+| `POST /api/improvements/:id/deliver` | Reintenta la entrega al webhook del conector. |
+| `GET /api/connectors/:id/improvements` | Bandeja de una herramienta concreta. |
+
+### Aprobaciones y acceso
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET /api/approvals` | Aprobaciones (`status`, `project_id`, `ticket_id`), con vista previa del plan. `GET /api/approvals/:id` trae el plan completo. |
+| `POST /api/approvals/:id/approve` (`{note, run}`) · `/reject` (`{reason}`) · `/revoke` | Decidir (administrador o responsable del proyecto). Aprobar lanza la ejecución salvo `run: false`. |
+| `GET/PUT /api/projects/:id/members` | Quién tiene acceso (`[{username, role: member\|manager}]`); PUT sustituye la lista (solo admin). |
+
+Los proyectos aceptan `allow_actions` y `egress_allow` (lista de destinos de red que se autorizan a sus agentes aislados). `GET /api/projects` devuelve `my_role`, y `GET /api/auth/me` los proyectos accesibles.
+
+### Vault (solo administradores)
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET /api/vault/status` | Estado: clave (origen e id), nº de secretos, caducados, a punto de caducar, sin rotar, peticiones pendientes y avisos. |
+| `GET/POST /api/vault/secrets` · `GET/PATCH/DELETE /api/vault/secrets/:id` | Metadatos, parámetros y política (nunca valores). El alta lleva `fields` (secretos) y `params` (no secretos); `env_map` solo en tipos libres. |
+| `POST /api/vault/secrets/:id/test` · `POST .../oauth/start` | Probar la credencial; iniciar la autorización OAuth con consentimiento (devuelve la dirección del proveedor). |
+| `GET /api/vault/oauth/callback` | Vuelta del proveedor (sin sesión; protegida por el `state`). |
+| `PUT /api/vault/secrets/:id/value` · `POST .../rollback` · `POST .../reveal` | Rotar (nueva versión), volver a una versión anterior, ver el valor (desactivado por defecto). |
+| `GET /api/vault/requests` · `POST /api/vault/requests/:id/approve` \| `reject` | Peticiones de acceso de los agentes; aprobar concede por `hours`. |
+| `GET /api/vault/grants` · `DELETE /api/vault/grants/:id` | Concesiones temporales vigentes y su revocación. |
+| `GET /api/vault/audit` | Registro de accesos del vault. |
+
+### Máquinas virtuales
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET /api/vms?project_id=&status=` · `GET /api/vms/pending` · `GET /api/vms/:id` | Máquinas (solo de tus proyectos), peticiones pendientes de aprobación, detalle con los últimos comandos. |
+| `POST /api/vms/:id/approve` \| `reject` \| `destroy` \| `extend` | Decisiones (administrador o responsable del proyecto). |
+| `GET/PUT /api/projects/:id/vm-policy` | Ver / fijar la política de máquinas (fijar: solo administradores). |
+| `POST /api/projects/:id/vm-policy/test` | Comprobar la conexión con Proxmox y la política (solo administradores). |
+
+### Avisos
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `POST /api/notifications/test` | Envía un mensaje de prueba al canal de avisos (solo admin). |
+
+Los tickets aceptan `due_at` al crearse y editarse (`null` la quita) y devuelven `sla_breached_at`.
+
+### Cola y operación
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `POST /api/tickets/:id/run?async=1` | Encola la ejecución (202 con el trabajo; si ya hay uno activo lo devuelve con `existing: true`). |
+| `POST /api/tickets/:id/cancel` | Cancela el trabajo en cola o aborta la ejecución en curso. |
+| `GET /api/jobs`, `GET /api/jobs/:id` | Trabajos de la cola (`status`, `ticket_id`, `limit`). |
+| `GET /api/stream` | Flujo de eventos (SSE) para que los paneles se actualicen solos. |
+| `GET /api/backup` | Descarga una copia de la base (solo admin). |
+| `GET /api/health` | Comprobación de salud, sin sesión. |
+
+### Evaluación de diseños
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `POST /api/reviews` | Lanza una evaluación (`title`, `content`, opcionales `project_id`, `budget_monthly`, `currency`, `context_notes`). Responde 202 y trabaja en segundo plano. |
+| `GET /api/reviews` | Evaluaciones visibles para quien pregunta. |
+| `GET /api/reviews/:id` | Detalle: dimensiones, hallazgos, coste estimado, veredicto y gasto en modelos. |
 | `GET /api/reviews/:id/report.md` | Informe en Markdown. |
+
+### Auditoría
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET /api/projects/:id/audit` | Estado, auditorías, informe, tickets en curso y recuentos de hallazgos e inventario. |
+| `POST /api/projects/:id/audit/start` \| `/waive` (`{reason}`) \| `/cancel` | Iniciar, eximir con motivo o cancelar (solo admin). |
+| `GET /api/findings` | Hallazgos y lagunas (`project_id`, `severity`, `status`, `area`, `kind`). `PATCH /api/findings/:id` cambia estado o gravedad; `POST /api/findings/:id/ticket` crea un ticket de corrección. |
+| `GET /api/inventory` | Inventario descubierto (`project_id`, `category`). |
+| `GET /api/audit/areas` | Áreas de auditoría, su auditor y su lista de comprobación. |
+
+Los proyectos aceptan `origin_type` (`existing`\|`new`) y `origin_notes`; el estado de auditoría no se puede editar directamente.
+
+### Memoria, grafo, control
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET /api/memory` | Memoria (`project_id`, `status`, `q` para búsqueda por relevancia). `POST` crea (global solo admin); `PATCH /api/memory/:id` edita, fija, archiva o cambia confianza; `DELETE` (admin). |
+| `POST /api/memory/edges`, `DELETE /api/memory/edges/:id` | Enlaces entre recuerdos. |
+| `GET /api/graph?project_id=` | Grafo de proyecto, agentes, habilidades, conectores y memoria. |
+| `GET /api/stats?project_id=` | Gasto, tokens, modelos, calidad, memoria, subagentes. |
+| `GET /api/events` | Registro de actividad (solo admin; filtros `type`, `actor`, `project_id`, `limit`). |
+| `GET/PUT /api/agents/:id/skills` | Habilidades (PUT solo admin). `POST /api/agents/:id/retire` retira un subagente. |
+| `POST /api/tickets/:id/verdict` | Veredicto explícito `{good: true\|false}` (también se infiere al cambiar de estado). |
+
+Los agentes aceptan además `model_mode` (`auto`\|`fixed`), `model`, `effort` y `budget_usd_month`; los proyectos, `budget_usd_month`.
 
 ## Base de datos
 
@@ -88,8 +344,5 @@ SQLite con migraciones SQL versionadas en `migrations/`, escritas en SQL estánd
 
 ## Siguientes pasos
 
-1. Evaluación: aceptar imágenes y PDF, comparar varias alternativas de diseño y precios de catálogo en vivo.
-2. Delegación: que el IT Manager reparta tickets y cree subtickets.
-3. Presupuesto de tokens por agente y aprobación humana antes de acciones de riesgo.
-4. Autenticación del panel.
-5. Integraciones: Microsoft 365, BookStack, el conector de Gestión.
+1. Integraciones: Microsoft 365, BookStack, el conector de Gestión.
+2. Evaluación de diseños: aceptar imágenes y PDF, comparar alternativas, y convertir hallazgos en tickets como ya hace la auditoría.

@@ -9,6 +9,10 @@
   },
   "scripts": {
     "start": "node src/index.js",
+    "user": "node --no-warnings src/cli.js",
+    "sandbox:build": "docker build -f sandbox/Dockerfile -t teamit-agent:latest .",
+    "proxmox:check": "node --no-warnings src/cli.js proxmox-check",
+    "sandbox:check": "node --no-warnings src/cli.js sandbox-check",
     "test": "node --test --no-warnings test/*.test.js"
   }
 }

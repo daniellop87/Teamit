@@ -42,37 +42,137 @@
   .comment b { color: var(--accent); }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
   .err { color: var(--bad); }
-  nav { margin-left: auto; display: flex; gap: 6px; }
-  nav button { background: var(--panel); color: var(--text); border-color: var(--line); }
-  nav button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
-  form.review { display: grid; gap: 8px; margin-bottom: 14px; }
-  form.review .two { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
-  @media (max-width: 700px) { form.review .two { grid-template-columns: 1fr; } }
-  form.review textarea.design { min-height: 200px; font-family: ui-monospace, monospace; font-size: 13px; }
-  .reviews li { list-style: none; padding: 8px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 6px; cursor: pointer; display: flex; gap: 8px; align-items: center; }
-  .reviews { padding: 0; margin: 0; }
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; color: #fff; background: var(--muted); }
-  .badge.approve { background: var(--ok); } .badge.approve_with_changes { background: var(--warn); } .badge.reject { background: var(--bad); }
-  .badge.critical { background: var(--bad); } .badge.high { background: #e8590c; } .badge.medium { background: var(--warn); } .badge.low { background: #3b82c4; }
-  .scores { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 10px 0; }
-  .score { background: var(--bg); border-radius: 8px; padding: 8px; }
-  .score b { font-size: 22px; } .score small { display: block; color: var(--muted); }
-  .bar { height: 6px; background: var(--line); border-radius: 3px; margin-top: 4px; } .bar i { display: block; height: 100%; border-radius: 3px; background: var(--ok); }
-  .finding { border-top: 1px solid var(--line); padding: 8px 0; }
-  .finding p { margin: 4px 0; } .finding .rec { color: var(--muted); }
-  .tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 8px; padding: 0 6px; }
-  ul.plain { margin: 4px 0; padding-left: 18px; }
+  body.member .admin-only { display: none !important; }
+  .rv-form { display: grid; gap: 8px; margin: 8px 0 14px; }
+  .rv-form .two { display: grid; grid-template-columns: 1fr 90px 1fr; gap: 8px; }
+  @media (max-width: 700px) { .rv-form .two { grid-template-columns: 1fr; } }
+  .rv-form textarea.design { min-height: 180px; font-family: ui-monospace, monospace; font-size: 13px; width: 100%; }
+  .rv-item { display: flex; gap: 8px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 6px; cursor: pointer; }
+  .rv-item:hover { border-color: var(--accent); }
+  .rv-badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; color: #fff; background: var(--muted); white-space: nowrap; }
+  .rv-badge.approve, .rv-badge.low { background: var(--ok); } .rv-badge.low { background: #3b82c4; }
+  .rv-badge.approve_with_changes, .rv-badge.medium { background: var(--warn); }
+  .rv-badge.reject, .rv-badge.critical { background: var(--bad); } .rv-badge.high { background: #e8590c; }
+  .rv-scores { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 10px 0; }
+  .rv-score { background: var(--bg); border-radius: 8px; padding: 8px; }
+  .rv-score b { font-size: 22px; } .rv-score small { display: block; color: var(--muted); }
+  .rv-finding { border-top: 1px solid var(--line); padding: 8px 0; }
+  .rv-finding p { margin: 4px 0; } .rv-finding .rec { color: var(--muted); }
+  .rv-tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 8px; padding: 0 6px; }
 </style>
 </head>
 <body>
 <header><h1>Teamit</h1><span>Tu equipo de IT hecho de agentes</span>
-  <nav><button id="navTickets" class="on">Tickets</button><button id="navReviews">Evaluar diseño</button></nav>
-</header>
-<main>
-  <section><h2>Equipo</h2><div id="team"></div></section>
+  <span style="margin-left:auto">Proyecto</span><select id="project"></select>
+  <button class="secondary admin-only" id="newProject">+ Proyecto</button><button class="secondary admin-only" id="editProject">Editar proyecto</button>
+  <span id="who"></span><button class="secondary" id="pwBtn">Contrasena</button><button class="secondary" id="logout">Salir</button></header>
+<dialog id="editor" style="max-width:560px;width:92vw;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px">
+  <form id="editorForm" style="display:grid;gap:8px"><h2 id="editorTitle"></h2><div id="editorFields" style="display:grid;gap:8px"></div>
+    <div class="err" id="editorError"></div>
+    <div class="row"><button>Guardar</button><button type="button" class="secondary" id="editorCancel">Cancelar</button>
+    <button type="button" class="secondary" id="editorDelete" style="margin-left:auto;color:var(--bad)">Borrar</button></div></form>
+</dialog>
+<div id="login" style="display:none;max-width:340px;margin:60px auto;padding:0 16px">
+  <section>
+    <h2>Iniciar sesion</h2>
+    <form id="loginForm" style="display:grid;gap:8px">
+      <input name="username" placeholder="Usuario" autocomplete="username" required>
+      <input name="password" type="password" placeholder="Contrasena" autocomplete="current-password" required>
+      <button>Entrar</button>
+      <div class="err" id="loginError"></div>
+    </form>
+  </section>
+</div>
+<main id="app" style="display:none">
   <div style="min-width:0">
-   <div id="viewTickets">
-    <section>
+  <section><h2>Equipo</h2><div id="team"></div><div class="row admin-only"><button class="secondary" id="newAgent">+ Agente</button></div></section>
+  <section style="margin-top:16px" class="admin-only">
+    <h2>Entorno (solo lectura)</h2>
+    <div id="settings" style="color:var(--muted)"></div>
+    <p style="color:var(--muted);margin-bottom:0">Runtime, modo de permisos y latido se cambian con variables de entorno al arrancar (ver README).</p>
+  </section>
+  <section style="margin-top:16px" class="admin-only">
+    <h2>Usuarios</h2>
+    <div id="users"></div>
+    <form id="newUser" style="display:grid;gap:8px;margin-top:8px">
+      <input name="username" placeholder="Usuario" required>
+      <input name="password" type="password" placeholder="Contrasena (min. 12 caracteres)" minlength="12" autocomplete="new-password" required>
+      <select name="role"><option value="member">Miembro (trabaja con tickets)</option><option value="admin">Administrador (configura)</option></select>
+      <button>Crear usuario</button>
+    </form>
+  </section>
+  <section style="margin-top:16px" class="admin-only" id="vaultBox">
+    <h2>Credenciales (vault)</h2>
+    <p style="color:var(--muted);margin-top:0">Almacen cifrado e independiente. Los agentes reciben las credenciales como variables de entorno segun proyecto, conector, agente y nivel; nunca las ven en el prompt y se tapan en todo lo que escriben.</p>
+    <div id="vaultStatus"></div>
+    <div id="vaultList"></div>
+    <div class="row"><button id="newSecret">+ Credencial</button></div>
+    <div id="vaultRequests"></div>
+    <details style="margin-top:8px"><summary>Registro de accesos del vault</summary><div id="vaultAudit" style="max-height:240px;overflow:auto"></div></details>
+  </section>
+  <section style="margin-top:16px" class="admin-only">
+    <h2>Anadir experto</h2>
+    <form id="newExpert" style="display:grid;gap:8px">
+      <input name="name" placeholder="Nombre (p. ej. Experto PostgreSQL)" required maxlength="100">
+      <input name="technology" placeholder="Tecnologia (p. ej. PostgreSQL)" required maxlength="100">
+      <textarea name="sources" placeholder="Fuentes oficiales, una URL https por linea" required></textarea>
+      <label><input type="checkbox" name="web_search"> Puede ademas buscar en la web</label>
+      <button>Anadir experto</button>
+    </form>
+    <p style="color:var(--muted)">El experto solo lee la web en los dominios de sus fuentes, cita lo que consulta y sigue las buenas practicas oficiales.</p>
+  </section>
+  </div>
+  <div style="min-width:0">
+    <section id="noProjects" style="display:none"><h2>Sin proyectos</h2><p>No tienes acceso a ningun proyecto todavia. Pide a un administrador que te asigne uno.</p></section>
+    <section id="reviewBox" style="margin-bottom:16px">
+      <h2>Evaluar un diseno</h2>
+      <p style="color:var(--muted);margin-top:0">Pega un diseno (texto, Markdown, Terraform, diagrama como codigo...). Cinco especialistas lo revisan en solo lectura: seguridad, coste, arquitectura, fiabilidad e infraestructura. El veredicto lo calcula el codigo, no un modelo.</p>
+      <details id="reviewFormBox"><summary>Nueva evaluacion</summary>
+        <form class="rv-form" id="newReview">
+          <input name="title" placeholder="Nombre del diseno" required maxlength="200">
+          <textarea name="content" class="design" placeholder="Describe o pega el diseno completo: componentes, flujos de datos, usuarios, requisitos..." required minlength="20" maxlength="100000"></textarea>
+          <div class="two">
+            <input name="budget_monthly" type="number" min="0" step="1" placeholder="Presupuesto mensual (opcional)">
+            <input name="currency" value="EUR" maxlength="3" aria-label="Moneda">
+            <select name="project_id" id="reviewProject" aria-label="Proyecto"></select>
+          </div>
+          <textarea name="context_notes" placeholder="Contexto opcional: sector, normativa aplicable (RGPD, ENS...), criticidad, licencias que ya teneis..." maxlength="5000"></textarea>
+          <button>Evaluar</button>
+        </form>
+      </details>
+      <div class="err" id="reviewError"></div>
+      <div id="reviewList"></div>
+      <div id="reviewDetail" style="margin-top:12px"></div>
+    </section>
+    <div id="workArea">
+    <section id="approvalsBox" style="display:none;margin-bottom:16px;border-color:var(--warn)">
+      <h2>Aprobaciones pendientes</h2>
+      <p style="color:var(--muted);margin-top:0">Los agentes de este proyecto proponen acciones y esperan tu decision. Hasta que alguien las aprueba, solo leen.</p>
+      <div id="approvals"></div>
+    </section>
+    <section id="vmBox" style="display:none;margin-bottom:16px">
+      <h2>Maquinas virtuales de los agentes</h2>
+      <p style="color:var(--muted);margin-top:0" id="vmIntro"></p>
+      <div id="vmList"></div>
+      <details id="vmPolicyBox" style="margin-top:8px"><summary>Politica y conexion con Proxmox</summary>
+        <p style="color:var(--muted)">Lo que los agentes de este proyecto pueden pedir: plantillas permitidas (la credencial Proxmox se crea en el vault con tipo <code>proxmox</code>), el pool y la red aislada donde viven, cuotas y caducidad. Las plantillas de Windows piden aprobacion por defecto.</p>
+        <textarea id="vmPolicy" rows="16" spellcheck="false" style="width:100%;font-family:monospace"></textarea>
+        <div class="row" id="vmPolicyBtns"></div>
+        <div id="vmTest"></div>
+      </details>
+    </section>
+    <section id="auditBox">
+      <h2>Auditoria del proyecto</h2>
+      <div id="auditStatus"></div>
+      <details id="auditDetails" style="margin-top:8px"><summary>Hallazgos, inventario e informe</summary>
+        <div class="row"><select id="findSev"><option value="">Toda gravedad</option><option>critical</option><option>high</option><option>medium</option><option>low</option><option>info</option></select>
+          <select id="findState"><option value="open,accepted">Abiertos y aceptados</option><option value="">Todos</option><option value="fixed">Corregidos</option><option value="wont_fix">Descartados</option></select></div>
+        <div id="findings"></div>
+        <h3>Inventario</h3><div id="inventory"></div>
+        <h3>Informe del coordinador</h3><pre id="auditReport" style="white-space:pre-wrap;margin:0"></pre>
+      </details>
+    </section>
+    <section style="margin-top:16px">
       <h2>Tickets</h2>
       <form class="new" id="newTicket">
         <input name="title" placeholder="Nuevo ticket: que hay que hacer" required maxlength="200">
@@ -87,33 +187,53 @@
       <div class="board" id="board"></div>
     </section>
     <section id="detail"></section>
-   </div>
-   <div id="viewReviews" style="display:none">
-    <section>
-      <h2>Evaluar un diseño</h2>
-      <p style="margin-top:0;color:var(--muted)">Pega un diseño (texto, Markdown, Terraform, diagrama como código…). Cinco especialistas lo revisan: seguridad, coste, arquitectura, fiabilidad e infraestructura.</p>
-      <form class="review" id="newReview">
-        <input name="title" placeholder="Nombre del diseño" required maxlength="200">
-        <textarea name="content" class="design" placeholder="Describe o pega el diseño completo: componentes, flujos de datos, usuarios, requisitos…" required minlength="20"></textarea>
-        <div class="two">
-          <input name="budget_monthly" type="number" min="0" step="1" placeholder="Presupuesto mensual (opcional)">
-          <input name="currency" value="EUR" maxlength="3" aria-label="Moneda">
-          <button>Evaluar</button>
-        </div>
-        <textarea name="context_notes" placeholder="Contexto opcional: sector, normativa aplicable (RGPD, ENS…), criticidad, licencias que ya tenéis…" maxlength="5000"></textarea>
-      </form>
-      <div class="err" id="reviewError"></div>
-      <ul class="reviews" id="reviewList"></ul>
+    <section style="margin-top:16px">
+      <h2>Control</h2>
+      <div id="stats"></div>
+      <details class="admin-only" style="margin-top:8px"><summary>Registro de actividad</summary><div id="events" style="max-height:260px;overflow:auto"></div></details>
     </section>
-    <section id="reviewDetail" style="margin-top:16px;display:none"></section>
-   </div>
+    <section style="margin-top:16px">
+      <h2>Memoria y grafo del equipo</h2>
+      <p style="color:var(--muted);margin-top:0">Lo que el equipo aprende. Los agentes solo escriben en la memoria de su proyecto; lo que apruebas o devuelves ajusta la confianza de cada recuerdo.</p>
+      <div class="row"><input id="memQ" placeholder="Buscar en la memoria..." style="flex:1"><button class="secondary" id="memSearch">Buscar</button>
+        <label><input type="checkbox" id="memArchived"> ver archivados</label></div>
+      <div id="memory"></div>
+      <form class="new" id="newMemory" style="grid-template-columns:1fr 1fr 2fr auto">
+        <select name="kind"><option value="leccion">Leccion</option><option value="hecho">Hecho</option><option value="procedimiento">Procedimiento</option><option value="decision">Decision</option></select>
+        <select name="scope"><option value="project">Este proyecto</option><option value="global">Global (todos)</option></select>
+        <input name="title" placeholder="Titulo del recuerdo" required maxlength="200">
+        <button>Guardar</button>
+        <textarea name="body" placeholder="Detalle" style="grid-column:1/-1;min-height:50px"></textarea>
+      </form>
+      <h3>Grafo</h3>
+      <svg id="graph" viewBox="0 0 900 520" style="width:100%;background:var(--bg);border-radius:8px"></svg>
+      <div id="legend" style="color:var(--muted)"></div>
+    </section>
+    <section style="margin-top:16px">
+      <h2>Solicitudes de mejora de herramientas</h2>
+      <p style="color:var(--muted);margin-top:0">Lo que los expertos detectan sobre cada herramienta conectada. Si el conector tiene <code>config.improvements_webhook</code>, se envia ahi automaticamente.</p>
+      <div id="improvements"></div>
+    </section>
+    <section style="margin-top:16px">
+      <h2>Conectores</h2>
+      <p style="color:var(--muted);margin-top:0">Compartidos: los ven todos los proyectos. De proyecto: solo el proyecto elegido. El secreto es el <i>nombre</i> de una variable de entorno, nunca el valor.</p>
+      <div id="connectors"></div>
+      <form class="new admin-only" id="newConnector" style="grid-template-columns:1fr 1fr 1fr 1fr auto">
+        <input name="name" placeholder="Nombre (p. ej. BookStack)" required maxlength="100">
+        <input name="type" placeholder="Tipo (m365, bookstack...)" required maxlength="50">
+        <select name="scope"><option value="shared">Compartido (todos los proyectos)</option><option value="project">Solo este proyecto</option></select>
+        <input name="secret_env" placeholder="Variable del secreto (opcional)" pattern="[A-Z][A-Z0-9_]*">
+        <button>Anadir</button>
+      </form>
+    </section>
+    </div>
   </div>
 </main>
 <script>
 const STATUS = { backlog: 'Backlog', todo: 'Por hacer', in_progress: 'En curso', review: 'Revision', done: 'Hecho', blocked: 'Bloqueado' };
-const DEPT = { direccion: 'Direccion y gestion', infraestructura: 'Infraestructura y sistemas', seguridad_soporte: 'Seguridad y soporte' };
+const DEPT = { direccion: 'Direccion y gestion', infraestructura: 'Infraestructura y sistemas', seguridad_soporte: 'Seguridad y soporte', expertos: 'Expertos en tecnologia', auditoria: 'Auditoria' };
 const PRIO = { low: 'Baja', medium: 'Media', high: 'Alta', urgent: 'Urgente' };
-let agents = [], tickets = [], openId = null;
+let agents = [], tickets = [], projects = [], connectors = [], improvements = [], projectId = localStorage.getItem('project') || 'general', openId = null;
 
 const $ = (s) => document.querySelector(s);
 function el(tag, props = {}, ...kids) {
@@ -127,6 +247,7 @@ function el(tag, props = {}, ...kids) {
 async function api(path, opts = {}) {
   const r = await fetch('/api/' + path, { headers: { 'content-type': 'application/json' }, ...opts, body: opts.body && JSON.stringify(opts.body) });
   const data = await r.json();
+  if (r.status === 401 && !path.startsWith('auth/')) { showLogin(); throw new Error(data.error || 'Sesion caducada'); }
   if (!r.ok) throw new Error(data.error || 'Error');
   return data;
 }
@@ -136,12 +257,12 @@ function fail(e) { $('#error').textContent = e.message; }
 function renderTeam() {
   const root = $('#team'); root.replaceChildren();
   const nodes = (parent) => {
-    const kids = agents.filter((a) => a.manager_id === parent);
+    const kids = agents.filter((a) => a.manager_id === parent && !a.retired_at);
     if (!kids.length) return null;
     const ul = el('ul', { class: 'tree' });
     for (const a of kids) {
-      const li = el('li', {}, el('div', { class: 'agent' }, a.name,
-        el('small', {}, a.title), el('small', { class: 'dept' }, DEPT[a.department])));
+      const li = el('li', {}, el('div', { class: 'agent' }, a.name, el('button', { class: 'secondary admin-only', style: 'margin-left:8px;padding:1px 6px;font-size:12px', onclick: () => editAgent(a) }, 'Editar'),
+        el('small', {}, a.title + (a.kind === 'expert' ? ' · ' + a.sources.length + ' fuentes' : a.kind === 'sub' ? ' · subagente temporal' : '')), el('small', { class: 'dept' }, DEPT[a.department])));
       const sub = nodes(a.id); if (sub) li.append(sub); ul.append(li);
     }
     return ul;
@@ -150,13 +271,20 @@ function renderTeam() {
   if (tree) root.append(tree);
 }
 
+function dueTag(t) {
+  if (!t.due_at || t.status === 'done') return [];
+  const late = t.due_at < Date.now();
+  return [el('small', { style: late ? 'color:var(--bad);font-weight:600' : '' }, (late ? 'SLA vencido · ' : 'Vence ') + new Date(t.due_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }))];
+}
+const toLocalInput = (ms) => { if (!ms) return ''; const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
+
 function renderBoard() {
   const board = $('#board'); board.replaceChildren();
   for (const [key, label] of Object.entries(STATUS)) {
     const col = el('div', { class: 'col' }, el('h3', {}, label));
     for (const t of tickets.filter((x) => x.status === key)) {
       col.append(el('div', { class: 'card p-' + t.priority, onclick: () => openTicket(t.id) },
-        t.title, el('small', {}, agentName(t.assignee_id) + ' · ' + PRIO[t.priority])));
+        t.title, el('small', {}, agentName(t.assignee_id) + ' · ' + PRIO[t.priority] + (t.job_status === 'running' ? ' · ejecutando...' : t.job_status === 'queued' ? ' · en cola' : '')), ...dueTag(t)));
     }
     board.append(col);
   }
@@ -168,7 +296,7 @@ async function openTicket(id) {
   const box = $('#detail'); box.style.display = 'block'; box.replaceChildren();
   const assignee = el('select', { onchange: (e) => patch({ assignee_id: e.target.value || null }) },
     el('option', { value: '' }, 'Sin asignar'),
-    ...agents.map((a) => el('option', { value: a.id, selected: a.id === t.assignee_id }, a.name)));
+    ...agents.filter((a) => !a.retired_at || a.id === t.assignee_id).map((a) => el('option', { value: a.id, selected: a.id === t.assignee_id }, a.name)));
   const status = el('select', { onchange: (e) => patch({ status: e.target.value }) },
     ...Object.entries(STATUS).map(([k, v]) => el('option', { value: k, selected: k === t.status }, v)));
   const comment = el('textarea', { placeholder: 'Anade un comentario o la decision de la persona...' });
@@ -177,7 +305,27 @@ async function openTicket(id) {
     el('h3', {}, t.title),
     el('p', {}, t.description || '(sin descripcion)'),
     el('div', { class: 'row' }, 'Asignado a', assignee, 'Estado', status,
-      el('button', { onclick: runIt }, 'Ejecutar con el agente')),
+      ...(t.job ? [el('b', { style: 'color:var(--warn)' }, t.job.status === 'queued' ? 'En cola (posicion ' + t.queue_position + ')' : 'Ejecutando desde las ' + new Date(t.job.started_at).toLocaleTimeString()),
+        el('button', { class: 'secondary', onclick: cancelIt }, 'Cancelar')]
+        : [el('button', { onclick: runIt }, 'Ejecutar con el agente')])),
+    ...(!t.job && t.last_failed_job && (!t.runs.length || t.last_failed_job.finished_at > t.runs[0].started_at)
+      ? [el('p', { style: 'color:var(--bad)' }, (t.last_failed_job.status === 'cancelled' ? 'Cancelada. ' : 'No se pudo ejecutar: ') + (t.last_failed_job.error || ''))] : []),
+    el('div', { class: 'row' }, 'Fecha limite', el('input', { type: 'datetime-local', value: toLocalInput(t.due_at), onchange: (e) => patch({ due_at: e.target.value ? new Date(e.target.value).toISOString() : null }) }),
+      ...(t.sla_breached_at && t.status !== 'done' ? [el('b', { style: 'color:var(--bad)' }, 'SLA vencido')] : [])),
+    ...approvalBox(t),
+    ...(t.waiting_on.length ? [el('p', { style: 'color:var(--warn)' }, 'Esperando respuesta de: ' + t.waiting_on.map(agentName).join(', '))] : []),
+    ...(t.status === 'review' ? [el('div', { class: 'row' }, 'Tu valoracion ensena al sistema:',
+      el('button', { onclick: () => patch({ status: 'done' }) }, 'Aprobar (hecho)'),
+      el('button', { class: 'secondary', onclick: () => patch({ status: 'todo' }) }, 'Rehacer'))] : []),
+    ...(t.runs.length ? [el('details', {}, el('summary', {}, 'Ejecuciones (' + t.runs.length + ')'), ...t.runs.map((r) =>
+      el('div', { class: 'comment', title: r.route_reason || '' }, agentName(r.agent_id) + ' · ' + (r.model || '-') + (r.effort ? '/' + r.effort : '') + ' · $' + Number(r.cost_usd).toFixed(4) + ' · ' + (r.input_tokens + r.output_tokens) + ' tokens · ' + (r.mode === 'act' ? 'ACCION (aprobada) · ' : '') + (r.sandbox && r.sandbox !== 'none' ? 'aislada (' + r.sandbox + ') · ' : '') + egressText(r) + (JSON.parse(r.secrets || '[]').length ? 'credenciales: ' + JSON.parse(r.secrets).map((x) => x.name).join(', ') + ' · ' : '') + (r.outcome === 'good' ? 'aprobada' : r.outcome === 'bad' ? 'devuelta' : r.status),
+        el('small', {}, r.route_reason ? '\n' + r.route_reason : ''))))] : []),
+    ...(t.messages.length ? [el('h3', {}, 'Mensajes entre agentes'), ...t.messages.map((m) =>
+      el('div', { class: 'comment' }, el('b', {}, agentName(m.from_agent) + ' → ' + agentName(m.to_agent) + ' (' + m.kind + ', ' + m.status + '): '), m.body))] : []),
+    ...(t.subtickets.length ? [el('h3', {}, 'Subtickets'), ...t.subtickets.map((s) =>
+      el('div', { class: 'comment', style: 'cursor:pointer', onclick: () => openTicket(s.id) },
+        s.title, el('small', {}, ' · ' + agentName(s.assignee_id) + ' · ' + STATUS[s.status])))] : []),
+    ...(t.parent_id ? [el('p', {}, el('a', { href: '#', onclick: (e) => { e.preventDefault(); openTicket(t.parent_id); } }, '← Ticket padre'))] : []),
     ...t.comments.map((c) => el('div', { class: 'comment' }, el('b', {}, (c.author === 'humano' ? 'Persona' : agentName(c.author)) + ': '), c.body)),
     comment,
     el('div', { class: 'row' }, el('button', { class: 'secondary', onclick: addComment }, 'Comentar')),
@@ -185,19 +333,84 @@ async function openTicket(id) {
   async function patch(body) { try { await api('tickets/' + id, { method: 'PATCH', body }); await load(); await openTicket(id); } catch (e) { fail(e); } }
   async function addComment() { if (!comment.value.trim()) return; try { await api(`tickets/${id}/comments`, { method: 'POST', body: { body: comment.value } }); await openTicket(id); } catch (e) { fail(e); } }
   async function runIt(ev) {
-    ev.target.disabled = true; ev.target.textContent = 'Trabajando...';
-    try { await api(`tickets/${id}/run`, { method: 'POST' }); } catch (e) { fail(e); }
+    ev.target.disabled = true; ev.target.textContent = 'Encolando...';
+    try { await api(`tickets/${id}/run?async=1`, { method: 'POST' }); } catch (e) { fail(e); }
     await load(); await openTicket(id);
   }
+  async function cancelIt() { try { await api(`tickets/${id}/cancel`, { method: 'POST' }); } catch (e) { fail(e); } await load(); await openTicket(id); }
+  // Mientras haya un trabajo activo se vuelve a consultar solo (ademas de los avisos en vivo).
+  if (t.job) setTimeout(() => { if (openId === id) refreshOpen(); }, 3000);
 }
 
+function renderConnectors() {
+  const box = $('#connectors'); box.replaceChildren();
+  if (!connectors.length) box.append(el('p', {}, 'Sin conectores.'));
+  for (const c of connectors) {
+    const scope = el('select', { class: 'admin-only', onchange: (e) => setScope(c, e.target.value) },
+      el('option', { value: 'shared', selected: c.scope === 'shared' }, 'Compartido'),
+      el('option', { value: 'project', selected: c.scope === 'project' }, 'Solo ' + (projects.find((p) => p.id === (c.project_id || projectId)) || {}).name));
+    box.append(el('div', { class: 'row' },
+      el('b', {}, c.name), el('small', {}, c.type + (c.secret_env ? ' · ' + c.secret_env : '')), scope,
+      el('label', { class: 'admin-only' }, el('input', { type: 'checkbox', checked: c.enabled, onchange: (e) => patchConnector(c.id, { enabled: e.target.checked }) }), ' activo'),
+      el('button', { class: 'secondary admin-only', onclick: () => editConnector(c) }, 'Editar'),
+      el('button', { class: 'secondary admin-only', onclick: () => delConnector(c) }, 'Borrar')));
+  }
+}
+async function patchConnector(id, body) { try { await api('connectors/' + id, { method: 'PATCH', body }); await load(); } catch (e) { fail(e); } }
+const setScope = (c, scope) => patchConnector(c.id, scope === 'shared' ? { scope } : { scope, project_id: projectId });
+async function delConnector(c) { if (!confirm('Borrar el conector ' + c.name + '?')) return; try { await api('connectors/' + c.id, { method: 'DELETE' }); await load(); } catch (e) { fail(e); } }
+
+const IMP = { open: 'Abierta', accepted: 'Aceptada', rejected: 'Rechazada', done: 'Hecha' };
+function renderImprovements() {
+  const box = $('#improvements'); box.replaceChildren();
+  if (!improvements.length) box.append(el('p', {}, 'Sin solicitudes.'));
+  for (const r of improvements) {
+    const tool = (connectors.find((c) => c.id === r.connector_id) || {}).name || '?';
+    const st = el('select', { onchange: (e) => setImp(r.id, e.target.value) },
+      ...Object.entries(IMP).map(([k, v]) => el('option', { value: k, selected: k === r.status }, v)));
+    box.append(el('div', { class: 'comment' },
+      el('b', {}, tool + ': '), r.title + ' ', el('small', {}, '(' + PRIO[r.priority] + ' · ' + (r.author === 'humano' ? 'Persona' : agentName(r.author)) + (r.delivery_error ? ' · fallo de entrega: ' + r.delivery_error : r.delivered_at ? ' · entregada' : '') + ')'),
+      r.description ? '\n' + r.description : '', r.rationale ? '\nPor que: ' + r.rationale : '',
+      ...r.sources.map((u) => el('div', {}, el('a', { href: u, target: '_blank', rel: 'noopener noreferrer' }, u))), el('div', { class: 'row' }, st)));
+  }
+}
+async function setImp(id, status) { try { await api('improvements/' + id, { method: 'PATCH', body: { status } }); await load(); } catch (e) { fail(e); } }
+$('#newExpert').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('#error').textContent = '';
+  const f = new FormData(e.target);
+  const sources = f.get('sources').split('\n').map((x) => x.trim()).filter(Boolean);
+  try { await api('experts', { method: 'POST', body: { name: f.get('name'), technology: f.get('technology'), sources, web_search: !!f.get('web_search') } }); e.target.reset(); await load(); } catch (err) { fail(err); }
+});
+
+function renderProjects() {
+  const sel = $('#project'); sel.replaceChildren();
+  for (const p of projects) sel.append(el('option', { value: p.id, selected: p.id === projectId }, p.name));
+}
+$('#project').addEventListener('change', (e) => { projectId = e.target.value; localStorage.setItem('project', projectId); $('#detail').style.display = 'none'; load().catch(fail); });
+$('#newProject').addEventListener('click', async () => {
+  const name = prompt('Nombre del proyecto'); if (!name) return;
+  try { const p = await api('projects', { method: 'POST', body: { name } }); projectId = p.id; localStorage.setItem('project', p.id); await load(); } catch (e) { fail(e); }
+});
+$('#newConnector').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('#error').textContent = '';
+  const f = new FormData(e.target), scope = f.get('scope');
+  const body = { name: f.get('name'), type: f.get('type'), scope, secret_env: f.get('secret_env') || null };
+  if (scope === 'project') body.project_id = projectId;
+  try { await api('connectors', { method: 'POST', body }); e.target.reset(); await load(); } catch (err) { fail(err); }
+});
+
 async function load() {
-  [agents, tickets] = await Promise.all([api('agents'), api('tickets')]);
-  renderTeam(); renderBoard();
+  projects = await api('projects');
+  if (!projects.some((p) => p.id === projectId)) projectId = (projects[0] || {}).id;
+  $('#noProjects').style.display = projectId ? 'none' : 'block';
+  $('#workArea').style.display = projectId ? '' : 'none';
+  if (!projectId) { agents = await api('agents'); renderProjects(); renderTeam(); return; }
+  [agents, tickets, connectors, improvements] = await Promise.all([api('agents'), api('tickets?project_id=' + projectId), api('connectors?project_id=' + projectId), api('improvements?project_id=' + projectId)]);
+  renderProjects(); renderConnectors(); renderImprovements(); renderUsers().catch(() => {}); renderVault().catch(() => {}); renderSettings().catch(() => {}); renderVms().catch(() => {}); refreshLearning().catch(fail); renderTeam(); renderBoard();
   const sel = document.querySelector('#newTicket [name=assignee_id]');
   if (!sel.options.length) {
     sel.append(el('option', { value: '' }, 'Sin asignar'));
-    for (const a of agents) sel.append(el('option', { value: a.id }, a.name));
+    for (const a of agents.filter((x) => !x.retired_at)) sel.append(el('option', { value: a.id }, a.name));
   }
 }
 
@@ -205,78 +418,638 @@ $('#newTicket').addEventListener('submit', async (e) => {
   e.preventDefault(); $('#error').textContent = '';
   const f = new FormData(e.target);
   try {
-    const t = await api('tickets', { method: 'POST', body: { title: f.get('title'), priority: f.get('priority'), assignee_id: f.get('assignee_id') || null } });
+    const t = await api('tickets', { method: 'POST', body: { title: f.get('title'), project_id: projectId, priority: f.get('priority'), assignee_id: f.get('assignee_id') || null } });
     e.target.reset(); await load(); await openTicket(t.id);
   } catch (err) { fail(err); }
 });
 
-const VERDICT = { approve: 'Aprobado', approve_with_changes: 'Aprobado con cambios', reject: 'Rechazado' };
-const SEV = { critical: 'Crítico', high: 'Alto', medium: 'Medio', low: 'Bajo', info: 'Info' };
-const DIM = { security: 'Seguridad', cost: 'Coste y precio', architecture: 'Arquitectura', reliability: 'Fiabilidad y continuidad', infrastructure: 'Infraestructura y redes' };
-const SOURCE = { heuristic: 'regla automática', rule: 'regla de presupuesto' };
-let openReview = null, pollTimer = null;
-
-function showView(name) {
-  $('#viewTickets').style.display = name === 'tickets' ? '' : 'none';
-  $('#viewReviews').style.display = name === 'reviews' ? '' : 'none';
-  $('#navTickets').classList.toggle('on', name === 'tickets');
-  $('#navReviews').classList.toggle('on', name === 'reviews');
-  if (name === 'reviews') loadReviews().catch((e) => { $('#reviewError').textContent = e.message; });
+// ---- Editor modal generico: fields = [{name,label,type: text|textarea|select|checkbox|json, options?, hint?}]
+function openEditor({ title, fields, values, onSave, onDelete, deleteLabel = 'Borrar' }) {
+  $('#editorTitle').textContent = title; $('#editorError').textContent = '';
+  const box = $('#editorFields'); box.replaceChildren();
+  for (const f of fields) {
+    const v = values[f.name];
+    let input;
+    if (f.type === 'textarea' || f.type === 'json') { input = el('textarea', { name: f.name, rows: f.type === 'json' ? 6 : 5 }); input.value = f.type === 'json' ? JSON.stringify(v ?? {}, null, 2) : (v ?? ''); }
+    else if (f.type === 'select') { input = el('select', { name: f.name }, ...f.options.map(([val, label]) => el('option', { value: val, selected: val === (v ?? '') }, label))); }
+    else if (f.type === 'checkbox') { input = el('input', { type: 'checkbox', name: f.name, checked: !!v }); }
+    else { input = el('input', { name: f.name, value: v ?? '' }); }
+    box.append(el('label', { style: 'display:grid;gap:4px' }, f.label, input, ...(f.hint ? [el('small', { style: 'color:var(--muted)' }, f.hint)] : [])));
+  }
+  const form = $('#editorForm');
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const body = {};
+      for (const f of fields) {
+        const inp = form.elements[f.name];
+        if (f.type === 'checkbox') body[f.name] = inp.checked;
+        else if (f.type === 'json') { try { body[f.name] = JSON.parse(inp.value || '{}'); } catch { throw new Error(f.label + ': JSON no valido'); } }
+        else body[f.name] = inp.value;
+      }
+      await onSave(body); $('#editor').close(); await load();
+    } catch (err) { $('#editorError').textContent = err.message; }
+  };
+  $('#editorCancel').onclick = () => $('#editor').close();
+  const del = $('#editorDelete'); del.style.display = onDelete ? '' : 'none'; del.textContent = deleteLabel;
+  del.onclick = async () => { if (!confirm('Seguro?')) return; try { await onDelete(); $('#editor').close(); await load(); } catch (err) { $('#editorError').textContent = err.message; } };
+  $('#editor').showModal();
 }
-$('#navTickets').addEventListener('click', () => showView('tickets'));
-$('#navReviews').addEventListener('click', () => showView('reviews'));
+const managerOptions = (selfId) => agents.filter((a) => a.id !== selfId && !a.retired_at).map((a) => [a.id, a.name]);
+const DEPT_OPTS = Object.entries(DEPT);
+const EFFORT_OPTS = [['', 'Automatico (lo decide el sistema)'], ['low', 'Bajo'], ['medium', 'Medio'], ['high', 'Alto'], ['xhigh', 'Muy alto'], ['max', 'Maximo']];
+const num = (v) => (String(v).trim() === '' ? null : Number(v));
+const skillsText = (a) => a.skills.filter((x) => x.source === 'declared').map((x) => x.skill + ':' + Number(x.level).toFixed(2)).join('\n');
+const parseSkills = (t) => t.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const [skill, lv] = l.split(':'); return lv !== undefined && lv.trim() !== '' && !isNaN(Number(lv)) ? { skill: skill.trim(), level: Number(lv) } : skill.trim(); });
+const learnedHint = (a) => { const l = a.skills.filter((x) => x.source === 'learned'); return 'Una por linea, opcionalmente con nivel 0-1 (ej. vpn:0.8). ' + (l.length ? 'Aprendidas por el sistema: ' + l.map((x) => x.skill + ' ' + x.level.toFixed(2)).join(', ') + '.' : ''); };
+const tuningFields = [
+  { name: 'model_mode', label: 'Eleccion de modelo', type: 'select', options: [['auto', 'Automatica (barato si basta, potente si hace falta)'], ['fixed', 'Fijar un modelo']] },
+  { name: 'model', label: 'Modelo fijo (solo si lo fijas)', hint: 'Ej.: haiku, sonnet, opus o un identificador completo.' },
+  { name: 'effort', label: 'Esfuerzo', type: 'select', options: EFFORT_OPTS },
+  { name: 'budget_usd_month', label: 'Presupuesto mensual (USD, vacio = sin limite)', hint: 'Cuenta tambien lo que gasten sus subagentes.' },
+];
+const tuningBody = (b) => ({ model_mode: b.model_mode, model: b.model.trim() || null, effort: b.effort || null, budget_usd_month: num(b.budget_usd_month) });
 
-const money = (n, cur) => new Intl.NumberFormat('es-ES', { style: 'currency', currency: cur, maximumFractionDigits: 0 }).format(n);
+function editAgent(a) {
+  const isRoot = a.manager_id === null;
+  if (a.kind === 'expert') {
+    return openEditor({ title: 'Experto: ' + a.name, values: { ...a, sources: a.sources.map((x) => x.url).join('\n'), skills: skillsText(a), budget_usd_month: a.budget_usd_month ?? '', effort: a.effort ?? '', model: a.model ?? '' },
+      fields: [{ name: 'name', label: 'Nombre' }, { name: 'technology', label: 'Tecnologia' },
+        { name: 'sources', label: 'Fuentes oficiales (una URL https por linea)', type: 'textarea', hint: 'Es lo unico que el experto puede leer en la web.' },
+        { name: 'web_search', label: 'Puede ademas buscar en la web', type: 'checkbox' },
+        { name: 'manager_id', label: 'Responsable', type: 'select', options: managerOptions(a.id) },
+        { name: 'skills', label: 'Habilidades', type: 'textarea', hint: learnedHint(a) }, ...tuningFields],
+      onSave: (b) => api('experts/' + a.id, { method: 'PATCH', body: { name: b.name, technology: b.technology, web_search: b.web_search, manager_id: b.manager_id, skills: parseSkills(b.skills), ...tuningBody(b), sources: b.sources.split('\n').map((x) => x.trim()).filter(Boolean) } }),
+      onDelete: () => api('experts/' + a.id, { method: 'DELETE' }) });
+  }
+  openEditor({ title: (a.kind === 'sub' ? 'Subagente: ' : 'Agente: ') + a.name, values: { ...a, skills: skillsText(a), budget_usd_month: a.budget_usd_month ?? '', effort: a.effort ?? '', model: a.model ?? '' },
+    fields: [{ name: 'name', label: 'Nombre' }, { name: 'title', label: 'Cargo' },
+      { name: 'department', label: 'Departamento', type: 'select', options: DEPT_OPTS },
+      ...(isRoot ? [] : [{ name: 'manager_id', label: 'Responsable', type: 'select', options: managerOptions(a.id) }]),
+      { name: 'system_prompt', label: 'Instrucciones del agente (prompt de sistema)', type: 'textarea', hint: 'Define su rol y limites. Conviene mantener la regla de no actuar sin aprobacion humana.' },
+      { name: 'skills', label: 'Habilidades', type: 'textarea', hint: learnedHint(a) }, ...tuningFields],
+    onSave: (b) => api('agents/' + a.id, { method: 'PATCH', body: { name: b.name, title: b.title, department: b.department, ...(isRoot ? {} : { manager_id: b.manager_id }), system_prompt: b.system_prompt, skills: parseSkills(b.skills), ...tuningBody(b) } }),
+    deleteLabel: a.kind === 'sub' ? 'Retirar' : 'Borrar',
+    onDelete: isRoot ? null : a.kind === 'sub' ? () => api('agents/' + a.id + '/retire', { method: 'POST' }) : () => api('agents/' + a.id, { method: 'DELETE' }) });
+}
+$('#newAgent').addEventListener('click', () => openEditor({ title: 'Nuevo agente', values: { department: 'infraestructura', manager_id: 'it-manager', model_mode: 'auto', effort: '', budget_usd_month: '', model: '' },
+  fields: [{ name: 'name', label: 'Nombre' }, { name: 'title', label: 'Cargo' },
+    { name: 'department', label: 'Departamento', type: 'select', options: DEPT_OPTS },
+    { name: 'manager_id', label: 'Responsable', type: 'select', options: managerOptions(null) },
+    { name: 'role', label: 'Rol (describe que hace)', type: 'textarea', hint: 'Se le anaden automaticamente las reglas de seguridad comunes del equipo.' },
+    { name: 'skills', label: 'Habilidades', type: 'textarea', hint: 'Una por linea, opcionalmente con nivel 0-1 (ej. vpn:0.8).' }, ...tuningFields],
+  onSave: (b) => api('agents', { method: 'POST', body: { name: b.name, title: b.title, department: b.department, manager_id: b.manager_id, role: b.role, skills: parseSkills(b.skills), ...tuningBody(b) } }) }));
+$('#editProject').addEventListener('click', async () => {
+  const p = projects.find((x) => x.id === projectId);
+  const members = await api('projects/' + p.id + '/members').catch(() => []);
+  openEditor({ title: 'Proyecto: ' + p.name, values: { ...p, egress_allow: (p.egress_allow || []).join('\n'), members: members.map((m) => m.username + (m.role === 'manager' ? ':manager' : '')).join('\n'), budget_usd_month: p.budget_usd_month ?? '', workdir: p.workdir ?? '' },
+    fields: [{ name: 'name', label: 'Nombre' }, { name: 'description', label: 'Descripcion', type: 'textarea' },
+      { name: 'workdir', label: 'Carpeta de trabajo (relativa, opcional)', hint: 'Subcarpeta de TEAMIT_WORKDIR donde trabajan los agentes de este proyecto.' },
+      { name: 'allow_actions', label: 'Permitir que los agentes actuen (siempre tras aprobar su plan)', type: 'checkbox' },
+      { name: 'egress_allow', label: 'Destinos de red permitidos a sus agentes (uno por linea: host, host:puerto o *.dominio)', type: 'textarea', hint: 'Solo con aislamiento activado. Ademas de lo imprescindible (el modelo) y de lo que usan sus conectores y credenciales. Ej.: registry.npmjs.org, *.pypi.org' },
+      { name: 'members', label: 'Quien tiene acceso (uno por linea: usuario o usuario:manager)', type: 'textarea', hint: 'Los administradores ven todos los proyectos. El responsable (manager) ademas aprueba o rechaza las acciones de los agentes.' },
+      { name: 'origin_type', label: 'Origen del proyecto', type: 'select', options: [['existing', 'Ya existe un entorno/sistema que auditar'], ['new', 'Parte de cero (se audita el origen: requisitos, alcance, dependencias)']] },
+      { name: 'origin_notes', label: 'Notas del origen (lo que sepas)', type: 'textarea', hint: 'Dominios, servidores, repositorios, proveedores, contactos... Cuanto mas des, menos lagunas tendra la auditoria.' },
+      { name: 'budget_usd_month', label: 'Presupuesto mensual del proyecto (USD, vacio = sin limite)', hint: 'Al acercarse al limite el sistema usa modelos mas baratos; al agotarse deja de ejecutar.' }],
+    onSave: async (b) => {
+      const list = b.members.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const [username, role] = l.split(':'); return { username: username.trim(), role: (role || 'member').trim() }; });
+      await api('projects/' + p.id + '/members', { method: 'PUT', body: { members: list } });
+      return api('projects/' + p.id, { method: 'PATCH', body: { egress_allow: b.egress_allow.split('\n').map((x) => x.trim()).filter(Boolean), allow_actions: b.allow_actions, name: b.name, description: b.description, origin_type: b.origin_type, origin_notes: b.origin_notes, workdir: b.workdir.trim() || null, budget_usd_month: num(b.budget_usd_month) } });
+    } });
+});
+function editConnector(c) {
+  openEditor({ title: 'Conector: ' + c.name, values: c,
+    fields: [{ name: 'name', label: 'Nombre' }, { name: 'type', label: 'Tipo' },
+      { name: 'config', label: 'Configuracion (JSON, sin secretos)', type: 'json', hint: 'Ej.: {"url": "https://...", "improvements_webhook": "https://.../mejoras"}' },
+      { name: 'secret_env', label: 'Variable de entorno del secreto', hint: 'El NOMBRE de la variable (MAYUSCULAS_Y_GUIONES_BAJOS), nunca el secreto.' }],
+    onSave: (b) => api('connectors/' + c.id, { method: 'PATCH', body: { ...b, secret_env: b.secret_env.trim() || null } }) });
+}
+async function testNotify() {
+  try { await api('notifications/test', { method: 'POST' }); alert('Mensaje de prueba enviado.'); } catch (e) { fail(e); }
+  renderSettings().catch(() => {});
+}
+async function renderSettings() {
+  if (!me || me.role !== 'admin') return;
+  const st = await api('settings');
+  const bk = st.last_backup ? new Date(st.last_backup).toLocaleString() : (st.backups_every_hours ? 'aun ninguna' : 'desactivadas');
+  $('#settings').replaceChildren(document.createTextNode(`Aislamiento de agentes: ${st.sandbox.mode === 'none' ? 'DESACTIVADO (corren en el servidor con entorno minimo; las acciones aprobadas se rechazan' + (st.sandbox.unsandboxed_actions_allowed ? ' salvo que se permitan sin aislamiento: PERMITIDAS SIN AISLAMIENTO' : ' hasta activarlo: TEAMIT_SANDBOX=docker, ver sandbox/README.md') + ')' : st.sandbox.mode + ' · imagen ' + st.sandbox.image + ' · red ' + (st.sandbox.network === 'proxy' ? 'sin red + proxy filtrado' : st.sandbox.network === 'open' ? 'LIBRE (inseguro)' : 'ninguna') + ' · ' + st.sandbox.memory + ' / ' + st.sandbox.cpus + ' CPU / ' + st.sandbox.pids + ' procesos'}\n` + `Acciones de agentes: solo con plan aprobado (modo ${st.action_mode}, la aprobacion caduca a las ${st.approval_ttl_hours} h) · Cola: ${st.queue.running} ejecutandose, ${st.queue.queued} en espera (max. ${st.queue.concurrency} a la vez) · Tiempo maximo por ejecucion: ${st.run_timeout_min} min · Ultima copia automatica: ${bk} · `),
+    el('a', { href: '/api/backup', download: '' }, 'Descargar copia de seguridad'), document.createElement('br'),
+    document.createTextNode(st.notifications.enabled ? `Avisos por webhook a ${st.notifications.host}: ${st.notifications.sent} enviados` + (st.notifications.last_error ? ` (ultimo error: ${st.notifications.last_error})` : '') + ' · ' : 'Avisos por webhook: desactivados (TEAMIT_NOTIFY_WEBHOOK_URL) '),
+    ...(st.notifications.enabled ? [el('button', { class: 'secondary', onclick: testNotify }, 'Enviar prueba')] : []), document.createElement('br'), document.createTextNode(`Runtime: ${st.runtime} · Permisos de Claude Code: ${st.permission_mode} · Latido automatico: ${st.autorun ? 'cada ' + st.heartbeat_ms / 1000 + ' s' : 'desactivado'} · Cookie solo HTTPS: ${st.cookie_secure ? 'si' : 'no'}`));
+}
 
-async function loadReviews() {
+function egressText(r) {
+  let e; try { e = JSON.parse(r.egress || '{}'); } catch { return ''; }
+  const parts = [];
+  if (e.allowed && e.allowed.length) parts.push('red: ' + e.allowed.length + ' destinos permitidos');
+  if (e.denied && e.denied.length) parts.push('RED DENEGADA: ' + e.denied.map((d) => d.host + ' x' + d.attempts).join(', '));
+  return parts.length ? parts.join(' · ') + ' · ' : '';
+}
+
+// ---- Aprobaciones: nada de lo que modifica se ejecuta sin que una persona apruebe el plan
+const myRole = () => (projects.find((p) => p.id === projectId) || {}).my_role;
+const canDecide = () => myRole() === 'manager';
+function approvalBox(t) {
+  const a = t.approval;
+  if (!a) return [];
+  const mine = canDecide();
+  const when = (ms) => new Date(ms).toLocaleString();
+  if (a.status === 'pending') {
+    return [el('div', { class: 'comment', style: 'border:1px solid var(--warn);border-radius:6px;padding:8px' },
+      el('b', {}, 'Acciones pendientes de aprobacion. '), 'El agente propone el plan del ultimo comentario. Hasta que lo apruebes no ejecuta nada (solo lee).',
+      mine ? el('div', { class: 'row' },
+        el('button', { onclick: () => decide(a.id, 'approve') }, 'Aprobar y ejecutar'),
+        el('button', { class: 'secondary', onclick: () => decide(a.id, 'reject') }, 'Rechazar')) : el('div', { style: 'color:var(--muted)' }, 'Solo un administrador o el responsable del proyecto puede decidir.'))];
+  }
+  if (a.status === 'approved') {
+    return [el('div', { class: 'comment' }, el('b', { style: 'color:var(--ok)' }, 'Plan aprobado'), ' por ' + String(a.decided_by).replace('user:', '') + '. Valido hasta ' + when(a.expires_at) + '. ',
+      mine ? el('button', { class: 'secondary', onclick: () => decide(a.id, 'revoke') }, 'Revocar') : '')];
+  }
+  const label = { consumed: 'Plan aprobado y ejecutado', rejected: 'Plan rechazado', revoked: 'Aprobacion revocada', expired: 'Aprobacion caducada', cancelled: 'Aprobacion anulada' }[a.status];
+  return [el('p', { style: 'color:var(--muted)' }, label + (a.decided_by ? ' (' + String(a.decided_by).replace('user:', '') + ')' : '') + (a.note ? ': ' + a.note : ''))];
+}
+async function decide(id, action) {
+  const body = {};
+  if (action === 'reject') { body.reason = prompt('Motivo del rechazo (el agente lo vera para rehacer el plan):'); if (!body.reason) return; }
+  else if (action === 'revoke') { body.reason = prompt('Motivo de la revocacion:') || 'Revocada'; }
+  else if (!confirm('Vas a autorizar al agente a EJECUTAR exactamente el plan propuesto, una sola vez. Lo has revisado?')) return;
+  try { await api('approvals/' + id + '/' + action, { method: 'POST', body }); await load(); if (openId) await openTicket(openId); } catch (e) { fail(e); }
+}
+vmPolicyButtons();
+async function renderApprovals() {
+  const list = await api('approvals?status=pending&project_id=' + projectId); const box = $('#approvals');
+  $('#approvalsBox').style.display = list.length ? 'block' : 'none';
+  box.replaceChildren();
+  for (const a of list) {
+    box.append(el('div', { class: 'comment' }, el('b', {}, a.ticket_title), el('small', { style: 'color:var(--muted)' }, '  propone ' + agentName(a.agent_id) + ' · ' + new Date(a.created_at).toLocaleString()), '\n' + a.plan_preview + (a.plan_preview.length >= 600 ? '...' : ''),
+      el('div', { class: 'row' }, el('button', { class: 'secondary', onclick: () => openTicket(a.ticket_id) }, 'Abrir ticket'),
+        ...(canDecide() ? [el('button', { onclick: () => decide(a.id, 'approve') }, 'Aprobar y ejecutar'), el('button', { class: 'secondary', onclick: () => decide(a.id, 'reject') }, 'Rechazar')] : []))));
+  }
+}
+
+// ---- Maquinas virtuales (Proxmox)
+const VMST = { pending_approval: 'Pendiente de aprobacion', creating: 'Creandose', running: 'Encendida', stopped: 'Apagada', destroying: 'Destruyendose', failed: 'Fallo', destroyed: 'Destruida', rejected: 'Rechazada' };
+const VMDEFAULT = { enabled: false, connection: 'proxmox', node: '', pool: 'teamit', bridge: 'vmbr-lab', vlan: null, storage: '', templates: [{ vmid: 9000, name: 'debian-12', os: 'linux', max_cores: 4, max_memory_mb: 8192 }, { vmid: 9100, name: 'windows-2022', os: 'windows', max_cores: 4, max_memory_mb: 8192, approval: 'required' }], quotas: { max_vms: 3, max_cores: 8, max_memory_mb: 16384, max_creates_per_run: 3, max_creates_per_day: 10, max_exec_per_run: 300 }, ttl_hours: { default: 8, max: 48 }, allow_in_plan_mode: true };
+async function vmAction(v, action, body) {
+  if (action === 'destroy' && !confirm('Destruir la maquina ' + v.name + '? Se borra con su disco.')) return;
+  if (action === 'approve' && !confirm('Aprobar la creacion de ' + v.name + ' (' + v.os + ', ' + v.cores + ' CPU, ' + v.memory_mb + ' MB)?')) return;
+  if (action === 'reject') { body = { reason: prompt('Motivo del rechazo:') || 'Rechazada' }; }
+  if (action === 'extend') { const h = Number(prompt('Ampliar cuantas horas?', '4')); if (!h) return; body = { hours: h }; }
+  try { await api('vms/' + v.id + '/' + action, { method: 'POST', body: body || {} }); await renderVms(); } catch (e) { fail(e); }
+}
+async function renderVms() {
+  const box = $('#vmBox');
+  let pol; try { pol = await api('projects/' + projectId + '/vm-policy'); } catch { box.style.display = 'none'; return; }
+  const isAdmin = me && me.role === 'admin';
+  const enabled = pol.policy.enabled;
+  box.style.display = enabled || isAdmin ? 'block' : 'none';
+  $('#vmIntro').textContent = enabled ? 'Los agentes crean maquinas Linux o Windows en Proxmox cuando las necesitan, dentro de esta politica. Nunca tienen las credenciales de Proxmox: Teamit las usa por ellos y deja todo registrado.' : 'Desactivadas en este proyecto.';
+  $('#vmPolicyBox').style.display = isAdmin ? '' : 'none';
+  if (isAdmin && document.activeElement !== $('#vmPolicy')) $('#vmPolicy').value = JSON.stringify(enabled || pol.policy.templates.length ? pol.policy : VMDEFAULT, null, 2);
+  const list = $('#vmList'); list.replaceChildren();
+  if (!enabled) return;
+  const vms = await api('vms?project_id=' + projectId);
+  if (!vms.length) list.append(el('p', { style: 'color:var(--muted)' }, 'Ahora no hay ninguna maquina.'));
+  for (const v of vms) {
+    const mgr = canDecide();
+    const color = v.status === 'running' ? 'var(--ok)' : v.status === 'pending_approval' ? 'var(--warn)' : v.status === 'failed' ? 'var(--bad)' : 'var(--muted)';
+    list.append(el('div', { class: 'comment', style: v.status === 'pending_approval' ? 'border:1px solid var(--warn);border-radius:6px;padding:8px' : '' },
+      el('b', {}, v.name), ' ', el('span', { style: 'color:' + color }, VMST[v.status] || v.status),
+      el('small', { style: 'color:var(--muted)' }, '  ' + v.template + ' (' + v.os + ') · ' + v.cores + ' CPU · ' + v.memory_mb + ' MB' + (v.ip ? ' · ' + v.ip : '') + (v.expires_at && ['running', 'stopped'].includes(v.status) ? ' · caduca ' + new Date(v.expires_at).toLocaleString() : '')),
+      v.purpose ? el('div', { style: 'color:var(--muted)' }, v.purpose) : '', v.last_error ? el('div', { style: 'color:var(--bad)' }, v.last_error) : '',
+      el('div', { class: 'row' },
+        el('button', { class: 'secondary', onclick: () => vmDetail(v) }, 'Historial'),
+        ...(mgr && v.status === 'pending_approval' ? [el('button', { onclick: () => vmAction(v, 'approve') }, 'Aprobar'), el('button', { class: 'secondary', onclick: () => vmAction(v, 'reject') }, 'Rechazar')] : []),
+        ...(mgr && ['running', 'stopped'].includes(v.status) ? [el('button', { class: 'secondary', onclick: () => vmAction(v, 'extend') }, 'Ampliar'), el('button', { class: 'secondary', onclick: () => vmAction(v, 'destroy') }, 'Destruir')] : []))));
+  }
+}
+async function vmDetail(v) {
+  try {
+    const d = await api('vms/' + v.id);
+    alert(d.name + '\n\n' + (d.commands.length ? d.commands.map((c) => new Date(c.at).toLocaleTimeString() + ' [' + c.kind + '] ' + c.command.slice(0, 200) + (c.error ? '  ERROR: ' + c.error : c.exit_code !== null ? '  -> ' + c.exit_code : '')).join('\n') : 'Sin comandos todavia.'));
+  } catch (e) { fail(e); }
+}
+function vmPolicyButtons() {
+  const read = () => { try { return JSON.parse($('#vmPolicy').value); } catch { throw new Error('La politica no es un JSON valido'); } };
+  $('#vmPolicyBtns').replaceChildren(
+    el('button', { onclick: async () => { try { await api('projects/' + projectId + '/vm-policy', { method: 'PUT', body: read() }); $('#vmTest').textContent = 'Politica guardada.'; await renderVms(); } catch (e) { fail(e); } } }, 'Guardar politica'),
+    el('button', { class: 'secondary', onclick: async () => {
+      try {
+        const r = await api('projects/' + projectId + '/vm-policy/test', { method: 'POST', body: read() });
+        $('#vmTest').replaceChildren(el('b', { style: 'color:' + (r.ok ? 'var(--ok)' : 'var(--bad)') }, r.ok ? 'Todo en orden' : 'Hay problemas'),
+          ...r.results.map((x) => el('div', { style: 'color:' + (x.level === 'ok' ? 'var(--ok)' : x.level === 'warn' ? 'var(--warn)' : 'var(--bad)') }, (x.level === 'ok' ? 'OK ' : x.level === 'warn' ? 'AVISO ' : 'FALLA ') + x.name + (x.detail ? ' - ' + x.detail : ''))));
+      } catch (e) { fail(e); }
+    } }, 'Probar conexion'));
+}
+
+// ---- Auditoria del proyecto
+const SEVCOLOR = { critical: 'var(--bad)', high: 'var(--bad)', medium: 'var(--warn)', low: 'var(--muted)', info: 'var(--muted)' };
+const FSTATE = { open: 'Abierto', accepted: 'Aceptado', fixed: 'Corregido', wont_fix: 'Descartado' };
+let auditData = null;
+function banner(color, ...kids) { return el('div', { style: `border-left:4px solid ${color};padding:8px 12px;background:var(--bg);border-radius:6px` }, ...kids); }
+async function renderAudit() {
+  const d = auditData = await api('projects/' + projectId + '/audit'); const box = $('#auditStatus'); box.replaceChildren();
+  const p = d.project, admin = me && me.role === 'admin';
+  const start = el('button', { class: 'admin-only', onclick: startAuditUi }, p.audit_status === 'completed' || p.audit_status === 'waived' ? 'Iniciar nueva auditoria' : 'Iniciar auditoria');
+  const waive = el('button', { class: 'secondary admin-only', onclick: waiveUi }, 'Eximir con motivo');
+  if (p.audit_status === 'pending') {
+    box.append(banner('var(--bad)', el('b', {}, 'Proyecto sin auditar. '), p.audit_required ? 'Los agentes no trabajaran en tickets normales hasta completar la auditoria inicial (solo lectura: inventario, hallazgos con evidencia y lagunas).' : 'La auditoria obligatoria esta desactivada en este servidor.',
+      el('div', { class: 'row' }, start, waive)));
+  } else if (p.audit_status === 'in_progress') {
+    const t = d.current_tickets, areas = t.filter((x) => x.kind === 'audit_area'), done = areas.filter((x) => x.status === 'done').length;
+    box.append(banner('var(--warn)', el('b', {}, 'Auditoria en curso: '), done + ' de ' + areas.length + ' areas aprobadas. ',
+      'Cada area la revisa un auditor especializado; apruebala en su ticket. Cuando todas esten aprobadas, el coordinador consolida el informe y tu lo apruebas.',
+      ...t.map((x) => el('div', {}, el('a', { href: '#', onclick: (e) => { e.preventDefault(); openTicket(x.id); } }, x.title), el('small', { style: 'color:var(--muted)' }, ' · ' + agentName(x.assignee_id) + ' · ' + STATUS[x.status]))),
+      el('div', { class: 'row' }, el('button', { class: 'secondary admin-only', onclick: cancelAuditUi }, 'Cancelar auditoria'))));
+  } else if (p.audit_status === 'completed') {
+    box.append(banner(p.audit_stale ? 'var(--warn)' : 'var(--ok)', el('b', {}, 'Auditado'), ' el ' + new Date(p.audited_at).toLocaleDateString() + ' (hace ' + p.audit_age_days + ' dias). ' + (p.audit_stale ? 'La auditoria esta caducada: conviene repetirla. ' : ''),
+      'Abiertos: ' + Object.entries(d.findings).map(([k, v]) => v + ' ' + k).join(', ') + (d.gaps ? ' · ' + d.gaps + ' lagunas por verificar' : '') + ' · ' + d.inventory + ' elementos de inventario.',
+      el('div', { class: 'row' }, start)));
+  } else {
+    box.append(banner('var(--muted)', el('b', {}, 'Eximido de la auditoria inicial. '), 'Motivo: ' + (p.audit_waived_reason || '-'), el('div', { class: 'row' }, start)));
+  }
+  $('#auditReport').textContent = d.report || '(todavia no hay informe)';
+  const [fnd, inv] = await Promise.all([api('findings?project_id=' + projectId), api('inventory?project_id=' + projectId)]);
+  renderFindings(fnd); renderInventory(inv);
+}
+function renderFindings(all) {
+  const sev = $('#findSev').value, states = $('#findState').value.split(',').filter(Boolean);
+  const list = all.filter((f) => (!sev || f.severity === sev) && (!states.length || states.includes(f.status)));
+  const box = $('#findings'); box.replaceChildren();
+  if (!list.length) box.append(el('p', {}, 'Sin hallazgos con este filtro.'));
+  for (const f of list) {
+    const st = el('select', { onchange: (e) => patchFinding(f.id, { status: e.target.value }) }, ...Object.entries(FSTATE).map(([k, v]) => el('option', { value: k, selected: k === f.status }, v)));
+    box.append(el('div', { class: 'comment' },
+      el('b', { style: `color:${SEVCOLOR[f.severity]}` }, f.kind === 'gap' ? '[laguna - no verificado] ' : '[' + f.severity + '] '), f.title, el('small', { style: 'color:var(--muted)' }, '  ' + f.area + ' · ' + agentName(f.author)),
+      f.evidence ? '\nEvidencia: ' + f.evidence : '', f.recommendation ? '\nRecomendacion: ' + f.recommendation : '',
+      el('div', { class: 'row' }, st, ...(f.kind === 'finding' && (f.status === 'open' || f.status === 'accepted') ? [el('button', { class: 'secondary', onclick: () => findingTicket(f.id) }, 'Crear ticket de correccion')] : []))));
+  }
+  box.dataset.all = '1'; renderFindings.cache = all;
+}
+function renderInventory(items) {
+  const box = $('#inventory'); box.replaceChildren();
+  if (!items.length) { box.append(el('p', {}, 'Inventario vacio.')); return; }
+  const byCat = {}; for (const i of items) (byCat[i.category] ||= []).push(i);
+  for (const [cat, list] of Object.entries(byCat)) box.append(el('div', { class: 'comment' }, el('b', {}, cat + ' (' + list.length + '): '), list.map((i) => i.name + (i.details ? ' - ' + i.details : '')).join(' · ')));
+}
+$('#findSev').addEventListener('change', () => renderFindings(renderFindings.cache || []));
+$('#findState').addEventListener('change', () => renderFindings(renderFindings.cache || []));
+async function patchFinding(id, body) { try { await api('findings/' + id, { method: 'PATCH', body }); await refreshLearning(); } catch (e) { fail(e); } }
+async function findingTicket(id) { try { const t = await api('findings/' + id + '/ticket', { method: 'POST' }); await load(); await openTicket(t.id); } catch (e) { fail(e); } }
+async function startAuditUi() {
+  if (!confirm('Se crearan un ticket para el coordinador y uno por cada area (infraestructura, redes, seguridad, identidad, copias, documentacion y costes). Los auditores trabajan en solo lectura. Continuar?')) return;
+  try { await api('projects/' + projectId + '/audit/start', { method: 'POST' }); await load(); } catch (e) { fail(e); }
+}
+async function waiveUi() {
+  const reason = prompt('Motivo de la exencion (minimo 10 caracteres; queda registrado):'); if (!reason) return;
+  try { await api('projects/' + projectId + '/audit/waive', { method: 'POST', body: { reason } }); await load(); } catch (e) { fail(e); }
+}
+async function cancelAuditUi() {
+  if (!confirm('Cancelar la auditoria en curso? Sus tickets quedaran bloqueados.')) return;
+  try { await api('projects/' + projectId + '/audit/cancel', { method: 'POST' }); await load(); } catch (e) { fail(e); }
+}
+
+// ---- Vault de credenciales (solo administradores)
+const parseFields = (text) => {
+  const out = {}; let cur = null;
+  for (const line of text.split('\n')) {
+    const m = /^([a-z][a-z0-9_]*)=(.*)$/.exec(line);
+    if (m) { cur = m[1]; out[cur] = m[2]; } else if (cur) out[cur] += '\n' + line;
+  }
+  for (const k of Object.keys(out)) out[k] = out[k].replace(/\s+$/, '');
+  return out;
+};
+const parseEnvMap = (text) => text.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const [env, rest] = l.split('='); const [field, as] = (rest || '').split(':'); return { env: env.trim(), field: field.trim(), ...(as ? { as: as.trim() === 'file' ? 'file' : 'env' } : {}) }; });
+const dateOrNull = (t) => { const v = t.trim(); if (!v) return null; const ms = Date.parse(v); if (isNaN(ms)) throw new Error('Fecha no valida (usa AAAA-MM-DD)'); return ms; };
+const SECRET_TYPES = [
+  ['ssh', 'SSH (campos: private_key y/o password, passphrase · parametros: host, username, port, known_hosts)'],
+  ['http_basic', 'HTTP Basic (campo: password · parametros: username, url)'],
+  ['api_key', 'Clave de API (campo: key · parametros: header, scheme, url)'],
+  ['web_login', 'Login web con formulario HTML (campo: password · parametros: login_url, username, username_field, password_field)'],
+  ['oauth_client', 'OAuth (campos: client_id, client_secret, refresh_token · parametros: token_url, scopes, grant, inject, auth_url...)'],
+  ['token', 'Token / API key simple (campo: token)'], ['password', 'Usuario y contrasena (campo: password)'], ['ssh_key', 'Clave SSH sin servidor (campo: private_key)'],
+  ['certificate', 'Certificado (campos: certificate, private_key)'], ['connection_string', 'Cadena de conexion (campo: url)'], ['generic', 'Otro (campos libres)'],
+];
+
+async function renderVault() {
+  if (!me || me.role !== 'admin') return;
+  let st;
+  try { st = await api('vault/status'); } catch { $('#vaultStatus').textContent = 'El vault no esta activo.'; return; }
+  const box = $('#vaultStatus'); box.replaceChildren();
+  box.append(el('p', {}, `Clave maestra: ${st.source} (id ${st.kid}) · ${st.secrets} credenciales · ver valores: ${st.reveal_enabled ? 'activado' : 'desactivado'} · ` +
+    (st.expired.length ? `CADUCADAS: ${st.expired.join(', ')} · ` : '') + (st.expiring.length ? `caducan pronto: ${st.expiring.join(', ')} · ` : '') + (st.stale.length ? `sin rotar: ${st.stale.join(', ')} · ` : '') + `peticiones pendientes: ${st.pending_requests}`));
+  for (const w of st.warnings) box.append(el('p', { style: 'color:var(--warn)' }, w));
+  const [secrets, requests, audit] = await Promise.all([api('vault/secrets'), api('vault/requests?status=pending'), api('vault/audit?limit=50')]);
+  const list = $('#vaultList'); list.replaceChildren();
+  if (!secrets.length) list.append(el('p', {}, 'Todavia no hay credenciales.'));
+  const projName = (id) => (projects.find((p) => p.id === id) || {}).name || id;
+  for (const x of secrets) {
+    const flags = [x.expired ? 'CADUCADA' : '', x.expiring_soon ? 'caduca pronto' : '', x.stale ? 'sin rotar' : '', x.enabled ? '' : 'desactivada'].filter(Boolean);
+    list.append(el('div', { class: 'comment' },
+      el('b', {}, x.name), el('small', { style: 'color:var(--muted)' }, `  ${x.type} · ${x.level === 'write' ? 'ESCRITURA (solo con plan aprobado)' : 'lectura'} · ${x.scope === 'global' ? 'global' : 'proyecto ' + projName(x.project_id)}${x.connector_id ? ' · conector ' + ((connectors.find((c) => c.id === x.connector_id) || {}).name || x.connector_id) : ''}${x.agent_ids.length ? ' · solo ' + x.agent_ids.join(', ') : ''}`),
+      flags.length ? el('b', { style: 'color:var(--bad)' }, '  ' + flags.join(' · ')) : '',
+      Object.keys(x.params).length ? el('div', { style: 'color:var(--muted)' }, 'Parametros: ' + Object.entries(x.params).filter(([k]) => k !== 'known_hosts').map(([k, v]) => k + '=' + String(v).slice(0, 60)).join(' · ') + (x.params.known_hosts ? ' · known_hosts: si' : '')) : '',
+      x.authorization ? el('b', { style: 'color:' + (x.authorization === 'authorized' ? 'var(--ok)' : 'var(--warn)') }, x.authorization === 'authorized' ? 'OAuth autorizado. ' : 'OAuth pendiente de autorizar. ') : '',
+      el('div', { style: 'color:var(--muted)' }, `Variables: ${x.env.map((m) => m.env + (m.as === 'file' ? ' (fichero)' : m.kind === 'calculada' ? ' (calculada)' : '')).join(', ')} · version ${x.version} · usada ${x.use_count} veces${x.last_used_at ? ' (ultima ' + new Date(x.last_used_at).toLocaleString() + ')' : ''}${x.expires_at ? ' · caduca ' + new Date(x.expires_at).toLocaleDateString() : ''}${x.rotate_every_days ? ' · rotar cada ' + x.rotate_every_days + ' dias' : ''}`),
+      el('div', { class: 'row' },
+        el('button', { class: 'secondary', onclick: () => testSecret(x) }, 'Probar'),
+        ...(x.authorization ? [el('button', { onclick: () => authorizeSecret(x) }, x.authorization === 'authorized' ? 'Volver a autorizar' : 'Autorizar')] : []),
+        el('button', { class: 'secondary', onclick: () => rotateSecret(x) }, 'Rotar valor'),
+        el('button', { class: 'secondary', onclick: () => editSecret(x) }, 'Politica'),
+        ...(st.reveal_enabled ? [el('button', { class: 'secondary', onclick: () => revealSecret(x) }, 'Ver valor')] : []),
+        el('button', { class: 'secondary', onclick: () => delSecret(x) }, 'Borrar'))));
+  }
+  const rq = $('#vaultRequests'); rq.replaceChildren();
+  if (requests.length) rq.append(el('h3', {}, 'Peticiones de los agentes'));
+  for (const r of requests) {
+    rq.append(el('div', { class: 'comment', style: 'border-left:3px solid var(--warn);padding-left:8px' },
+      el('b', {}, agentName(r.agent_id)), ' pide acceso a ', el('b', {}, r.secret_name || r.wanted), ' en ' + projName(r.project_id), r.reason ? '\nMotivo: ' + r.reason : '',
+      el('div', { class: 'row' },
+        el('button', { onclick: () => decideRequest(r, 'approve') }, 'Conceder por horas'),
+        el('button', { class: 'secondary', onclick: () => decideRequest(r, 'reject') }, 'Rechazar'))));
+  }
+  const au = $('#vaultAudit'); au.replaceChildren();
+  for (const e of audit) au.append(el('div', { class: 'comment', style: 'padding:3px 0' }, new Date(e.at).toLocaleString() + ' · ' + e.actor.replace('user:', '').replace('agent:', 'agente ') + ' · ' + e.action + (e.secret_name ? ' · ' + e.secret_name : '')));
+}
+function secretForm(x) {
+  return [
+    { name: 'name', label: 'Nombre (minusculas, sin espacios)' },
+    { name: 'description', label: 'Descripcion' },
+    { name: 'type', label: 'Tipo', type: 'select', options: SECRET_TYPES },
+    { name: 'level', label: 'Nivel de acceso', type: 'select', options: [['read', 'Lectura (disponible siempre)'], ['write', 'Escritura (solo en ejecuciones con plan aprobado)']], hint: 'Si la herramienta permite credenciales distintas para leer y para modificar, guarda cada una por separado.' },
+    { name: 'scope', label: 'Ambito', type: 'select', options: [['project', 'Solo este proyecto'], ['global', 'Global (todos los proyectos)']] },
+    { name: 'connector_id', label: 'Conector (opcional)', type: 'select', options: [['', 'Cualquiera'], ...connectors.map((c) => [c.id, c.name])], hint: 'Si eliges uno, solo se entrega cuando ese conector esta disponible.' },
+    { name: 'agent_ids', label: 'Agentes autorizados (uno por linea; vacio = cualquiera)', type: 'textarea', hint: 'Ids: ' + agents.filter((a) => !a.retired_at).map((a) => a.id).slice(0, 14).join(', ') },
+    { name: 'params', label: 'Parametros NO secretos (una linea clave=valor)', type: 'textarea', hint: 'Ej. SSH: host=srv.example.com, username=deploy, port=22, known_hosts=<linea de known_hosts> (verifica la huella del servidor). OAuth: token_url=https://..., scopes=..., grant=client_credentials|refresh_token|authorization_code, inject=token (el agente recibe un token de corta duracion, no el secreto). Para quitar un parametro deja clave= vacio.' },
+    ...(x ? [] : [{ name: 'fields', label: 'Valores secretos (una linea campo=valor)', type: 'textarea', hint: 'Ej.: token=eyJ... · password=... · client_id=... y client_secret=... · private_key= seguido de la clave en varias lineas. Lo que no es secreto (servidor, usuario, URL) va en los parametros.' },
+      { name: 'env_map', label: 'Variables de entorno (solo tipos libres: VARIABLE=campo o VARIABLE=campo:file)', type: 'textarea', hint: 'Si lo dejas vacio se generan solas a partir del nombre. SSH, HTTP, clave de API, login web y OAuth las generan siempre.' }]),
+    { name: 'expires', label: 'Caduca el (AAAA-MM-DD, opcional)' },
+    { name: 'rotate', label: 'Rotar cada N dias (opcional, para avisar)' },
+  ];
+}
+$('#newSecret').addEventListener('click', () => openEditor({ title: 'Nueva credencial', values: { type: 'ssh', level: 'read', scope: 'project', connector_id: '', agent_ids: '', params: '' }, fields: secretForm(null),
+  onSave: (b) => api('vault/secrets', { method: 'POST', body: { name: b.name, description: b.description, type: b.type, level: b.level, scope: b.scope, project_id: b.scope === 'project' ? projectId : undefined, connector_id: b.connector_id || undefined, agent_ids: b.agent_ids.split('\n').map((a) => a.trim()).filter(Boolean), fields: parseFields(b.fields), params: parseFields(b.params), ...(b.env_map.trim() ? { env_map: parseEnvMap(b.env_map) } : {}), expires_at: dateOrNull(b.expires), rotate_every_days: b.rotate.trim() ? Number(b.rotate) : null } }).then(renderVault) }));
+function editSecret(x) {
+  openEditor({ title: 'Politica de ' + x.name, values: { ...x, params: Object.entries(x.params).map(([k, v]) => k + '=' + v).join('\n'), agent_ids: x.agent_ids.join('\n'), connector_id: x.connector_id || '', expires: x.expires_at ? new Date(x.expires_at).toISOString().slice(0, 10) : '', rotate: x.rotate_every_days ?? '', enabled: x.enabled }, fields: [...secretForm(x), { name: 'enabled', label: 'Activa', type: 'checkbox' }],
+    onSave: (b) => api('vault/secrets/' + x.id, { method: 'PATCH', body: { name: b.name, description: b.description, level: b.level, scope: b.scope, project_id: b.scope === 'project' ? (x.project_id || projectId) : undefined, connector_id: b.connector_id || null, agent_ids: b.agent_ids.split('\n').map((a) => a.trim()).filter(Boolean), params: parseFields(b.params), enabled: b.enabled, expires_at: dateOrNull(b.expires), rotate_every_days: String(b.rotate).trim() ? Number(b.rotate) : null } }).then(renderVault) });
+}
+function rotateSecret(x) {
+  openEditor({ title: 'Rotar ' + x.name + ' (version ' + x.version + ' -> ' + (x.version + 1) + ')', values: {}, fields: [
+    { name: 'fields', label: 'Valores nuevos (campo=valor; solo los campos que cambian)', type: 'textarea', hint: 'No se muestran los valores actuales. Se conservan las ultimas 5 versiones por si hay que volver atras.' },
+    { name: 'reason', label: 'Motivo (queda en el registro)' }],
+    onSave: (b) => api('vault/secrets/' + x.id + '/value', { method: 'PUT', body: { fields: parseFields(b.fields), reason: b.reason } }).then(renderVault) });
+}
+async function testSecret(x) {
+  try {
+    const r = await api('vault/secrets/' + x.id + '/test', { method: 'POST' });
+    alert((r.ok === true ? 'FUNCIONA' : r.ok === false ? 'FALLA' : 'SIN PRUEBA') + '\n' + [r.status ? 'Respuesta HTTP ' + r.status : '', r.type ? 'Tipo de clave: ' + r.type : '', r.fingerprint ? 'Huella: ' + r.fingerprint : '', r.expires_in ? 'Token valido ' + r.expires_in + ' s' : '', r.scope ? 'Ambito: ' + r.scope : '', r.error || '', r.note || '', r.warning || ''].filter(Boolean).join('\n'));
+    renderVault();
+  } catch (e) { fail(e); }
+}
+async function authorizeSecret(x) {
+  try {
+    const r = await api('vault/secrets/' + x.id + '/oauth/start', { method: 'POST' });
+    window.open(r.url, '_blank', 'noopener');
+    alert('Se ha abierto la pagina del proveedor para conceder el acceso. Cuando termines volveras a Teamit; recarga el panel para ver el estado.');
+  } catch (e) { fail(e); }
+}
+async function revealSecret(x) {
+  const reason = prompt('Motivo para ver el valor (queda en el registro):'); if (!reason) return;
+  try { const r = await api('vault/secrets/' + x.id + '/reveal', { method: 'POST', body: { reason } }); alert(Object.entries(r.fields).map(([k, v]) => k + '=' + v).join('\n')); renderVault(); } catch (e) { fail(e); }
+}
+async function delSecret(x) { if (!confirm('Borrar la credencial ' + x.name + ' y todas sus versiones? Los agentes dejaran de recibirla.')) return; try { await api('vault/secrets/' + x.id, { method: 'DELETE' }); renderVault(); } catch (e) { fail(e); } }
+async function decideRequest(r, action) {
+  const body = {};
+  if (action === 'approve') {
+    body.hours = Number(prompt('Horas de acceso (1-168):', '24')); if (!body.hours) return;
+    if (!r.secret_id) { const name = prompt('La peticion no apunta a una credencial existente. Nombre de la credencial a conceder:'); if (!name) return; const found = (await api('vault/secrets')).find((x) => x.name === name.trim().toLowerCase()); if (!found) { fail(new Error('No existe esa credencial')); return; } body.secret_id = found.id; }
+  } else { body.note = prompt('Motivo (opcional):') || ''; }
+  try { await api('vault/requests/' + r.id + '/' + action, { method: 'POST', body }); renderVault(); } catch (e) { fail(e); }
+}
+
+// ---- Control (estadisticas y auditoria)
+const usd = (n) => '$' + Number(n).toFixed(n < 1 ? 3 : 2);
+function bar(spent, limit) {
+  const pct = Math.min(100, (spent / limit) * 100);
+  return el('div', { style: 'background:var(--bg);border-radius:4px;height:8px;margin:2px 0 6px' }, el('div', { style: `height:8px;border-radius:4px;width:${pct}%;background:${pct > 90 ? 'var(--bad)' : pct > 70 ? 'var(--warn)' : 'var(--ok)'}` }));
+}
+async function renderStats() {
+  const st = await api('stats?project_id=' + projectId); const box = $('#stats'); box.replaceChildren();
+  const q = st.quality;
+  box.append(el('p', {}, 'Este mes (' + (projects.find((p) => p.id === projectId) || {}).name + '): ', el('b', {}, usd(st.cost_usd)), ' · ' + st.runs + ' ejecuciones (' + st.failed + ' fallidas) · ' + (st.input_tokens + st.output_tokens).toLocaleString() + ' tokens · coste medio ' + usd(st.avg_cost_per_run),
+    ' · valoradas ' + q.rated + ': ' + q.good + ' aprobadas, ' + q.bad + ' devueltas'));
+  if (st.by_model.length) box.append(el('p', {}, 'Modelos usados: ' + st.by_model.map((m) => m.model + ' ' + m.runs + ' (' + usd(m.cost_usd) + (m.good + m.bad ? ', ' + m.good + '/' + (m.good + m.bad) + ' bien' : '') + ')').join(' · ')));
+  const pr = projects.find((x) => x.id === projectId), spent = (st.by_project.find((x) => x.project_id === projectId) || {}).cost_usd || 0;
+  if (pr && pr.budget_usd_month != null) box.append(el('div', {}, 'Presupuesto del proyecto: ' + usd(spent) + ' de ' + usd(pr.budget_usd_month), bar(spent, pr.budget_usd_month || 0.0001)));
+  for (const a of st.by_agent.filter((x) => x.budget_usd_month != null)) box.append(el('div', {}, a.name + ': ' + usd(a.cost_usd) + ' de ' + usd(a.budget_usd_month), bar(a.cost_usd, a.budget_usd_month || 0.0001)));
+  box.append(el('p', { style: 'color:var(--muted)' }, 'Memoria: ' + st.memory.active + ' recuerdos activos, ' + st.memory.archived + ' archivados · Subagentes activos: ' + st.subagents.active + ' · Consultas entre agentes pendientes: ' + st.pending_consultas + ' · Proyectos pendientes de auditar: ' + st.audits.pending + ' · Riesgos altos/criticos abiertos: ' + st.audits.open_critical + ' · Aprobaciones pendientes: ' + st.approvals.pending + ' · SLA vencidos: ' + st.sla.overdue + ' (vencen en 24 h: ' + st.sla.due_soon + ')'));
+}
+async function renderEvents() {
+  if (!me || me.role !== 'admin') return;
+  const ev = await api('events?limit=60'); const box = $('#events'); box.replaceChildren();
+  const who = (a) => a.startsWith('agent:') ? agentName(a.slice(6)) : a.replace('user:', '').replace('anon:', '? ');
+  for (const e of ev) box.append(el('div', { class: 'comment', style: 'padding:3px 0' }, new Date(e.at).toLocaleString() + ' · ' + who(e.actor) + ' · ' + e.type));
+  if (!ev.length) box.append(el('p', {}, 'Sin actividad.'));
+}
+
+// ---- Memoria y grafo
+async function renderMemory() {
+  const q = $('#memQ').value.trim(), archived = $('#memArchived').checked;
+  const list = await api('memory?project_id=' + projectId + (q ? '&q=' + encodeURIComponent(q) : '&status=' + (archived ? 'archived' : 'active')));
+  const box = $('#memory'); box.replaceChildren();
+  if (!list.length) box.append(el('p', {}, q ? 'Sin resultados.' : 'La memoria esta vacia: se ira llenando a medida que el equipo trabaje.'));
+  for (const m of list) {
+    box.append(el('div', { class: 'comment' },
+      el('b', {}, '[' + m.kind + '] ' + m.title), el('small', { style: 'color:var(--muted)' }, '  confianza ' + m.confidence.toFixed(2) + ' · ' + (m.scope === 'global' ? 'global' : 'proyecto') + ' · ' + (m.author === 'humano' ? 'Persona' : agentName(m.author)) + ' · usada ' + m.uses + ' veces' + (m.pinned ? ' · fijada' : '')),
+      m.body ? '\n' + m.body : '',
+      el('div', { class: 'row' },
+        el('button', { class: 'secondary', onclick: () => patchMem(m.id, { pinned: !m.pinned }) }, m.pinned ? 'Soltar' : 'Fijar'),
+        el('button', { class: 'secondary', onclick: () => patchMem(m.id, { status: m.status === 'active' ? 'archived' : 'active' }) }, m.status === 'active' ? 'Archivar' : 'Restaurar'),
+        el('button', { class: 'secondary admin-only', onclick: () => delMem(m) }, 'Borrar'))));
+  }
+}
+async function patchMem(id, body) { try { await api('memory/' + id, { method: 'PATCH', body }); await refreshLearning(); } catch (e) { fail(e); } }
+async function delMem(m) { if (!confirm('Borrar este recuerdo?')) return; try { await api('memory/' + m.id, { method: 'DELETE' }); await refreshLearning(); } catch (e) { fail(e); } }
+$('#memSearch').addEventListener('click', () => renderMemory().catch(fail));
+$('#memQ').addEventListener('keydown', (e) => { if (e.key === 'Enter') renderMemory().catch(fail); });
+$('#memArchived').addEventListener('change', () => renderMemory().catch(fail));
+$('#newMemory').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('#error').textContent = '';
+  const f = new FormData(e.target);
+  try { await api('memory', { method: 'POST', body: { kind: f.get('kind'), scope: f.get('scope'), project_id: projectId, title: f.get('title'), body: f.get('body') } }); e.target.reset(); await refreshLearning(); } catch (err) { fail(err); }
+});
+
+const NS = 'http://www.w3.org/2000/svg';
+const svgEl = (tag, attrs = {}, text) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); if (text) n.textContent = text; return n; };
+const GCOLOR = { project: '#e8590c', agent: '#3b82f6', skill: '#10b981', memory: '#a855f7', connector: '#f59e0b' };
+const GNAME = { project: 'proyecto', agent: 'agente', skill: 'habilidad', memory: 'recuerdo', connector: 'conector' };
+async function renderGraph() {
+  const g = await api('graph?project_id=' + projectId); const svg = $('#graph'); svg.replaceChildren();
+  const W = 900, H = 520;
+  const nodes = g.nodes.map((n, i) => ({ ...n, x: W / 2 + Math.cos(i * 2.4) * (60 + i * 3), y: H / 2 + Math.sin(i * 2.4) * (40 + i * 2), vx: 0, vy: 0 }));
+  const idx = new Map(nodes.map((n) => [n.id, n]));
+  const edges = g.edges.map((e) => ({ ...e, a: idx.get(e.from), b: idx.get(e.to) })).filter((e) => e.a && e.b);
+  for (let it = 0; it < 220; it++) {
+    for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+      const a = nodes[i], b = nodes[j]; let dx = a.x - b.x, dy = a.y - b.y; const d2 = dx * dx + dy * dy + 0.01, d = Math.sqrt(d2), f = 2200 / d2;
+      dx /= d; dy /= d; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
+    }
+    for (const e of edges) { const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, d = Math.sqrt(dx * dx + dy * dy) + 0.01, f = (d - 70) * 0.02; e.a.vx += dx / d * f; e.a.vy += dy / d * f; e.b.vx -= dx / d * f; e.b.vy -= dy / d * f; }
+    for (const n of nodes) { n.vx += (W / 2 - n.x) * 0.002; n.vy += (H / 2 - n.y) * 0.002; n.x = Math.min(W - 20, Math.max(20, n.x + n.vx)); n.y = Math.min(H - 20, Math.max(20, n.y + n.vy)); n.vx *= 0.6; n.vy *= 0.6; }
+  }
+  for (const e of edges) svg.append(svgEl('line', { x1: e.a.x, y1: e.a.y, x2: e.b.x, y2: e.b.y, stroke: '#98a2b3', 'stroke-opacity': 0.5, 'stroke-width': 0.6 + (e.weight || 1) }), );
+  for (const n of nodes) {
+    const r = n.type === 'project' ? 11 : n.type === 'agent' ? 8 : n.type === 'memory' ? 4 + 4 * (n.confidence || 0.5) : 6;
+    const grp = svgEl('g'); grp.append(svgEl('title', {}, GNAME[n.type] + ': ' + n.label + (n.type === 'memory' ? ' (confianza ' + n.confidence.toFixed(2) + ')' : '')));
+    grp.append(svgEl('circle', { cx: n.x, cy: n.y, r, fill: GCOLOR[n.type], 'fill-opacity': n.type === 'memory' ? 0.5 + 0.5 * n.confidence : 1 }));
+    if (n.type !== 'memory') grp.append(svgEl('text', { x: n.x + r + 3, y: n.y + 3, 'font-size': 10, fill: 'currentColor' }, n.label.slice(0, 22)));
+    svg.append(grp);
+  }
+  $('#legend').textContent = Object.entries(GNAME).map(([k, v]) => '● ' + v).join('   ') + '  (los recuerdos mas opacos tienen mas confianza)';
+  const l = $('#legend'); l.replaceChildren(...Object.entries(GNAME).map(([k, v]) => el('span', { style: `color:${GCOLOR[k]};margin-right:12px` }, '● ' + v)), document.createTextNode('Mas opaco = mas confianza.'));
+}
+async function refreshLearning() {
+  await Promise.all([renderApprovals(), renderAudit(), renderStats(), renderMemory(), renderGraph(), renderEvents()]);
+}
+
+// ---- Avisos en vivo: el panel se actualiza solo cuando cambia algo (otra persona, un agente, la cola)
+let live = null, liveTimer = null;
+function refreshOpen() {
+  if (!openId) return;
+  const typing = document.querySelector('#detail textarea');
+  if (typing && (typing.value.trim() || document.activeElement === typing)) return; // no pisar lo que se esta escribiendo
+  openTicket(openId).catch(() => {});
+}
+function startLive() {
+  if (live || !window.EventSource) return;
+  live = new EventSource('/api/stream');
+  live.addEventListener('change', () => {
+    clearTimeout(liveTimer);
+    liveTimer = setTimeout(() => { if (me) { load().then(refreshOpen).catch(() => {}); } }, 700);
+  });
+}
+function stopLive() { if (live) { live.close(); live = null; } }
+
+let me = null;
+function showLogin() { stopLive(); clearTimeout(rvTimer); rvOpen = null; me = null; $('#app').style.display = 'none'; $('#login').style.display = 'block'; document.querySelector('header').style.visibility = 'hidden'; }
+async function showApp(user) {
+  me = user; startLive(); document.body.classList.toggle('member', user.role !== 'admin'); const gopt = document.querySelector('#newMemory [name=scope] option[value=global]'); if (gopt) gopt.hidden = user.role !== 'admin';
+  $('#login').style.display = 'none'; $('#app').style.display = ''; document.querySelector('header').style.visibility = '';
+  $('#who').textContent = user.username + ' (' + (user.role === 'admin' ? 'admin' : 'miembro') + ')';
+  await load();
+  renderReviews().catch(failReview);
+}
+$('#loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('#loginError').textContent = '';
+  const f = new FormData(e.target);
+  try { const r = await api('auth/login', { method: 'POST', body: { username: f.get('username'), password: f.get('password') } }); e.target.reset(); await showApp(r.user); }
+  catch (err) { $('#loginError').textContent = err.message; }
+});
+$('#logout').addEventListener('click', async () => { await api('auth/logout', { method: 'POST' }).catch(() => {}); showLogin(); });
+$('#pwBtn').addEventListener('click', async () => {
+  const current = prompt('Contrasena actual'); if (!current) return;
+  const nw = prompt('Contrasena nueva (min. 12 caracteres)'); if (!nw) return;
+  try { await api('auth/password', { method: 'POST', body: { current, new: nw } }); alert('Contrasena cambiada. Se han cerrado tus otras sesiones.'); } catch (e) { fail(e); }
+});
+async function renderUsers() {
+  if (!me || me.role !== 'admin') return;
+  const users = await api('users'); const box = $('#users'); box.replaceChildren();
+  for (const u of users) {
+    const role = el('select', { onchange: (e) => patchUser(u.id, { role: e.target.value }) },
+      el('option', { value: 'member', selected: u.role === 'member' }, 'Miembro'), el('option', { value: 'admin', selected: u.role === 'admin' }, 'Admin'));
+    box.append(el('div', { class: 'row' }, el('b', {}, u.username), role,
+      el('label', {}, el('input', { type: 'checkbox', checked: !u.disabled, onchange: (e) => patchUser(u.id, { disabled: !e.target.checked }) }), ' activo'),
+      el('button', { class: 'secondary', onclick: () => resetPw(u) }, 'Nueva contrasena'),
+      el('button', { class: 'secondary', onclick: () => delUser(u) }, 'Borrar')));
+  }
+}
+async function patchUser(id, body) { try { await api('users/' + id, { method: 'PATCH', body }); } catch (e) { fail(e); } await renderUsers(); }
+async function resetPw(u) { const p = prompt('Nueva contrasena para ' + u.username + ' (min. 12 caracteres)'); if (p) await patchUser(u.id, { password: p }); }
+async function delUser(u) { if (!confirm('Borrar el usuario ' + u.username + '?')) return; try { await api('users/' + u.id, { method: 'DELETE' }); } catch (e) { fail(e); } await renderUsers(); }
+$('#newUser').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('#error').textContent = '';
+  const f = new FormData(e.target);
+  try { await api('users', { method: 'POST', body: { username: f.get('username'), password: f.get('password'), role: f.get('role') } }); e.target.reset(); await renderUsers(); } catch (err) { fail(err); }
+});
+
+// ---- Evaluacion de disenos
+const RV_VERDICT = { approve: 'Aprobado', approve_with_changes: 'Aprobado con cambios', reject: 'Rechazado' };
+const RV_SEV = { critical: 'Critico', high: 'Alto', medium: 'Medio', low: 'Bajo', info: 'Info' };
+const RV_DIM = { security: 'Seguridad', cost: 'Coste y precio', architecture: 'Arquitectura', reliability: 'Fiabilidad y continuidad', infrastructure: 'Infraestructura y redes' };
+const RV_SOURCE = { heuristic: 'regla automatica', rule: 'regla de presupuesto' };
+let rvTimer = null, rvOpen = null;
+// Barra de puntuacion: aqui mas es mejor (la bar() de gasto pinta en rojo lo alto).
+const rvBar = (score) => el('div', { style: 'background:var(--line);border-radius:4px;height:6px;margin-top:4px' }, el('div', { style: `height:6px;border-radius:4px;width:${score ?? 0}%;background:${score == null ? 'var(--muted)' : score >= 80 ? 'var(--ok)' : score >= 50 ? 'var(--warn)' : 'var(--bad)'}` }));
+const rvMoney = (n, cur) => { try { return new Intl.NumberFormat('es-ES', { style: 'currency', currency: cur, maximumFractionDigits: 0 }).format(n); } catch { return n + ' ' + cur; } };
+
+async function renderReviews() {
+  if (!me) return;
+  const sel = $('#reviewProject');
+  if (!sel.dataset.filled || sel.dataset.count !== String(projects.length)) {
+    sel.replaceChildren(el('option', { value: '' }, 'Sin proyecto (solo yo y los administradores)'),
+      ...projects.map((p) => el('option', { value: p.id }, p.name)));
+    sel.dataset.filled = '1'; sel.dataset.count = String(projects.length);
+  }
   const list = await api('reviews');
-  const ul = $('#reviewList'); ul.replaceChildren();
+  const box = $('#reviewList'); box.replaceChildren();
   for (const r of list) {
-    const badge = r.status === 'running' ? el('span', { class: 'badge' }, 'Evaluando…')
-      : r.status === 'failed' ? el('span', { class: 'badge reject' }, 'Fallida')
-      : el('span', { class: 'badge ' + r.verdict }, VERDICT[r.verdict]);
-    ul.append(el('li', { onclick: () => showReview(r.id) }, badge, r.title,
-      el('small', { style: 'margin-left:auto;color:var(--muted)' }, r.overall_score == null ? '' : r.overall_score + '/100')));
+    const badge = r.status === 'running' ? el('span', { class: 'rv-badge' }, 'Evaluando...')
+      : r.status === 'failed' ? el('span', { class: 'rv-badge reject' }, 'Fallida')
+      : el('span', { class: 'rv-badge ' + r.verdict }, RV_VERDICT[r.verdict]);
+    box.append(el('div', { class: 'rv-item', onclick: () => showReview(r.id).catch(failReview) }, badge, r.title,
+      el('small', { style: 'margin-left:auto;color:var(--muted)' }, (r.overall_score == null ? '' : r.overall_score + '/100 · ') + r.created_by)));
   }
-  clearTimeout(pollTimer);
-  if (list.some((r) => r.status === 'running') || (openReview && openReview.status === 'running')) {
-    pollTimer = setTimeout(async () => { await loadReviews().catch(() => {}); if (openReview) await showReview(openReview.id); }, 2500);
+  clearTimeout(rvTimer);
+  if (list.some((r) => r.status === 'running')) {
+    rvTimer = setTimeout(async () => { if (!me) return; await renderReviews().catch(() => {}); if (rvOpen) await showReview(rvOpen).catch(() => {}); }, 2500);
   }
 }
+function failReview(e) { $('#reviewError').textContent = e.message; }
 
 async function showReview(id) {
-  const r = await api('reviews/' + id); openReview = r;
-  const box = $('#reviewDetail'); box.style.display = 'block'; box.replaceChildren();
-  box.append(el('h2', {}, 'Resultado'), el('h3', { style: 'margin:0 0 6px' }, r.title));
-  if (r.status === 'running') box.append(el('p', {}, 'Los especialistas están revisando el diseño…'));
-  if (r.verdict) box.append(el('div', { class: 'row' }, el('span', { class: 'badge ' + r.verdict }, VERDICT[r.verdict]),
-    r.overall_score == null ? '' : el('b', {}, r.overall_score + '/100'),
-    el('a', { href: `/api/reviews/${r.id}/report.md`, target: '_blank' }, 'Informe en Markdown')));
-  if (r.incomplete) box.append(el('p', { class: 'err' }, 'Alguna dimensión no se pudo evaluar; el veredicto es provisional.'));
-  if (r.summary) box.append(el('p', {}, r.summary));
-  const scores = el('div', { class: 'scores' });
+  rvOpen = id;
+  const r = await api('reviews/' + id);
+  const box = $('#reviewDetail'); box.replaceChildren();
+  const project = projects.find((p) => p.id === r.project_id);
+  box.append(el('h3', { style: 'margin:0 0 6px' }, r.title),
+    el('div', { style: 'color:var(--muted)' }, 'Lanzada por ' + r.created_by + (project ? ' · proyecto ' + project.name : '')));
+  if (r.status === 'running') box.append(el('p', {}, 'Los especialistas estan revisando el diseno...'));
+  if (r.status === 'failed') box.append(el('p', { class: 'err' }, r.summary));
+  if (r.verdict) {
+    box.append(el('div', { class: 'row' }, el('span', { class: 'rv-badge ' + r.verdict }, RV_VERDICT[r.verdict]),
+      r.overall_score == null ? '' : el('b', {}, r.overall_score + '/100'),
+      el('a', { href: '/api/reviews/' + r.id + '/report.md', target: '_blank', rel: 'noopener' }, 'Informe en Markdown')));
+  }
+  if (r.incomplete) box.append(el('p', { class: 'err' }, 'Alguna dimension no se pudo evaluar; el veredicto es provisional.'));
+  if (r.summary && r.status === 'completed') {
+    box.append(el('p', {}, r.summary));
+    if (r.summary_source === 'fallback') box.append(el('p', { style: 'color:var(--muted)' }, 'Resumen automatico: el IT Manager no pudo redactarlo (' + r.summary_error + ').'));
+  }
+  const scores = el('div', { class: 'rv-scores' });
   for (const d of r.dimensions) {
-    const bar = el('div', { class: 'bar' }, el('i', { style: `width:${d.score ?? 0}%` }));
-    scores.append(el('div', { class: 'score' }, DIM[d.dimension], el('br'),
-      el('b', {}, d.status === 'running' ? '…' : d.score ?? 'n/d'),
-      el('small', {}, d.status === 'failed' ? 'No evaluada: ' + d.error : d.agent_id), bar));
+    scores.append(el('div', { class: 'rv-score' }, RV_DIM[d.dimension], el('br'),
+      el('b', {}, d.status === 'running' ? '...' : d.score ?? 'n/d'),
+      el('small', {}, d.status === 'failed' ? 'No evaluada: ' + d.error : d.agent_id), rvBar(d.score)));
   }
   box.append(scores);
   if (r.cost) {
     const c = r.cost;
     box.append(el('h3', {}, 'Coste estimado'),
-      el('p', {}, `${money(c.monthly_low, c.currency)} – ${money(c.monthly_high, c.currency)} al mes (confianza ${c.confidence})` +
-        (r.budget_monthly != null ? ` · presupuesto ${money(r.budget_monthly, r.currency)}` : '')));
-    for (const [title, items] of [['Supuestos', c.assumptions], ['Lo que más pesa', c.drivers], ['Posibles ahorros', c.savings]]) {
-      if (items.length) box.append(el('strong', {}, title), el('ul', { class: 'plain' }, ...items.map((i) => el('li', {}, i))));
+      el('p', {}, rvMoney(c.monthly_low, c.currency) + ' - ' + rvMoney(c.monthly_high, c.currency) + ' al mes (confianza ' + c.confidence + ')' +
+        (r.budget_monthly != null ? ' · presupuesto ' + rvMoney(r.budget_monthly, r.currency) : '')));
+    for (const [title, items] of [['Supuestos', c.assumptions], ['Lo que mas pesa', c.drivers], ['Posibles ahorros', c.savings]]) {
+      if (items.length) box.append(el('strong', {}, title), el('ul', { style: 'margin:4px 0;padding-left:18px' }, ...items.map((i) => el('li', {}, i))));
     }
   }
-  if (r.findings.length) box.append(el('h3', {}, 'Hallazgos'));
+  if (r.model_spend && r.model_spend.cost_usd > 0) {
+    box.append(el('p', { style: 'color:var(--muted)' }, 'Gasto en modelos: ' + r.model_spend.cost_usd.toFixed(2) + ' USD (' + r.model_spend.input_tokens + ' tokens de entrada, ' + r.model_spend.output_tokens + ' de salida). Cuenta para el presupuesto de los agentes.'));
+  }
+  if (r.findings.length) box.append(el('h3', {}, 'Hallazgos (' + r.findings.length + ')'));
   for (const f of r.findings) {
-    box.append(el('div', { class: 'finding' },
-      el('span', { class: 'badge ' + f.severity }, SEV[f.severity]), ' ', el('b', {}, f.title), ' ',
-      el('span', { class: 'tag' }, DIM[f.dimension]), ' ', f.source !== 'agent' ? el('span', { class: 'tag' }, SOURCE[f.source]) : '',
-      f.detail ? el('p', {}, f.detail) : '', f.recommendation ? el('p', { class: 'rec' }, 'Recomendación: ' + f.recommendation) : ''));
+    box.append(el('div', { class: 'rv-finding' },
+      el('span', { class: 'rv-badge ' + f.severity }, RV_SEV[f.severity]), ' ', el('b', {}, f.title), ' ',
+      el('span', { class: 'rv-tag' }, RV_DIM[f.dimension]), ' ', f.source !== 'agent' ? el('span', { class: 'rv-tag' }, RV_SOURCE[f.source]) : '',
+      f.detail ? el('p', {}, f.detail) : '', f.recommendation ? el('p', { class: 'rec' }, 'Recomendacion: ' + f.recommendation) : ''));
   }
 }
 
@@ -285,14 +1058,17 @@ $('#newReview').addEventListener('submit', async (e) => {
   const f = new FormData(e.target);
   const body = { title: f.get('title'), content: f.get('content'), currency: f.get('currency') || 'EUR', context_notes: f.get('context_notes') };
   if (f.get('budget_monthly')) body.budget_monthly = Number(f.get('budget_monthly'));
+  if (f.get('project_id')) body.project_id = f.get('project_id');
   try {
     const r = await api('reviews', { method: 'POST', body });
-    e.target.reset(); e.target.currency.value = 'EUR';
-    await loadReviews(); await showReview(r.id);
-  } catch (err) { $('#reviewError').textContent = err.message; }
+    e.target.reset(); e.target.currency.value = 'EUR'; $('#reviewFormBox').open = false;
+    await renderReviews(); await showReview(r.id);
+  } catch (err) { failReview(err); }
 });
 
-load().catch(fail);
+(async () => {
+  try { const r = await api('auth/me'); await showApp(r.user); await renderUsers(); } catch { showLogin(); }
+})();
 </script>
 </body>
 </html>

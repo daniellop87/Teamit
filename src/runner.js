@@ -1,39 +1,56 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
+import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
+import { availableConnectors, connectorEnv } from './connectors.js';
+import { expertPrompt, webTools } from './experts.js';
+import { createImprovementsFromPlan, deliverImprovement } from './improvements.js';
+import { actionMode, consumeApproval, findUsableApproval, needsApproval, requestApproval } from './approvals.js';
+import { assertCanRun, auditDigest, ingestAuditBlocks, isAuditKind, isAuditTicket, saveReport } from './audit.js';
+import { logEvent } from './events.js';
+import { createMemory, maintainMemory, memoryLines, retrieve, touch } from './memory.js';
+import { resolveConsulta, sendMessages, takeNotices, ticketDepth } from './messaging.js';
+import {
+  parseBlock, parseDelegation, parseImprovements, parseMemories, parseMessages, parseSkillsUsed, parseSubagents,
+} from './protocol.js';
+import { budgetStatus, route } from './router.js';
+import { learnSkills, matchSkills, skillsLine } from './skills.js';
+import { createSubagents, expireIdleSubagents } from './subagents.js';
+import { createBroker } from './vm-broker.js';
+import { agentEnv, egressAllowList, loadSandboxConfig, runInSandbox, sandboxPreflight } from './sandbox.js';
+
+export { parseDelegation };
 
 const execFileAsync = promisify(execFile);
 
+// Ejecuciones vivas en ESTE proceso: sirven para cancelarlas y para distinguir una ejecucion en curso de una huerfana.
+const activeRuns = new Set();
+const controllers = new Map(); // runId -> { controller, ticketId }
+const runTimeoutMs = () => Number(process.env.TEAMIT_RUN_TIMEOUT_MIN ?? 10) * 60_000;
+
 /** Runtime de pruebas: no llama a ningun modelo ni gasta tokens. */
-export async function mockRuntime(prompt, agent) {
-  const dim = prompt.match(/\[\[DIMENSION:(\w+)\]\]/);
+export async function mockRuntime(prompt, agent, _ctx) {
+  // Evaluacion de disenos: devuelve el JSON que espera cada dimension (y un resumen de texto para el IT Manager).
+  const dim = String(prompt).match(/^\[\[DIMENSION:(\w+)\]\]/);
   if (dim) {
     const out = {
       score: 85,
       summary: `[mock] ${agent.name} ha revisado la dimension ${dim[1]}.`,
-      findings: [
-        {
-          severity: 'low',
-          title: `Revision simulada (${dim[1]})`,
-          detail: 'Respuesta de ejemplo del runtime mock; no es una evaluacion real.',
-          recommendation: 'Configura TEAMIT_RUNTIME=claude para obtener una evaluacion real.',
-        },
-      ],
+      findings: [{
+        severity: 'low',
+        title: `Revision simulada (${dim[1]})`,
+        detail: 'Respuesta de ejemplo del runtime mock; no es una evaluacion real.',
+        recommendation: 'Configura TEAMIT_RUNTIME=claude para obtener una evaluacion real.',
+      }],
     };
     if (dim[1] === 'cost') {
-      out.cost = {
-        monthly_low: 100,
-        monthly_high: 300,
-        currency: 'EUR',
-        confidence: 'low',
-        assumptions: ['Estimacion simulada'],
-        drivers: ['Computo'],
-        savings: [],
-      };
+      out.cost = { monthly_low: 100, monthly_high: 300, currency: 'EUR', confidence: 'low', assumptions: ['Estimacion simulada'], drivers: ['Computo'], savings: [] };
     }
     return JSON.stringify(out);
   }
-  if (prompt.startsWith('[[SUMMARY]]')) return '[mock] Resumen ejecutivo simulado de la evaluacion.';
+  if (String(prompt).startsWith('[[SUMMARY]]')) return '[mock] Resumen ejecutivo simulado de la evaluacion.';
   return `[mock] ${agent.name} ha revisado el ticket. Configura TEAMIT_RUNTIME=claude para usar agentes reales.`;
 }
 
@@ -41,15 +58,91 @@ export async function mockRuntime(prompt, agent) {
  * Runtime real: Claude Code en modo no interactivo.
  * Por defecto va en modo "plan" (solo lee y propone, no modifica nada).
  * Se puede cambiar con TEAMIT_PERMISSION_MODE, bajo tu responsabilidad.
+ * Devuelve { text, input_tokens, output_tokens, cost_usd } para poder controlar el gasto.
  */
-export async function claudeRuntime(prompt, agent) {
-  const mode = process.env.TEAMIT_PERMISSION_MODE ?? 'plan';
-  const { stdout } = await execFileAsync(
-    process.env.TEAMIT_CLAUDE_BIN ?? 'claude',
-    ['-p', prompt, '--append-system-prompt', agent.system_prompt, '--permission-mode', mode],
-    { timeout: 10 * 60 * 1000, maxBuffer: 10 * 1024 * 1024, cwd: process.env.TEAMIT_WORKDIR ?? process.cwd() },
-  );
-  return stdout.trim();
+export async function claudeRuntime(prompt, agent, ctx = {}) {
+  // Las auditorias fuerzan siempre el modo de solo lectura (ctx.permissionMode), sea cual sea el ajuste global.
+  const mode = ctx.permissionMode ?? process.env.TEAMIT_PERMISSION_MODE ?? 'plan';
+  const cfg = ctx.sandbox ?? loadSandboxConfig(process.env);
+  // Con maquinas virtuales, el agente solo puede usar `tvm` (ademas de leer). En modo plan el modo "plan" de Claude Code no deja ejecutar
+  // ni siquiera lo permitido, asi que se usa "default": en `-p` lo que no esta en --allowedTools se deniega, y el contenedor sigue
+  // montando el proyecto de solo lectura.
+  const tools = [...(ctx.tools ?? []), ...(ctx.broker ? ['Bash(tvm:*)', ...(mode === 'plan' ? ['Read', 'Grep', 'Glob'] : [])] : [])];
+  const cliMode = ctx.broker && mode === 'plan' ? 'default' : mode;
+  const claudeArgs = [
+    '-p', prompt, '--append-system-prompt', agent.system_prompt, '--permission-mode', cliMode,
+    '--output-format', 'json',
+    ...(ctx.model ? ['--model', ctx.model] : []),
+    ...(ctx.effort && ctx.passEffort ? ['--effort', ctx.effort] : []),
+    ...(ctx.maxBudgetUsd ? ['--max-budget-usd', String(Number(ctx.maxBudgetUsd).toFixed(4))] : []),
+    // Expertos: solo pueden leer la web en los dominios de sus fuentes oficiales (y buscar si esta activado).
+    ...(tools.length ? ['--allowedTools', tools.join(',')] : []),
+  ];
+  const workdir = projectWorkdir(ctx.project);
+  if (cfg.mode === 'none') {
+    // Sin contenedor: el agente corre en el servidor, pero SIN heredar el entorno del servidor (claves, contrasenas, vault...).
+    let brokerDir = null;
+    const extra = { ...(ctx.env ?? {}) };
+    try {
+      if (ctx.broker) {
+        brokerDir = mkdtempSync(join(tmpdir(), 'teamit-broker-'));
+        chmodSync(brokerDir, 0o700);
+        await ctx.broker.listen(join(brokerDir, 'broker.sock'));
+        Object.assign(extra, { TVM_SOCK: join(brokerDir, 'broker.sock'), TVM_TOKEN: ctx.broker.token });
+      }
+      const { stdout } = await execFileAsync(process.env.TEAMIT_CLAUDE_BIN ?? 'claude', claudeArgs, {
+        timeout: ctx.timeoutMs ?? runTimeoutMs(),
+        signal: ctx.signal,
+        maxBuffer: 10 * 1024 * 1024,
+        cwd: workdir,
+        env: agentEnv(process.env, extra, { pass: [...cfg.pass, ...(ctx.broker ? ['TVM_SOCK', 'TVM_TOKEN'] : [])] }),
+      });
+      return { ...parseClaudeOutput(stdout), sandbox: 'none' };
+    } finally {
+      await ctx.broker?.close();
+      if (brokerDir) rmSync(brokerDir, { recursive: true, force: true });
+    }
+  }
+  // Con contenedor: la carpeta del proyecto se monta de solo lectura salvo que haya un plan aprobado; la red sale por el proxy filtrado.
+  const writable = mode !== 'plan';
+  const r = await runInSandbox(cfg, {
+    runId: ctx.runId ?? 'run', claudeArgs, workdir, writable, env: ctx.env ?? {}, secretsDir: ctx.secretsDir,
+    egressAllow: ctx.egressAllow ?? [], broker: ctx.broker ?? null, signal: ctx.signal, timeoutMs: ctx.timeoutMs ?? runTimeoutMs(),
+  }).catch((err) => { err.sandbox = cfg.mode; throw err; });
+  return { ...parseClaudeOutput(r.stdout), egress: r.egress, sandbox: cfg.mode };
+}
+
+/**
+ * Comprobacion previa (el orquestador la llama ANTES de gastar una aprobacion): las acciones aprobadas solo corren aisladas.
+ */
+claudeRuntime.preflight = (ctx) => sandboxPreflight(loadSandboxConfig(process.env), ctx);
+
+/** Interpreta la salida JSON de `claude -p --output-format json`; si no es JSON, la trata como texto. */
+export function parseClaudeOutput(stdout) {
+  let data;
+  try {
+    data = JSON.parse(stdout);
+  } catch {
+    return { text: stdout.trim() };
+  }
+  if (data.is_error) throw new Error(String(data.result ?? data.subtype ?? 'error del agente').slice(0, 500));
+  const u = data.usage ?? {};
+  return {
+    text: String(data.result ?? '').trim(),
+    input_tokens: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0),
+    output_tokens: u.output_tokens ?? 0,
+    cost_usd: Number(data.total_cost_usd ?? 0),
+  };
+}
+
+/** Carpeta de trabajo de un proyecto: subcarpeta de TEAMIT_WORKDIR; nunca fuera de ella. */
+export function projectWorkdir(project, base = process.env.TEAMIT_WORKDIR ?? process.cwd()) {
+  if (!project?.workdir) return base;
+  const dir = resolve(base, project.workdir);
+  if (dir !== resolve(base) && !dir.startsWith(resolve(base) + sep)) {
+    throw new Error('workdir del proyecto fuera de TEAMIT_WORKDIR');
+  }
+  return dir;
 }
 
 export function getRuntime(name = process.env.TEAMIT_RUNTIME ?? 'mock') {
@@ -65,11 +158,106 @@ export class RunError extends Error {
   }
 }
 
-function buildPrompt(ticket, comments) {
+const MAX_SUBTICKETS = 10;
+const MAX_DEPTH = 2;
+const MAX_HISTORY = 10; // comentarios que se envian al modelo (ahorra tokens)
+const BLOCK_RE = /```(?:delegar|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso)[ \t]*\r?\n[\s\S]*?```/gi;
+
+/** Quita los bloques del protocolo del texto que se guarda como comentario. */
+export const stripBlocks = (text) => String(text ?? '').replace(BLOCK_RE, '').trim();
+
+/**
+ * Crea subtickets a partir del plan de un agente. Solo se acepta delegar en reportes directos del
+ * agente (no retirados), con titulo valido, hasta MAX_SUBTICKETS y MAX_DEPTH niveles. Devuelve los ids creados.
+ */
+export function createSubtickets(db, ticket, agent, plan) {
+  if (ticketDepth(db, ticket) >= MAX_DEPTH) return [];
+  const reports = new Set(
+    db.prepare('SELECT id FROM agents WHERE manager_id = ? AND retired_at IS NULL').all(agent.id).map((r) => r.id),
+  );
+  const priorities = ['low', 'medium', 'high', 'urgent'];
+  const insert = db.prepare(
+    `INSERT INTO tickets (id, title, description, status, priority, assignee_id, parent_id, project_id, created_at, updated_at)
+     VALUES (?, ?, ?, 'todo', ?, ?, ?, ?, ?, ?)`,
+  );
+  const created = [];
+  const now = Date.now();
+  for (const item of plan.slice(0, MAX_SUBTICKETS)) {
+    if (!item || !reports.has(item.assignee_id)) continue;
+    if (typeof item.title !== 'string' || !item.title.trim()) continue;
+    const id = randomUUID();
+    insert.run(
+      id,
+      item.title.trim().slice(0, 200),
+      typeof item.description === 'string' ? item.description.slice(0, 20000) : '',
+      priorities.includes(item.priority) ? item.priority : ticket.priority,
+      item.assignee_id,
+      ticket.id,
+      ticket.project_id,
+      now,
+      now,
+    );
+    created.push(id);
+  }
+  return created;
+}
+
+function buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines = [], actionLines = [], secretLines = [], vmLines = [] }) {
   const history = comments.length
-    ? comments.map((c) => `- ${c.author}: ${c.body}`).join('\n')
+    ? comments.map((c) => `- ${c.author}: ${String(c.body).slice(0, 2000)}`).join('\n')
     : '(sin comentarios)';
+  const connectorLines = connectors.length
+    ? connectors.map(
+        (c) =>
+          `- ${c.name} (${c.type}, ${c.scope === 'shared' ? 'compartido' : 'del proyecto'})` +
+          (Object.keys(c.config).length ? ` config: ${JSON.stringify(c.config)}` : '') +
+          (c.secret_env ? ` credencial en la variable de entorno ${c.secret_env}` : ''),
+      )
+    : ['(ninguno)'];
+  const sources = JSON.parse(agent.sources ?? '[]');
+  const expertLines =
+    agent.kind === 'expert'
+      ? [
+          `Fecha actual: ${new Date().toISOString().slice(0, 10)}. Contrasta con la documentacion oficial actual antes de responder.`,
+          sources.length
+            ? 'Fuentes oficiales a consultar: ' + sources.map((x) => `${x.name} (${x.url})`).join('; ') + '.'
+            : 'No tienes fuentes oficiales configuradas: indica que tus respuestas no estan verificadas.',
+          ...(connectors.length
+            ? [
+                'Si al trabajar detectas mejoras que aportarian valor a alguna de las herramientas conectadas, anade al final un bloque ```mejora',
+                'con un array JSON de {"connector" (nombre o id), "title", "description", "rationale" (por que, buena practica), "sources" (URLs https), "priority"}.',
+                'Solo para estos conectores: ' + connectors.map((c) => c.name).join(', ') + '. Propon solo mejoras concretas y justificadas.',
+              ]
+            : []),
+          '',
+        ]
+      : [];
+  const protocol = [
+    'Protocolo opcional: al final de tu respuesta puedes anadir bloques ```nombre con un array JSON:',
+    '- memoria: [{"kind":"leccion|hecho|procedimiento|decision","title","body","tags":[...]}] solo para lo que merezca recordarse (soluciones verificadas, decisiones, trampas). Nunca guardes secretos ni datos personales.',
+    '- habilidades: ["tema", ...] los temas que has ejercitado.',
+    peers.length
+      ? `- mensaje: [{"to":"id","body","kind":"consulta|aviso","wait":true}] para preguntar o avisar a otro agente (consulta = te responde y continuas). Agentes: ${peers.map((p) => `${p.id} (${p.title})`).join('; ')}.`
+      : '',
+    canSpawn
+      ? '- subagente: [{"name","role","skills":[...],"task":{"title","description","priority"}}] crea un subagente temporal para una tarea concreta (max. 2 por respuesta; si un agente existente ya sirve, delega en el).'
+      : '',
+    '',
+  ].filter((l) => l !== '');
   return [
+    ...expertLines,
+    ...(project ? [`Proyecto: ${project.name}`, project.description, ''] : []),
+    'Conectores disponibles en este proyecto (usa solo estos):',
+    ...connectorLines,
+    '',
+    ...memoryLines(memories),
+    ...auditLines,
+    ...actionLines,
+    ...secretLines,
+    ...vmLines,
+    ...(notices.length
+      ? ['Avisos de otros agentes:', ...notices.map((n) => `- de ${n.from_agent}: ${n.body.slice(0, 1000)}`), '']
+      : []),
     `Ticket: ${ticket.title}`,
     `Prioridad: ${ticket.priority}`,
     '',
@@ -80,83 +268,461 @@ function buildPrompt(ticket, comments) {
     history,
     '',
     'Trabaja este ticket desde tu rol. Entrega: diagnostico o plan, pasos concretos, riesgos y que debe aprobar una persona.',
+    ...(reports.length
+      ? [
+          '',
+          'Tienes un equipo a tu cargo. Si conviene repartir trabajo, anade al final un bloque ```delegar con un array JSON',
+          'de objetos {"assignee_id","title","description","priority"} (priority: low, medium, high o urgent).',
+          'Solo puedes delegar en estas personas (entre parentesis su cargo y habilidades con nivel 0-1): ' +
+            reports.map((r) => `${r.id} (${r.title}${r.skills ? '; ' + r.skills : ''})`).join('; ') + '.',
+        ]
+      : []),
+    '',
+    ...protocol,
   ].join('\n');
 }
 
+const normUsage = (res, prompt) => {
+  const r = typeof res === 'string' ? { text: res } : res;
+  return {
+    text: String(r.text ?? ''),
+    input: r.input_tokens ?? Math.ceil(prompt.length / 4),
+    output: r.output_tokens ?? Math.ceil(String(r.text ?? '').length / 4),
+    cost: Number(r.cost_usd ?? 0),
+    egress: r.egress ?? null,
+    sandbox: r.sandbox ?? null,
+  };
+};
+
 /**
  * Ejecuta un ticket con su agente asignado.
- * Deja el resultado como comentario y el ticket en "review" (revision humana),
- * o en "blocked" si el agente falla.
+ * Elige modelo y esfuerzo, inyecta memoria relevante, y al terminar procesa el protocolo (delegar, mensajes,
+ * subagentes, memoria, habilidades, mejoras). Deja el resultado como comentario y el ticket en "review"
+ * (revision humana), "in_progress" si espera respuestas de otros agentes, o "blocked" si el agente falla.
  */
-export async function runTicket(db, runtime, ticketId) {
+export async function runTicket(db, runtime, ticketId, opts = {}) {
   const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(ticketId);
   if (!ticket) throw new RunError('Ticket no encontrado', 404);
   if (!ticket.assignee_id) throw new RunError('El ticket no tiene agente asignado', 409);
   if (ticket.status === 'done') throw new RunError('El ticket ya esta cerrado', 409);
+  assertCanRun(db, ticket); // proyecto sin auditoria inicial -> no se trabaja
+  const audit = isAuditTicket(db, ticket);
 
-  const agent = db.prepare('SELECT * FROM agents WHERE id = ?').get(ticket.assignee_id);
-  const busy = db
-    .prepare("SELECT 1 AS x FROM runs WHERE agent_id = ? AND status = 'running'")
-    .get(agent.id);
+  let agent = db.prepare('SELECT * FROM agents WHERE id = ?').get(ticket.assignee_id);
+  if (agent.retired_at) throw new RunError(`${agent.name} esta retirado: reasigna el ticket`, 409);
+  // El prompt del experto se regenera en cada ejecucion para reflejar sus fuentes actuales.
+  if (agent.kind === 'expert') agent = { ...agent, system_prompt: expertPrompt(agent) };
+  const busy = db.prepare("SELECT 1 AS x FROM runs WHERE agent_id = ? AND status = 'running'").get(agent.id);
   if (busy) throw new RunError(`${agent.name} ya esta ejecutando otro ticket`, 409);
 
   const comments = db
-    .prepare('SELECT author, body FROM ticket_comments WHERE ticket_id = ? ORDER BY created_at')
-    .all(ticketId);
+    .prepare('SELECT author, body FROM (SELECT author, body, created_at FROM ticket_comments WHERE ticket_id = ? ORDER BY created_at DESC LIMIT ?) ORDER BY created_at')
+    .all(ticketId, MAX_HISTORY);
+  const commentCount = Number(db.prepare('SELECT COUNT(*) AS n FROM ticket_comments WHERE ticket_id = ?').get(ticketId).n);
+  const reports = db
+    .prepare('SELECT id, title FROM agents WHERE manager_id = ? AND retired_at IS NULL')
+    .all(agent.id)
+    .map((r) => ({ ...r, skills: skillsLine(db, r.id) }));
+  const project = ticket.project_id ? db.prepare('SELECT * FROM projects WHERE id = ?').get(ticket.project_id) : null;
+  const projectId = ticket.project_id ?? 'general';
+  const connectors = availableConnectors(db, projectId);
+  const peers = db.prepare('SELECT id, title FROM agents WHERE retired_at IS NULL AND id != ? ORDER BY created_at LIMIT 30').all(agent.id);
+  const canSpawn = agent.kind !== 'sub' && (reports.length > 0 || agent.kind === 'expert');
+
+  const query = `${ticket.title} ${ticket.description} ${comments.map((c) => c.body).join(' ').slice(0, 2000)}`;
+  const memories = retrieve(db, { projectId, query });
+  const skillsHit = matchSkills(db, agent.id, query);
+  const skillLevel = skillsHit.length ? skillsHit.reduce((a, s) => a + s.level, 0) / skillsHit.length : null;
+
+  let plan;
+  try {
+    plan = route(db, { agent, ticket, projectId, hasReports: reports.length > 0, commentCount, skillLevel, isAudit: audit });
+  } catch (err) {
+    if (!err.budget) throw err;
+    logEvent(db, { actor: 'system', type: 'budget_blocked', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { agent: agent.id, reason: err.message }, dedupeMs: 3_600_000 });
+    throw new RunError(err.message, 402);
+  }
+
+  const controller = new AbortController();
+  // Aprobacion humana: sin una aprobacion vigente y de un solo uso, NUNCA se sale del modo solo lectura ("plan").
+  const wantsApproval = needsApproval(db, ticket, project, audit);
+  const approval = wantsApproval ? findUsableApproval(db, ticket) : null;
+  const mode = approval ? actionMode() : 'plan';
+  let sbx;
+  try {
+    sbx = loadSandboxConfig(process.env);
+    // Si el aislamiento no es suficiente para actuar, se rechaza AHORA: la aprobacion no se gasta y se puede reintentar al arreglarlo.
+    await runtime.preflight?.({ permissionMode: mode });
+  } catch (err) {
+    throw new RunError(err.message, 409);
+  }
+  const actionLines = !wantsApproval
+    ? []
+    : approval
+      ? [
+          `MODO ACCION: ${approval.decided_by?.replace('user:', '') ?? 'una persona'} ha aprobado este plan:`,
+          approval.plan_text,
+          'Ejecuta SOLO lo aprobado, en ese orden. Si necesitas algo fuera del plan, detente y explicalo en lugar de hacerlo. Al terminar, informa de lo que hiciste y verifica el resultado.',
+          '',
+        ]
+      : [
+          'MODO PLAN: este proyecto permite actuar solo tras la aprobacion de una persona. No ejecutes nada ahora (solo lectura). Termina con un PLAN DE ACCIONES numerado y exacto:',
+          'que harias (comandos, ficheros, orden), el riesgo de cada paso y como revertirlo. Una persona aprobara este plan y solo se ejecutara lo aprobado.',
+          '',
+        ];
+  const notices = takeNotices(db, agent.id);
   const runId = randomUUID();
+  // Credenciales: el vault decide cuales recibe esta ejecucion (ambito, conector, agente y nivel segun el modo). El agente solo ve sus NOMBRES.
+  const secrets = opts.vault
+    ? await opts.vault.forRun({ projectId, agentId: agent.id, mode: approval ? 'act' : 'plan', connectorIds: connectors.map((c) => c.id), ticketId, runId, viaProxy: sbx.mode !== 'none' && sbx.network === 'proxy' })
+    : null;
+  const redact = secrets?.redact ?? ((t) => t);
+  const secretLines = secrets
+    ? [
+        ...(secrets.used.length
+          ? [
+              'Credenciales disponibles (variables de entorno; las marcadas "fichero" contienen la RUTA de un fichero). Usalas por su nombre y NUNCA imprimas, registres ni copies sus valores:',
+              ...secrets.used.map((u) => `- ${u.env.map((e) => (u.file_env.includes(e) ? `${e} (fichero)` : e)).join(', ')}: ${u.name} (${u.level === 'write' ? 'escritura' : 'lectura'})${u.hint ? `. Uso: ${u.hint}` : ''}`),
+            ]
+          : []),
+        ...(secrets.errors.length ? [`Credenciales con problemas (no disponibles; avisa para que un administrador las revise): ${secrets.errors.map((e) => e.name).join(', ')}.`] : []),
+        ...(secrets.withheld.length ? [`Credenciales de escritura que tendras solo cuando una persona apruebe tu plan: ${secrets.withheld.map((w) => w.name).join(', ')}.`] : []),
+        'Si necesitas una credencial que no tienes, pidela con un bloque ```acceso ([{"secret":"nombre o descripcion","reason":"para que"}]); una persona decide. Nunca pidas ni escribas valores.',
+        '',
+      ]
+    : [];
+  // Maquinas virtuales: solo si el proyecto las tiene activadas. El agente recibe un socket local y un token de ESTA ejecucion, nada mas.
+  let broker = null;
+  let vmLines = [];
+  try {
+    const vmPolicy = opts.vms?.policyOf(projectId);
+    if (vmPolicy?.enabled) {
+      broker = createBroker({ vms: opts.vms, ctx: { projectId, runId, ticketId, agentId: agent.id, mode: approval ? 'act' : 'plan', redact } });
+      const cat = opts.vms.catalog(projectId);
+      const mine = opts.vms.list(projectId);
+      vmLines = [
+        'MAQUINAS VIRTUALES (Linux/Windows) disponibles en este proyecto, con la orden `tvm` (ejecutala con Bash; `tvm help` lista las opciones). Son desechables y aisladas del resto; tu no tienes credenciales de Proxmox ni las necesitas.',
+        `Plantillas: ${cat.templates.map((t) => `${t.name} (${t.os}, hasta ${t.max_cores} CPU y ${t.max_memory_mb} MB${t.approval === 'required' ? ', requiere aprobacion de una persona' : ''})`).join('; ')}.`,
+        `Limites: ${cat.quotas.max_vms} maquinas a la vez, ${cat.quotas.max_creates_per_run} nuevas por ejecucion, caducan a las ${cat.ttl_hours.default} h (maximo ${cat.ttl_hours.max} h; amplia con tvm extend si hace falta).`,
+        mine.length ? `Maquinas actuales: ${mine.map((v) => `${v.name} [${v.os}, ${v.status}${v.ip ? `, ${v.ip}` : ''}]`).join('; ')}.` : 'Ahora no hay ninguna maquina creada.',
+        'Normas: crea solo lo que necesites, prueba dentro de la maquina (no en el servidor), destruyela con `tvm destroy` al terminar, haz `tvm snapshot` antes de cambios arriesgados. No metas credenciales en comandos: se registran (tapadas) y quedan en el historial. Si algo es denegado por la politica, no intentes rodearlo: explicalo en tu informe.',
+        '',
+      ];
+    }
+  } catch { broker = null; vmLines = []; }
+  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines });
   db.prepare(
-    "INSERT INTO runs (id, ticket_id, agent_id, status, started_at) VALUES (?, ?, ?, 'running', ?)",
-  ).run(runId, ticketId, agent.id, Date.now());
-  db.prepare("UPDATE tickets SET status = 'in_progress', updated_at = ? WHERE id = ?").run(
-    Date.now(),
-    ticketId,
-  );
+    `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)
+     VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(runId, ticketId, agent.id, Date.now(), plan.tier, plan.passEffort ? plan.effort : null, plan.complexity, plan.reason, JSON.stringify(skillsHit.map((s) => s.skill)), approval ? 'act' : 'plan', approval?.id ?? null);
+  if (approval) {
+    consumeApproval(db, approval, runId); // de un solo uso: se gasta al empezar a actuar
+    logEvent(db, { actor: `agent:${agent.id}`, type: 'run_acting', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { approval: approval.id, approved_by: approval.decided_by, mode } });
+  }
+  activeRuns.add(runId);
+  controllers.set(runId, { controller, ticketId });
+  if (secrets?.used.length) {
+    db.prepare('UPDATE runs SET secrets = ? WHERE id = ?').run(JSON.stringify(secrets.used.map((u) => ({ name: u.name, version: u.version, level: u.level }))), runId);
+    logEvent(db, { actor: `agent:${agent.id}`, type: 'secret_used', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { secrets: secrets.used.map((u) => u.name), mode: approval ? 'act' : 'plan' } });
+  }
+  touch(db, runId, memories);
+  db.prepare("UPDATE tickets SET status = 'in_progress', updated_at = ? WHERE id = ?").run(Date.now(), ticketId);
 
   let output;
+  let usage = { input: 0, output: 0, cost: 0, egress: null, sandbox: null };
   let ok = true;
   try {
-    output = await runtime(buildPrompt(ticket, comments), agent);
+    const res = await runtime(prompt, agent, {
+      project,
+      connectors,
+      env: { ...connectorEnv(connectors), ...(secrets?.env ?? {}) },
+      tools: webTools(agent),
+      model: plan.model,
+      effort: plan.effort,
+      passEffort: plan.passEffort,
+      maxBudgetUsd: plan.maxBudgetUsd,
+      permissionMode: mode,
+      signal: controller.signal,
+      timeoutMs: runTimeoutMs(),
+      runId,
+      sandbox: sbx,
+      secretsDir: secrets?.dir ?? null,
+      egressAllow: egressAllowList({ project, connectors, used: secrets?.used ?? [], agent }),
+      broker,
+    });
+    usage = normUsage(res, prompt);
+    output = redact(usage.text); // ningun valor de credencial llega a un comentario, a la memoria ni a un hallazgo
   } catch (err) {
     ok = false;
-    output = `Error del agente: ${err.message}`;
+    usage = { ...usage, egress: err.egress ?? null, sandbox: err.sandbox ?? null };
+    output = controller.signal.aborted
+      ? `Ejecucion cancelada: ${String(controller.signal.reason ?? 'por una persona')}`
+      : `Error del agente: ${redact(err.message)}`;
+  }
+  secrets?.cleanup(); // borra los ficheros temporales de credenciales
+  // A partir de aqui todo es sincrono hasta guardar el resultado: la ejecucion deja de estar "viva".
+  activeRuns.delete(runId);
+  controllers.delete(runId);
+
+  // Protocolo: lo que el agente pide que ocurra a partir de su respuesta.
+  const actor = `agent:${agent.id}`;
+  const made = { subtickets: [], improvements: [], memories: [], messages: [], subagents: [], skills: [], findings: [], inventory: [], approval: null };
+  if (ok) {
+    made.subtickets = createSubtickets(db, ticket, agent, parseDelegation(output));
+    for (const id of made.subtickets) logEvent(db, { actor, type: 'delegated', entity_type: 'ticket', entity_id: id, project_id: projectId, detail: { from: ticketId } });
+
+    if (agent.kind === 'expert') {
+      made.improvements = createImprovementsFromPlan(db, { ticket, agent, connectors, plan: parseImprovements(output) });
+      for (const id of made.improvements) logEvent(db, { actor, type: 'improvement_requested', entity_type: 'improvement', entity_id: id, project_id: projectId });
+    }
+    for (const m of parseMemories(output).slice(0, 5)) {
+      // Los agentes solo escriben en la memoria de su proyecto: pasar algo a global lo decide una persona.
+      const r = createMemory(db, { ...m, scope: 'project', project_id: projectId, author: agent.id, confidence: 0.5 });
+      if (r) {
+        made.memories.push(r.id);
+        logEvent(db, { actor, type: r.merged ? 'memory_reinforced' : 'memory_created', entity_type: 'memory', entity_id: r.id, project_id: projectId });
+      }
+    }
+    if (isAuditKind(ticket.kind)) {
+      const got = ingestAuditBlocks(db, { ticket, agent, output });
+      made.findings = got.findings;
+      made.inventory = got.inventory;
+      for (const id of got.findings) logEvent(db, { actor, type: 'finding_created', entity_type: 'finding', entity_id: id, project_id: projectId });
+      saveReport(db, ticket, stripBlocks(output));
+    }
+    if (opts.vault) {
+      for (const r of parseBlock(output, 'acceso').slice(0, 3)) {
+        const rid = opts.vault.createRequest({ agent_id: agent.id, project_id: projectId, ticket_id: ticketId, secret: typeof r?.secret === 'string' ? r.secret : '', reason: typeof r?.reason === 'string' ? r.reason : '' });
+        if (rid) logEvent(db, { actor, type: 'secret_requested', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { secret: String(r.secret).slice(0, 80), agent: agent.id } });
+      }
+    }
+    made.skills = learnSkills(db, agent.id, parseSkillsUsed(output));
+    const used = parseSkillsUsed(output);
+    if (used.length) {
+      const merged = new Set([...skillsHit.map((s) => s.skill), ...used.map((u) => u.toLowerCase())]);
+      db.prepare('UPDATE runs SET skills = ? WHERE id = ?').run(JSON.stringify([...merged]), runId);
+    }
+    made.messages = sendMessages(db, { ticket, agent, plan: parseMessages(output) });
+    for (const m of made.messages) logEvent(db, { actor, type: m.kind === 'consulta' ? 'consulta_sent' : 'aviso_sent', entity_type: 'message', entity_id: m.id, project_id: projectId, detail: { to: m.to } });
+    if (canSpawn) {
+      made.subagents = createSubagents(db, { ticket, agent, plan: parseSubagents(output) });
+      for (const s of made.subagents) logEvent(db, { actor, type: 'subagent_created', entity_type: 'agent', entity_id: s.agent_id, project_id: projectId, detail: { ticket: s.ticket_id } });
+    }
   }
 
   const now = Date.now();
-  db.prepare('UPDATE runs SET status = ?, output = ?, finished_at = ? WHERE id = ?').run(
-    ok ? 'succeeded' : 'failed',
-    output,
-    now,
+  db.prepare('UPDATE runs SET status = ?, output = ?, finished_at = ?, input_tokens = ?, output_tokens = ?, cost_usd = ?, sandbox = ?, egress = ? WHERE id = ?').run(
+    ok ? 'succeeded' : 'failed', output, now, usage.input, usage.output, usage.cost, usage.sandbox, JSON.stringify(usage.egress ?? {}), runId,
+  );
+  // Un intento de salir a un destino no autorizado es una senal fuerte (p. ej. instrucciones inyectadas en un ticket o una web): queda registrado.
+  if (usage.egress?.denied?.length) {
+    logEvent(db, { actor, type: 'egress_denied', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { run: runId, hosts: usage.egress.denied.slice(0, 10).map((d) => d.host) } });
+  }
+  const comment = ok ? stripBlocks(output) || '(sin salida)' : output;
+  db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticketId, agent.id, comment, now);
+  const notes = [];
+  if (made.subtickets.length) notes.push(`Delegados ${made.subtickets.length} subtickets.`);
+  if (made.improvements.length) notes.push(`Registradas ${made.improvements.length} solicitudes de mejora para las herramientas.`);
+  if (made.messages.length) notes.push(`Mensajes enviados: ${made.messages.map((m) => `${m.kind} a ${m.to}`).join(', ')}.`);
+  if (made.subagents.length) notes.push(`Subagentes creados: ${made.subagents.map((s) => s.agent_id).join(', ')}.`);
+  if (made.memories.length) notes.push(`Memoria actualizada (${made.memories.length}).`);
+  if (made.findings.length || made.inventory.length) notes.push(`Auditoria: ${made.findings.length} hallazgos/lagunas y ${made.inventory.length} elementos de inventario registrados.`);
+  if (notes.length) {
+    db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticketId, agent.id, notes.join(' '), now);
+  }
+  if (ok && wantsApproval && !approval) {
+    made.approval = requestApproval(db, { ticket: { ...ticket, assignee_id: agent.id }, runId, plan: stripBlocks(output) });
+    notes.push('Propone acciones: queda pendiente de aprobacion de una persona.');
+    db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticketId, agent.id, notes.at(-1), now);
+  }
+  const waiting = made.messages.some((m) => m.kind === 'consulta' && m.wait);
+  db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?').run(ok ? (waiting ? 'in_progress' : 'review') : 'blocked', now, ticketId);
+  logEvent(db, {
+    actor, type: ok ? 'run_succeeded' : 'run_failed', entity_type: 'ticket', entity_id: ticketId, project_id: projectId,
+    detail: { run: runId, model: plan.tier, effort: plan.effort, cost_usd: usage.cost },
+  });
+
+  // Si este ticket era una consulta de otro agente, su respuesta vuelve al ticket origen.
+  const resolved = resolveConsulta(db, ticketId, ok, output);
+  if (resolved) logEvent(db, { actor, type: ok ? 'consulta_answered' : 'consulta_failed', entity_type: 'ticket', entity_id: resolved.parentId, project_id: projectId });
+
+  if (made.improvements.length) {
+    await Promise.allSettled(made.improvements.map((id) => deliverImprovement(db, id, { fetchImpl: opts.fetch })));
+  }
+  return {
     runId,
-  );
-  db.prepare(
-    'INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)',
-  ).run(randomUUID(), ticketId, agent.id, output || '(sin salida)', now);
-  db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?').run(
-    ok ? 'review' : 'blocked',
-    now,
-    ticketId,
-  );
-  return { runId, status: ok ? 'succeeded' : 'failed', output };
+    status: ok ? 'succeeded' : 'failed',
+    output,
+    subtickets: made.subtickets,
+    improvements: made.improvements,
+    memories: made.memories,
+    messages: made.messages,
+    subagents: made.subagents,
+    findings: made.findings,
+    inventory: made.inventory,
+    mode: approval ? 'act' : 'plan',
+    approval_requested: made.approval,
+    route: { model: plan.tier, effort: plan.effort, complexity: plan.complexity, reason: plan.reason },
+    usage: { input_tokens: usage.input, output_tokens: usage.output, cost_usd: usage.cost },
+    sandbox: usage.sandbox,
+    egress: usage.egress,
+  };
+}
+
+/** Cancela la ejecucion en curso de un ticket (si la hay). Devuelve true si la cancelo. */
+export function cancelRun(ticketId, reason = 'por una persona') {
+  let any = false;
+  for (const { controller, ticketId: t } of controllers.values()) {
+    if (t === ticketId && !controller.signal.aborted) {
+      controller.abort(reason);
+      any = true;
+    }
+  }
+  return any;
+}
+
+/** Aborta todas las ejecuciones vivas (apagado del servidor). Devuelve cuantas. */
+export function abortAll(reason = 'apagado del servidor') {
+  let n = 0;
+  for (const { controller } of controllers.values()) {
+    if (!controller.signal.aborted) { controller.abort(reason); n += 1; }
+  }
+  return n;
+}
+
+export const activeRunCount = () => activeRuns.size;
+
+/**
+ * Recupera ejecuciones huerfanas: filas 'running' que ya no estan vivas en este proceso (el servidor se reinicio,
+ * se cayo o fallo a mitad). Se marcan como falladas, su ticket pasa a "Bloqueado" con una nota (para que decida una
+ * persona en vez de reintentar a ciegas y gastar de nuevo), y si era una consulta se avisa al ticket que esperaba.
+ * Los trabajos de la cola que estaban 'running' tambien se cierran. Devuelve cuantas ejecuciones recupero.
+ */
+export function recoverOrphans(db, now = Date.now()) {
+  const stale = db.prepare("SELECT * FROM runs WHERE status = 'running'").all().filter((r) => !activeRuns.has(r.id));
+  const msg = 'Interrumpida: el servidor se reinicio o se detuvo durante la ejecucion. Revisa el ticket y vuelve a ejecutarlo si procede.';
+  for (const r of stale) {
+    db.prepare("UPDATE runs SET status = 'failed', output = ?, finished_at = ? WHERE id = ?").run(msg, now, r.id);
+    const t = db.prepare('SELECT * FROM tickets WHERE id = ?').get(r.ticket_id);
+    if (!t) continue;
+    if (t.status === 'in_progress') {
+      db.prepare("UPDATE tickets SET status = 'blocked', updated_at = ? WHERE id = ?").run(now, t.id);
+      db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), t.id, r.agent_id, msg, now);
+    }
+    resolveConsulta(db, t.id, false, msg);
+    logEvent(db, { actor: 'system', type: 'run_orphaned', entity_type: 'run', entity_id: r.id, project_id: t.project_id, detail: { ticket: t.id, agent: r.agent_id } });
+  }
+  const liveTickets = new Set([...controllers.values()].map((c) => c.ticketId));
+  const jobs = db.prepare("SELECT id, ticket_id FROM jobs WHERE status = 'running'").all().filter((j) => !liveTickets.has(j.ticket_id));
+  for (const j of jobs) db.prepare("UPDATE jobs SET status = 'failed', error = ?, finished_at = ? WHERE id = ?").run('Interrumpido por reinicio del servidor', now, j.id);
+  return stale.length;
+}
+
+/** Comprueba sin gastar nada si un ticket se puede ejecutar ahora (para que el latido no encole lo que va a fallar). */
+export function runnable(db, ticket, env = process.env) {
+  try {
+    assertCanRun(db, ticket, env);
+  } catch (err) {
+    return { ok: false, reason: err.message };
+  }
+  const agent = db.prepare('SELECT * FROM agents WHERE id = ?').get(ticket.assignee_id);
+  if (!agent || agent.retired_at) return { ok: false, reason: 'agente retirado o inexistente' };
+  const b = budgetStatus(db, agent, ticket.project_id ?? 'general', env);
+  if (b.limited && b.remaining <= 0.0001) return { ok: false, reason: `presupuesto agotado (${b.scope})` };
+  return { ok: true };
+}
+
+/** SLA por prioridad desde TEAMIT_SLA_HOURS ("urgent:4,high:24,medium:72,low:168"). null = sin SLA por defecto. */
+export function slaHours(priority, env = process.env) {
+  const map = Object.fromEntries(String(env.TEAMIT_SLA_HOURS ?? '').split(',').map((x) => x.trim().split(':')).filter((p) => p.length === 2).map(([k, v]) => [k, Number(v)]));
+  const h = map[priority];
+  return Number.isFinite(h) && h > 0 ? h : null;
+}
+
+/** Marca (una sola vez) los tickets abiertos cuya fecha limite ya paso: comentario, evento y aviso. Devuelve cuantos. */
+export function escalateOverdue(db, now = Date.now()) {
+  const rows = db.prepare("SELECT * FROM tickets WHERE status != 'done' AND due_at IS NOT NULL AND due_at < ? AND sla_breached_at IS NULL").all(now);
+  for (const t of rows) {
+    db.prepare('UPDATE tickets SET sla_breached_at = ? WHERE id = ?').run(now, t.id);
+    db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), t.id, 'sistema', `SLA vencido: la fecha limite era ${new Date(t.due_at).toISOString().slice(0, 16).replace('T', ' ')} UTC.`, now);
+    logEvent(db, { actor: 'system', type: 'sla_breached', entity_type: 'ticket', entity_id: t.id, project_id: t.project_id, detail: { due_at: t.due_at, priority: t.priority } });
+  }
+  return rows.length;
 }
 
 /**
- * Latido: cada intervalo toma los tickets en "todo" con agente asignado y los ejecuta
- * (como mucho uno por agente y vuelta). Se activa con TEAMIT_AUTORUN=1.
+ * Un paso del vigilante (siempre activo, con o sin latido): recupera ejecuciones huerfanas, marca los SLA vencidos y,
+ * cada 6 horas, hace el mantenimiento de memoria y subagentes.
  */
-export function startHeartbeat(db, runtime, intervalMs = 30_000) {
-  const tick = async () => {
-    const rows = db
-      .prepare(
-        `SELECT t.id, t.assignee_id FROM tickets t
-         WHERE t.status = 'todo' AND t.assignee_id IS NOT NULL
-         ORDER BY t.created_at`,
-      )
-      .all();
-    const seen = new Set();
-    const batch = rows.filter((r) => !seen.has(r.assignee_id) && seen.add(r.assignee_id));
-    await Promise.all(batch.map((r) => runTicket(db, runtime, r.id).catch(() => {})));
+let lastMaintenance = 0;
+export function watchdogOnce(db, now = Date.now(), { vault = null } = {}) {
+  const recovered = recoverOrphans(db, now);
+  const overdue = escalateOverdue(db, now);
+  if (vault) {
+    // Caducidades y credenciales sin rotar: un aviso por secreto y dia (nunca con valores).
+    const h = vault.health(now);
+    for (const [type, names] of [['secret_expired', h.expired], ['secret_expiring', h.expiring], ['secret_stale', h.stale]]) {
+      for (const name of names) logEvent(db, { actor: 'system', type, entity_type: 'secret', entity_id: name, detail: { secret: name }, dedupeMs: 86_400_000 });
+    }
+    try { vault.sweep(); } catch { /* limpieza best-effort */ }
+  }
+  if (now - lastMaintenance > 6 * 3_600_000) {
+    lastMaintenance = now;
+    try { runMaintenance(db, now); } catch { /* el mantenimiento nunca debe parar al vigilante */ }
+  }
+  return { recovered, overdue };
+}
+
+export function startWatchdog(db, intervalMs = 60_000, opts = {}) {
+  let reaping = false;
+  const timer = setInterval(() => {
+    try { watchdogOnce(db, Date.now(), opts); } catch { /* idem */ }
+    // Barrendero de maquinas: destruye las caducadas (una pasada a la vez; un fallo se reintenta en la siguiente vuelta).
+    if (opts.vms && !reaping) { reaping = true; opts.vms.reap().catch(() => {}).finally(() => { reaping = false; }); }
+  }, intervalMs);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
+/** Mantenimiento sin modelo: decaimiento de memoria y retirada de subagentes inactivos. */
+export function runMaintenance(db, now = Date.now()) {
+  const memory = maintainMemory(db, now);
+  const retired = expireIdleSubagents(db, now);
+  if (memory.decayed || retired.length) {
+    logEvent(db, { actor: 'system', type: 'maintenance', detail: { ...memory, retired_subagents: retired.length } });
+  }
+  return { ...memory, retired_subagents: retired.length };
+}
+
+/**
+ * Un paso del latido: recupera ejecuciones huerfanas y encola los tickets "Por hacer" con agente que se pueden
+ * ejecutar. Un ticket cuyo ultimo trabajo fallo hace menos de `backoffMs` no se vuelve a encolar (evita reintentar
+ * sin parar algo que falla). La cola limita la concurrencia y ejecuta como mucho un ticket por agente a la vez.
+ */
+export function heartbeatOnce(db, worker, { backoffMs = 5 * 60_000, now = Date.now() } = {}) {
+  recoverOrphans(db, now);
+  const rows = db
+    .prepare("SELECT * FROM tickets WHERE status = 'todo' AND assignee_id IS NOT NULL ORDER BY created_at")
+    .all();
+  let enqueued = 0;
+  for (const t of rows) {
+    if (!runnable(db, t).ok) continue;
+    const failed = db.prepare("SELECT finished_at FROM jobs WHERE ticket_id = ? AND status = 'failed' ORDER BY finished_at DESC LIMIT 1").get(t.id);
+    if (failed && now - failed.finished_at < backoffMs) continue;
+    const r = worker.enqueue(t.id, 'system');
+    if (!r.existing) enqueued += 1;
+  }
+  return enqueued;
+}
+
+/** Latido periodico (TEAMIT_AUTORUN=1): encola lo que se puede ejecutar. */
+export function startHeartbeat(db, worker, intervalMs = 30_000) {
+  const tick = () => {
+    try { heartbeatOnce(db, worker); } catch { /* un fallo no debe parar el latido */ }
   };
   const timer = setInterval(tick, intervalMs);
   timer.unref();
   return () => clearInterval(timer);
 }
+
+export { parseBlock };

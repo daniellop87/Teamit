@@ -6,8 +6,9 @@ import { mockRuntime } from '../src/runner.js';
 import { createApp } from '../src/server.js';
 import { scanDesign } from '../src/review/heuristics.js';
 import { parseAgentOutput } from '../src/review/parse.js';
-import { buildDimensionPrompt, buildSummaryPrompt, consolidate, recoverOrphanReviews } from '../src/review/engine.js';
-import { DIMENSION_KEYS } from '../src/review/rubric.js';
+import { buildDimensionPrompt, buildSummaryPrompt, consolidate, ensureReviewTeam, recoverOrphanReviews, REVIEW_TEAM } from '../src/review/engine.js';
+import { DIMENSIONS, DIMENSION_KEYS } from '../src/review/rubric.js';
+import { monthSpend } from '../src/router.js';
 
 const GOOD_DESIGN = `Aplicacion interna para 200 usuarios con Entra ID (SSO y MFA obligatorio).
 Dos nodos web detras de un balanceador en alta disponibilidad, base de datos PostgreSQL con replica.
@@ -140,11 +141,12 @@ before(() => {
   db = openDb(':memory:');
   migrate(db);
   seedDefaultTeam(db);
+  ensureReviewTeam(db);
 });
-after(() => servers.forEach((s) => s.close()));
+after(() => servers.forEach((s) => { s.worker?.shutdown(100); s.closeAllConnections(); s.close(); }));
 
 async function start(runtime) {
-  const server = createApp({ db, runtime });
+  const server = createApp({ insecureNoAuth: true, db, runtime });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   servers.push(server);
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -168,10 +170,96 @@ async function start(runtime) {
   return { call, waitDone };
 }
 
-test('el equipo incluye Arquitecto y FinOps y sembrar es idempotente', () => {
-  const ids = db.prepare('SELECT id FROM agents').all().map((a) => a.id);
-  assert.ok(ids.includes('arquitecto') && ids.includes('finops'));
-  assert.equal(seedDefaultTeam(db), 0);
+test('el equipo de revision: Arquitecto y FinOps cuelgan del IT Manager, son idempotentes y respetan el organigrama', () => {
+  assert.equal(ensureReviewTeam(db), 0, 'ya creado');
+  for (const a of REVIEW_TEAM) {
+    const row = db.prepare('SELECT * FROM agents WHERE id = ?').get(a.id);
+    assert.equal(row.manager_id, 'it-manager');
+    assert.match(row.system_prompt, /supervision humana/, 'hereda el preambulo de seguridad');
+    assert.match(row.system_prompt, /solo lectura/);
+    assert.ok(db.prepare('SELECT COUNT(*) AS n FROM agent_skills WHERE agent_id = ?').get(a.id).n >= 2);
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM agents WHERE manager_id IS NULL').get().n, 1);
+  for (const d of Object.values(DIMENSIONS)) {
+    assert.ok(db.prepare('SELECT 1 AS x FROM agents WHERE id = ?').get(d.agent_id), `existe el agente ${d.agent_id}`);
+  }
+});
+
+test('los agentes de revision van en solo lectura, sin herramientas y con un directorio de trabajo vacio', async () => {
+  const seen = [];
+  const spy = async (prompt, agent, ctx) => {
+    seen.push({ agent: agent.id, ctx });
+    return mockRuntime(prompt, agent, ctx);
+  };
+  const { call, waitDone } = await start(spy);
+  const created = await call('POST', '/api/reviews', { title: 'Aislamiento', content: GOOD_DESIGN });
+  await waitDone(created.data.id);
+  assert.equal(seen.length, 6, 'cinco dimensiones y el resumen');
+  for (const { ctx } of seen) {
+    assert.equal(ctx.permissionMode, 'plan');
+    assert.deepEqual(ctx.tools, []);
+    assert.equal(ctx.project.workdir, '.teamit-review');
+    assert.ok(ctx.maxBudgetUsd > 0);
+    assert.match(ctx.runId, /^review-/);
+  }
+});
+
+test('el gasto en modelos se registra y cuenta para el presupuesto del agente y del proyecto', async () => {
+  const before = monthSpend(db, { agentId: 'seguridad' });
+  const costly = async (prompt, agent, ctx) => ({
+    text: await mockRuntime(prompt, agent, ctx), input_tokens: 1000, output_tokens: 200, cost_usd: 0.25,
+  });
+  const { call, waitDone } = await start(costly);
+  const created = await call('POST', '/api/reviews', { title: 'Con coste', content: GOOD_DESIGN });
+  const r = await waitDone(created.data.id);
+  assert.equal(r.model_spend.cost_usd, 1.5, 'seis llamadas a 0,25');
+  assert.equal(r.model_spend.input_tokens, 6000);
+  assert.equal(monthSpend(db, { agentId: 'seguridad' }) - before, 0.25);
+  assert.ok(monthSpend(db, {}) >= 1.5);
+});
+
+test('sin presupuesto, un agente no se llama y su dimension queda sin evaluar', async () => {
+  db.prepare("UPDATE agents SET budget_usd_month = 0.01 WHERE id = 'finops'").run();
+  const seen = [];
+  const spy = async (prompt, agent, ctx) => { seen.push(agent.id); return mockRuntime(prompt, agent, ctx); };
+  try {
+    const { call, waitDone } = await start(spy);
+    // El gasto previo del mes (pruebas anteriores) ya agota 0,01 USD del FinOps.
+    db.prepare("INSERT INTO design_reviews (id, title, content, status, created_at) VALUES ('stub-previo', 'previo', 'x', 'completed', ?)").run(Date.now());
+    db.prepare("INSERT INTO review_costs (id, review_id, agent_id, kind, cost_usd, started_at) VALUES ('gasto-previo', 'stub-previo', 'finops', 'dimension', 0.5, ?)").run(Date.now());
+    const created = await call('POST', '/api/reviews', { title: 'Sin presupuesto', content: GOOD_DESIGN });
+    const r = await waitDone(created.data.id);
+    const cost = r.dimensions.find((d) => d.dimension === 'cost');
+    assert.equal(cost.status, 'failed');
+    assert.match(cost.error, /Presupuesto agotado/);
+    assert.ok(!seen.includes('finops'), 'no se llamo al agente sin presupuesto');
+    assert.equal(r.incomplete, true);
+    assert.equal(r.cost, null);
+  } finally {
+    db.prepare("UPDATE agents SET budget_usd_month = NULL WHERE id = 'finops'").run();
+    db.prepare("DELETE FROM design_reviews WHERE id = 'stub-previo'").run(); // borra en cascada su gasto
+  }
+});
+
+test('si el IT Manager no puede redactar el resumen, se usa el automatico y se guarda el motivo', async () => {
+  const noSummary = async (prompt, agent, ctx) => {
+    if (prompt.startsWith('[[SUMMARY]]')) throw new Error('limite de uso alcanzado');
+    return mockRuntime(prompt, agent, ctx);
+  };
+  const { call, waitDone } = await start(noSummary);
+  const created = await call('POST', '/api/reviews', { title: 'Resumen fallido', content: GOOD_DESIGN });
+  const r = await waitDone(created.data.id);
+  assert.equal(r.status, 'completed');
+  assert.equal(r.summary_source, 'fallback');
+  assert.match(r.summary_error, /limite de uso/);
+  assert.match(r.summary, /Aprobado/);
+});
+
+test('con el resumen redactado por el agente, se marca como tal', async () => {
+  const { call, waitDone } = await start(mockRuntime);
+  const r = await waitDone((await call('POST', '/api/reviews', { title: 'Resumen del agente', content: GOOD_DESIGN })).data.id);
+  assert.equal(r.summary_source, 'agent');
+  assert.equal(r.summary_error, '');
 });
 
 test('evaluacion completa con el runtime mock', async () => {

@@ -1,5 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { RunError } from '../runner.js';
+import { mkdirSync } from 'node:fs';
+import { RunError, projectWorkdir } from '../runner.js';
+import { budgetStatus } from '../router.js';
+import { logEvent } from '../events.js';
+import { prompt as agentPrompt } from '../seed.js';
+import { setDeclaredSkills } from '../skills.js';
 import { DIMENSIONS, DIMENSION_KEYS, SEVERITIES } from './rubric.js';
 import { scanDesign } from './heuristics.js';
 import { parseAgentOutput } from './parse.js';
@@ -17,6 +22,42 @@ const VERDICT_LABEL = {
 };
 const SEVERITY_LABEL = { critical: 'Critico', high: 'Alto', medium: 'Medio', low: 'Bajo', info: 'Info' };
 
+/* ---------- Equipo ---------- */
+
+const REVIEW_RULES =
+  'Eres revisor de disenos: independiente, exigente y honesto. Trabajas SIEMPRE en solo lectura (no modificas nada) ' +
+  'y basas cada afirmacion en el diseno que te entregan; si falta informacion, lo dices en lugar de suponerla.';
+
+/** Agentes que aporta la evaluacion de disenos (el resto de especialistas ya existen en el equipo base). */
+export const REVIEW_TEAM = [
+  {
+    id: 'arquitecto', name: 'Arquitecto', title: 'Arquitecto de soluciones', manager_id: 'it-manager',
+    role: `Arquitecto de soluciones. Evaluas disenos tecnicos: encaje con los requisitos, escalabilidad, acoplamiento, mantenibilidad, dependencia de proveedor y estandares. ${REVIEW_RULES}`,
+    skills: ['arquitectura', 'revision de disenos'],
+  },
+  {
+    id: 'finops', name: 'FinOps', title: 'Analista de costes y licenciamiento (FinOps)', manager_id: 'it-manager',
+    role: `Analista de costes y licenciamiento. Estimas el coste mensual y el TCO con rangos y supuestos explicitos, detectas sobrecostes y propones ahorros. Nunca inventas precios exactos de catalogo. ${REVIEW_RULES}`,
+    skills: ['costes', 'licenciamiento', 'finops'],
+  },
+];
+
+/** Crea los agentes de revision que falten (idempotente). Devuelve cuantos creo. */
+export function ensureReviewTeam(db) {
+  if (!db.prepare("SELECT 1 AS x FROM agents WHERE id = 'it-manager'").get()) return 0;
+  let n = 0;
+  for (const a of REVIEW_TEAM) {
+    if (db.prepare('SELECT 1 AS x FROM agents WHERE id = ?').get(a.id)) continue;
+    db.prepare(
+      `INSERT INTO agents (id, name, title, department, manager_id, system_prompt, created_at)
+       VALUES (?, ?, ?, 'direccion', ?, ?, ?)`,
+    ).run(a.id, a.name, a.title, a.manager_id, agentPrompt(a.role), Date.now());
+    setDeclaredSkills(db, a.id, a.skills);
+    n += 1;
+  }
+  return n;
+}
+
 /* ---------- Entrada ---------- */
 
 function cleanText(value, field, { min = 0, max }) {
@@ -28,8 +69,11 @@ function cleanText(value, field, { min = 0, max }) {
   return text;
 }
 
-/** Valida la peticion y crea la evaluacion (estado "running"). Devuelve su id. */
-export function createReview(db, input) {
+/**
+ * Valida la peticion y crea la evaluacion (estado "running"). Devuelve su id.
+ * `createdBy` es quien la lanza (nombre de usuario); el permiso sobre el proyecto lo comprueba quien llama.
+ */
+export function createReview(db, input, createdBy = 'system') {
   const title = cleanText(input.title, 'title', { min: 1, max: 200 });
   const content = cleanText(input.content, 'content', { min: MIN_CONTENT, max: MAX_CONTENT });
   const contextNotes = input.context_notes == null ? '' : cleanText(String(input.context_notes), 'context_notes', { max: 5000 });
@@ -41,6 +85,10 @@ export function createReview(db, input) {
   }
   const currency = input.currency == null ? 'EUR' : String(input.currency).toUpperCase();
   if (!/^[A-Z]{3}$/.test(currency)) throw new ReviewError('currency debe ser un codigo de 3 letras', 400);
+  const projectId = input.project_id ? String(input.project_id) : null;
+  if (projectId && !db.prepare('SELECT 1 AS x FROM projects WHERE id = ?').get(projectId)) {
+    throw new ReviewError('Proyecto no encontrado', 404);
+  }
 
   const running = db.prepare("SELECT COUNT(*) AS n FROM design_reviews WHERE status = 'running'").get();
   if (Number(running.n) >= MAX_CONCURRENT_REVIEWS) {
@@ -49,13 +97,18 @@ export function createReview(db, input) {
 
   const id = randomUUID();
   db.prepare(
-    `INSERT INTO design_reviews (id, title, content, context_notes, budget_monthly, currency, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'running', ?)`,
-  ).run(id, title, content, contextNotes, budget, currency, Date.now());
+    `INSERT INTO design_reviews (id, title, content, context_notes, project_id, created_by, budget_monthly, currency, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)`,
+  ).run(id, title, content, contextNotes, projectId, createdBy, budget, currency, Date.now());
   const insertDim = db.prepare(
     "INSERT INTO review_dimensions (review_id, dimension, agent_id, status) VALUES (?, ?, ?, 'running')",
   );
   for (const key of DIMENSION_KEYS) insertDim.run(id, key, DIMENSIONS[key].agent_id);
+  logEvent(db, {
+    actor: createdBy === 'system' ? 'system' : `user:${createdBy}`,
+    type: 'review_created', entity_type: 'review', entity_id: id, project_id: projectId,
+    detail: { title: title.slice(0, 120) },
+  });
   return id;
 }
 
@@ -269,21 +322,57 @@ function fallbackSummary(review, c) {
 
 const SEVERITY_ORDER = Object.fromEntries(SEVERITIES.map((s, i) => [s, i]));
 
+/** Carpeta de trabajo (vacia) de los agentes de revision: no ven el repositorio ni los datos del servidor. */
+export const REVIEW_WORKDIR = '.teamit-review';
+
+/**
+ * Llama a un agente respetando el presupuesto (agente, proyecto y global) y registra el gasto.
+ * Acepta runtimes que devuelven texto o { text, input_tokens, output_tokens, cost_usd }.
+ */
+async function callAgent({ db, runtime, env, review, agent, text, kind, dimension }) {
+  const budget = budgetStatus(db, agent, review.project_id, env);
+  if (budget.limited && budget.remaining <= 0) throw new Error(`Presupuesto agotado (${budget.scope})`);
+  const cap = Number(env.TEAMIT_REVIEW_CALL_MAX_USD ?? 1);
+  const startedAt = Date.now();
+  const out = await runtime(text, agent, {
+    permissionMode: 'plan', // solo lectura, siempre
+    tools: [],
+    project: { workdir: REVIEW_WORKDIR },
+    runId: `review-${review.id}-${dimension ?? kind}`,
+    maxBudgetUsd: budget.limited ? Math.min(cap, budget.remaining) : cap,
+    ...(env.TEAMIT_REVIEW_MODEL ? { model: env.TEAMIT_REVIEW_MODEL } : {}),
+  });
+  const result = typeof out === 'string' ? { text: out } : (out ?? {});
+  db.prepare(
+    `INSERT INTO review_costs (id, review_id, agent_id, kind, input_tokens, output_tokens, cost_usd, started_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    randomUUID(), review.id, agent.id, kind,
+    Math.round(Number(result.input_tokens ?? 0)), Math.round(Number(result.output_tokens ?? 0)),
+    Number(result.cost_usd ?? 0), startedAt,
+  );
+  return String(result.text ?? '');
+}
+
 /** Ejecuta la evaluacion completa. Nunca lanza: ante un error inesperado la marca como fallida. */
-export async function runReview(db, runtime, reviewId) {
+export async function runReview(db, runtime, reviewId, env = process.env) {
   try {
     const review = db.prepare('SELECT * FROM design_reviews WHERE id = ?').get(reviewId);
     if (!review) return;
+    mkdirSync(projectWorkdir({ workdir: REVIEW_WORKDIR }), { recursive: true });
     const heuristics = scanDesign(review.content);
     const dimensions = {};
 
     await Promise.all(
       DIMENSION_KEYS.map(async (key) => {
-        const agent = db.prepare('SELECT * FROM agents WHERE id = ?').get(DIMENSIONS[key].agent_id);
+        const agent = db.prepare('SELECT * FROM agents WHERE id = ? AND retired_at IS NULL').get(DIMENSIONS[key].agent_id);
         let raw = '';
         try {
-          if (!agent) throw new Error(`El agente ${DIMENSIONS[key].agent_id} no existe`);
-          raw = await runtime(buildDimensionPrompt(key, review, heuristics), agent);
+          if (!agent) throw new Error(`El agente ${DIMENSIONS[key].agent_id} no existe o esta retirado`);
+          raw = await callAgent({
+            db, runtime, env, review, agent, kind: 'dimension', dimension: key,
+            text: buildDimensionPrompt(key, review, heuristics),
+          });
           const parsed = parseAgentOutput(raw, key, review.currency);
           dimensions[key] = { status: 'done', ...parsed };
           db.prepare(
@@ -302,12 +391,22 @@ export async function runReview(db, runtime, reviewId) {
     const c = consolidate({ dimensions, heuristics, budget: review.budget_monthly, cost });
 
     let summary;
+    let summarySource = 'agent';
+    let summaryError = '';
     try {
-      const manager = db.prepare("SELECT * FROM agents WHERE id = 'it-manager'").get();
-      const text = manager ? await runtime(buildSummaryPrompt(review, c, c.findings, cost), manager) : '';
-      summary = String(text ?? '').trim().slice(0, 3000) || fallbackSummary(review, c);
-    } catch {
+      const manager = db.prepare("SELECT * FROM agents WHERE id = 'it-manager' AND retired_at IS NULL").get();
+      if (!manager) throw new Error('No hay IT Manager para redactar el resumen');
+      const text = await callAgent({
+        db, runtime, env, review, agent: manager, kind: 'summary',
+        text: buildSummaryPrompt(review, c, c.findings, cost),
+      });
+      summary = text.trim().slice(0, 3000);
+      if (!summary) throw new Error('El IT Manager devolvio un resumen vacio');
+    } catch (err) {
+      summarySource = 'fallback';
+      summaryError = String(err.message).slice(0, 500);
       summary = fallbackSummary(review, c);
+      console.warn(`[review ${reviewId}] resumen automatico: ${summaryError}`);
     }
 
     db.exec('BEGIN');
@@ -329,41 +428,30 @@ export async function runReview(db, runtime, reviewId) {
       c.findings.forEach((f, i) => {
         const agentId = f.source === 'agent' ? DIMENSIONS[f.dimension].agent_id : null;
         insert.run(
-          randomUUID(),
-          reviewId,
-          f.dimension,
-          agentId,
-          f.source,
-          f.severity,
-          f.title,
-          f.detail ?? '',
-          f.recommendation ?? '',
-          i,
+          randomUUID(), reviewId, f.dimension, agentId, f.source, f.severity,
+          f.title, f.detail ?? '', f.recommendation ?? '', i,
         );
       });
       db.prepare(
-        `UPDATE design_reviews SET status = 'completed', verdict = ?, overall_score = ?, summary = ?, incomplete = ?,
+        `UPDATE design_reviews SET status = 'completed', verdict = ?, overall_score = ?, summary = ?,
+           summary_source = ?, summary_error = ?, incomplete = ?,
            cost_low = ?, cost_high = ?, cost_confidence = ?, cost_assumptions = ?, cost_drivers = ?, cost_savings = ?,
            finished_at = ? WHERE id = ?`,
       ).run(
-        c.verdict,
-        c.overall,
-        summary,
-        c.incomplete ? 1 : 0,
-        cost?.monthly_low ?? null,
-        cost?.monthly_high ?? null,
-        cost?.confidence ?? null,
-        JSON.stringify(cost?.assumptions ?? []),
-        JSON.stringify(cost?.drivers ?? []),
-        JSON.stringify(cost?.savings ?? []),
-        Date.now(),
-        reviewId,
+        c.verdict, c.overall, summary, summarySource, summaryError, c.incomplete ? 1 : 0,
+        cost?.monthly_low ?? null, cost?.monthly_high ?? null, cost?.confidence ?? null,
+        JSON.stringify(cost?.assumptions ?? []), JSON.stringify(cost?.drivers ?? []), JSON.stringify(cost?.savings ?? []),
+        Date.now(), reviewId,
       );
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
       throw err;
     }
+    logEvent(db, {
+      actor: 'system', type: 'review_completed', entity_type: 'review', entity_id: reviewId, project_id: review.project_id,
+      detail: { verdict: c.verdict, score: c.overall, incomplete: c.incomplete },
+    });
   } catch (err) {
     db.prepare(
       "UPDATE design_reviews SET status = 'failed', summary = ?, finished_at = ? WHERE id = ?",
@@ -396,13 +484,24 @@ function parseList(text) {
   }
 }
 
-export function listReviews(db) {
+/**
+ * Lista las evaluaciones visibles. `scope` es null para un administrador (todas) o
+ * { username, projects } para un miembro: las suyas y las de sus proyectos (`projects` = access.sql('project_id')).
+ */
+export function listReviews(db, scope = null) {
+  const where = scope ? `WHERE (created_by = ? OR (project_id IS NOT NULL AND ${scope.projects.clause}))` : '';
+  const args = scope ? [scope.username, ...scope.projects.args] : [];
   return db
     .prepare(
-      `SELECT id, title, status, verdict, overall_score, incomplete, created_at, finished_at
-       FROM design_reviews ORDER BY created_at DESC`,
+      `SELECT id, title, status, verdict, overall_score, incomplete, project_id, created_by, created_at, finished_at
+       FROM design_reviews ${where} ORDER BY created_at DESC LIMIT 200`,
     )
-    .all();
+    .all(...args);
+}
+
+/** Quien puede ver una evaluacion: administradores, su autor y los miembros de su proyecto. */
+export function canViewReview(review, user, access) {
+  return access.admin || review.created_by === user.username || (review.project_id != null && access.can(review.project_id));
 }
 
 export function getReview(db, id) {
@@ -417,8 +516,12 @@ export function getReview(db, id) {
     .all(id)
     .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.position - b.position);
   const { cost_low, cost_high, cost_confidence, cost_assumptions, cost_drivers, cost_savings, ...rest } = r;
+  const spend = db
+    .prepare('SELECT COALESCE(SUM(cost_usd), 0) AS usd, COALESCE(SUM(input_tokens), 0) AS i, COALESCE(SUM(output_tokens), 0) AS o FROM review_costs WHERE review_id = ?')
+    .get(id);
   return {
     ...rest,
+    model_spend: { cost_usd: Number(spend.usd), input_tokens: Number(spend.i), output_tokens: Number(spend.o) },
     incomplete: Number(r.incomplete) === 1,
     cost:
       cost_low == null

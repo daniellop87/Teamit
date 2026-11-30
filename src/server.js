@@ -1,10 +1,43 @@
 import { createServer } from 'node:http';
+import { EventEmitter } from 'node:events';
+import { createReadStream } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { dirname, join, normalize } from 'node:path';
+import { dirname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RunError, runTicket } from './runner.js';
-import { createReview, getReview, listReviews, reportMarkdown, runReview } from './review/engine.js';
+import {
+  AuthError, ROLES, createLimiter, createSession, createUser, currentUser, destroySession, destroyUserSessions,
+  dummyVerify, cookieHeader, hashPassword, publicUser, sessionToken, validatePassword, verifyPassword,
+} from './auth.js';
+import { AgentError, createAgent, validateAgent } from './agents.js';
+import { makeAccess, targetOf } from './access.js';
+import { approvalsApi } from './api_approvals.js';
+import { vaultApi } from './api_vault.js';
+import { vmsApi } from './api_vms.js';
+import { VmError } from './vms.js';
+import { ProxmoxError } from './proxmox.js';
+import { VaultError } from './vault/vault.js';
+import { ApprovalError } from './approvals.js';
+import { AuditError, assertCanClose, publicProject } from './audit.js';
+import { auditApi } from './api_audit.js';
+import { reviewsApi } from './api_reviews.js';
+import { backupName, backupTo } from './backups.js';
+import { logEvent } from './events.js';
+import { slaHours } from './runner.js';
+import { parseRules } from './egress.js';
+import { createWorker } from './queue.js';
+import { onTicketStatusChange } from './learning.js';
+import { learningApi } from './api_learning.js';
+import { listSkills, setDeclaredSkills } from './skills.js';
+import { waitingOn } from './messaging.js';
+import { ExpertError, createExpert, publicAgent, validateExpert } from './experts.js';
+import {
+  IMPROVEMENT_STATUSES, createImprovement, deliverImprovement, publicImprovement,
+} from './improvements.js';
+import { ConnectorError, availableConnectors, publicConnector, validateConnector } from './connectors.js';
 
 const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const STATUSES = ['backlog', 'todo', 'in_progress', 'review', 'done', 'blocked'];
@@ -18,15 +51,26 @@ class HttpError extends Error {
   }
 }
 
-function send(res, status, body) {
-  const data = JSON.stringify(body);
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
-  res.end(data);
-}
+const JOB_STATUS = "(SELECT status FROM jobs j WHERE j.ticket_id = t.id AND j.status IN ('queued', 'running') LIMIT 1) AS job_status";
 
-function sendText(res, status, body, type) {
-  res.writeHead(status, { 'content-type': type });
-  res.end(body);
+const SECURITY_HEADERS = {
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'no-referrer',
+  'content-security-policy':
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+};
+
+function send(res, status, body, headers = {}) {
+  res.auditEntity = body && typeof body === 'object' && typeof body.id === 'string' ? body.id : undefined;
+  const data = JSON.stringify(body);
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    ...SECURITY_HEADERS,
+    ...headers,
+  });
+  res.end(data);
 }
 
 async function readJson(req) {
@@ -34,7 +78,7 @@ async function readJson(req) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 2_000_000) throw new HttpError(413, 'Cuerpo demasiado grande');
+    if (size > 1_000_000) throw new HttpError(413, 'Cuerpo demasiado grande');
     chunks.push(chunk);
   }
   if (!chunks.length) return {};
@@ -45,6 +89,15 @@ async function readJson(req) {
   }
 }
 
+/** Fecha limite: milisegundos o fecha ISO. null la quita. Devuelve ms o null; lanza 400 si no es valida. */
+function parseDue(v, { mustBeFuture = false } = {}) {
+  if (v === null || v === undefined || v === '') return null;
+  const ms = typeof v === 'number' ? v : Date.parse(v);
+  if (!Number.isFinite(ms) || ms > Date.now() + 10 * 365 * 86_400_000 || ms < 0) throw new HttpError(400, 'due_at no es una fecha valida');
+  if (mustBeFuture && ms < Date.now() - 60_000) throw new HttpError(400, 'La fecha limite ya ha pasado');
+  return Math.round(ms);
+}
+
 function requireText(value, field, max) {
   if (typeof value !== 'string' || !value.trim()) throw new HttpError(400, `${field} es obligatorio`);
   if (value.length > max) throw new HttpError(400, `${field} supera ${max} caracteres`);
@@ -52,8 +105,25 @@ function requireText(value, field, max) {
 }
 
 /** Crea el servidor HTTP (API + panel). No lo arranca: lo hace quien lo llama. */
-export function createApp({ db, runtime }) {
-  const agentExists = (id) => !!db.prepare('SELECT 1 AS x FROM agents WHERE id = ?').get(id);
+// Rutas de configuracion: solo administradores (lectura abierta a todos los usuarios, salvo usuarios).
+const ADMIN_RESOURCES = new Set(['projects', 'connectors', 'experts', 'agents', 'notifications']);
+
+/**
+ * `insecureNoAuth` solo existe para los tests: index.js nunca lo activa.
+ * `secureCookie` marca la cookie como Secure (ponlo si el panel va detras de HTTPS).
+ */
+export function createApp({
+  db, runtime, fetch: fetchImpl, insecureNoAuth = false, secureCookie = false, settings = {},
+  bus, worker, concurrency, lastBackup = () => null, streamPingMs = 25_000, notifier = null, vault = null, vms = null,
+}) {
+  // `bus` reparte los avisos de cambio a los paneles abiertos (flujo /api/stream); `worker` es la cola de ejecuciones.
+  const events = bus ?? new EventEmitter();
+  events.setMaxListeners(0);
+  const jobs = worker ?? createWorker(db, runtime, { fetch: fetchImpl, bus: events, concurrency, vault, vms });
+  const limiter = createLimiter({ max: 5 });
+  const ipLimiter = createLimiter({ max: 30 });
+  const agentExists = (id) => !!db.prepare('SELECT 1 AS x FROM agents WHERE id = ? AND retired_at IS NULL').get(id);
+  const agentOut = (a) => ({ ...publicAgent(a), skills: listSkills(db, a.id) });
 
   function ticketWithDetail(id) {
     const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(id);
@@ -62,23 +132,538 @@ export function createApp({ db, runtime }) {
       .prepare('SELECT * FROM ticket_comments WHERE ticket_id = ? ORDER BY created_at')
       .all(id);
     const runs = db.prepare('SELECT * FROM runs WHERE ticket_id = ? ORDER BY started_at DESC').all(id);
-    return { ...ticket, comments, runs };
+    const subtickets = db
+      .prepare('SELECT id, title, status, priority, assignee_id FROM tickets WHERE parent_id = ? ORDER BY created_at')
+      .all(id);
+    const messages = db.prepare('SELECT * FROM messages WHERE ticket_id = ? ORDER BY created_at').all(id);
+    const job = db.prepare("SELECT * FROM jobs WHERE ticket_id = ? AND status IN ('queued', 'running') ORDER BY enqueued_at DESC LIMIT 1").get(id) ?? null;
+    const lastJob = db.prepare("SELECT * FROM jobs WHERE ticket_id = ? AND status IN ('failed', 'cancelled') ORDER BY finished_at DESC LIMIT 1").get(id) ?? null;
+    const position = job?.status === 'queued'
+      ? Number(db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE status = 'queued' AND (priority < ? OR (priority = ? AND enqueued_at < ?))").get(job.priority, job.priority, job.enqueued_at).n) + 1
+      : null;
+    const approval = db.prepare('SELECT id, status, decided_by, decided_at, note, expires_at, created_at, plan_run_id, consumed_run_id FROM approvals WHERE ticket_id = ? ORDER BY created_at DESC LIMIT 1').get(id) ?? null;
+    return { ...ticket, comments, runs, subtickets, messages, waiting_on: waitingOn(db, id), job, queue_position: position, last_failed_job: lastJob, approval };
   }
 
-  async function api(req, res, url) {
+  async function authApi(req, res, user, sub) {
+    const ip = req.socket.remoteAddress ?? '?';
+    if (sub === 'login' && req.method === 'POST') {
+      const body = await readJson(req);
+      const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+      const password = typeof body.password === 'string' ? body.password : '';
+      const key = `${ip}|${username}`;
+      limiter.check(key);
+      ipLimiter.check(ip);
+      const row = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+      let ok = false;
+      if (row && !row.disabled) ok = await verifyPassword(password, row.password_hash);
+      else await dummyVerify(password);
+      if (!ok) {
+        limiter.fail(key);
+        ipLimiter.fail(ip);
+        logEvent(db, { actor: `anon:${ip}`, type: 'login_failed', detail: { username: username.slice(0, 40) } });
+        throw new HttpError(401, 'Usuario o contrasena incorrectos');
+      }
+      limiter.reset(key);
+      const token = createSession(db, row.id);
+      logEvent(db, { actor: `user:${row.username}`, type: 'login' });
+      return send(res, 200, { user: publicUser(row) }, { 'set-cookie': cookieHeader(token, { secure: secureCookie }) });
+    }
+    if (sub === 'logout' && req.method === 'POST') {
+      const t = sessionToken(req);
+      if (t) destroySession(db, t);
+      return send(res, 200, { ok: true }, { 'set-cookie': cookieHeader('', { secure: secureCookie, clear: true }) });
+    }
+    if (sub === 'me' && req.method === 'GET') {
+      if (!user) throw new HttpError(401, 'No has iniciado sesion');
+      const acc = makeAccess(db, user);
+      return send(res, 200, { user: publicUser(user), projects: db.prepare('SELECT id FROM projects').all().filter((p) => acc.can(p.id)).map((p) => ({ id: p.id, role: acc.role(p.id) })) });
+    }
+    if (sub === 'password' && req.method === 'POST') {
+      if (!user) throw new HttpError(401, 'No has iniciado sesion');
+      const body = await readJson(req);
+      if (!(await verifyPassword(String(body.current ?? ''), user.password_hash))) {
+        throw new HttpError(403, 'La contrasena actual no es correcta');
+      }
+      validatePassword(body.new);
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(body.new), user.id);
+      destroyUserSessions(db, user.id, sessionToken(req)); // cierra el resto de sesiones
+      return send(res, 200, { ok: true });
+    }
+    throw new HttpError(404, 'Ruta no encontrada');
+  }
+
+  const activeAdmins = (exceptId) =>
+    Number(db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND disabled = 0 AND id != ?").get(exceptId).n);
+
+  async function usersApi(req, res, user, id) {
+    const target = () => {
+      const u = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+      if (!u) throw new HttpError(404, 'Usuario no encontrado');
+      return u;
+    };
+    if (!id && req.method === 'GET') {
+      return send(res, 200, db.prepare('SELECT * FROM users ORDER BY created_at').all().map(publicUser));
+    }
+    if (!id && req.method === 'POST') {
+      const body = await readJson(req);
+      const uid = await createUser(db, { username: body.username, password: body.password, role: body.role ?? 'member' });
+      for (const pr of Array.isArray(body.projects) ? body.projects : []) {
+        const pid = typeof pr === 'string' ? pr : pr?.project_id;
+        if (db.prepare('SELECT 1 AS x FROM projects WHERE id = ?').get(pid)) {
+          db.prepare('INSERT OR REPLACE INTO project_members (project_id, user_id, role, added_at) VALUES (?, ?, ?, ?)').run(pid, uid, pr?.role === 'manager' ? 'manager' : 'member', Date.now());
+        }
+      }
+      return send(res, 201, publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(uid)));
+    }
+    if (id && req.method === 'PATCH') {
+      const cur = target();
+      const body = await readJson(req);
+      const sets = {};
+      if ('role' in body) {
+        if (!ROLES.includes(body.role)) throw new HttpError(400, 'role no valido');
+        sets.role = body.role;
+      }
+      if ('disabled' in body) sets.disabled = body.disabled ? 1 : 0;
+      const losesAdmin = cur.role === 'admin' && !cur.disabled && ((sets.role ?? cur.role) !== 'admin' || sets.disabled === 1);
+      if (losesAdmin && activeAdmins(cur.id) === 0) throw new HttpError(409, 'Debe quedar al menos un administrador activo');
+      if (body.password !== undefined) sets.password_hash = await hashPassword(validatePassword(body.password));
+      const keys = Object.keys(sets);
+      if (!keys.length) throw new HttpError(400, 'Nada que actualizar');
+      db.prepare(`UPDATE users SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => sets[k]), id);
+      // Cambiar contrasena, rol o desactivar cierra las sesiones abiertas de ese usuario.
+      destroyUserSessions(db, id, id === user.id && !('password' in body) && sets.disabled !== 1 ? sessionToken(req) : null);
+      return send(res, 200, publicUser(target()));
+    }
+    if (id && req.method === 'DELETE') {
+      const cur = target();
+      if (cur.id === user.id) throw new HttpError(409, 'No puedes borrar tu propio usuario');
+      if (cur.role === 'admin' && !cur.disabled && activeAdmins(cur.id) === 0) {
+        throw new HttpError(409, 'Debe quedar al menos un administrador activo');
+      }
+      db.prepare('DELETE FROM users WHERE id = ?').run(id);
+      return send(res, 200, { deleted: id });
+    }
+    throw new HttpError(404, 'Ruta no encontrada');
+  }
+
+  async function api(req, res, url, user) {
     const parts = url.pathname.split('/').filter(Boolean).slice(1); // sin "api"
     const [resource, id, sub] = parts;
 
-    if (req.method === 'GET' && resource === 'agents' && !id) {
-      return send(res, 200, db.prepare('SELECT * FROM agents ORDER BY created_at, id').all());
+    // Vuelta del proveedor OAuth tras autorizar. El navegador llega desde otro sitio (la cookie de sesion no viaja), asi que
+    // la protege el `state`: secreto, de un solo uso, ligado a quien inicio el proceso y valido 10 minutos.
+    if (resource === 'vault' && id === 'oauth' && sub === 'callback' && req.method === 'GET') {
+      const page = (status, title, text) => {
+        const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+        res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...SECURITY_HEADERS });
+        res.end(`<!doctype html><meta charset="utf-8"><title>${esc(title)}</title><body style="font:16px system-ui;max-width:32em;margin:3em auto;padding:0 1em"><h1>${esc(title)}</h1><p>${esc(text)}</p>`);
+      };
+      if (!vault) return page(409, 'Vault no activo', 'Este servidor no tiene el vault de secretos activo.');
+      try {
+        const r = await vault.oauthCallback({ state: url.searchParams.get('state'), code: url.searchParams.get('code'), error: url.searchParams.get('error') });
+        logEvent(db, { actor: 'system', type: 'oauth_authorized', entity_type: 'secret', entity_id: r.name });
+        events.emit('event', { type: 'changed', resource: 'vault', id: null });
+        return page(200, 'Autorizado', `La credencial "${r.name}" ya esta autorizada. Puedes cerrar esta pestana y volver al panel.`);
+      } catch (e) {
+        return page(e.status && e.status < 500 ? e.status : 502, 'No se pudo autorizar', e.message);
+      }
+    }
+    if (resource === 'auth') return authApi(req, res, user, id);
+    if (!user) throw new HttpError(401, 'No has iniciado sesion');
+    const isAdmin = user.role === 'admin';
+    if (resource === 'users') {
+      if (!isAdmin) throw new HttpError(403, 'Solo para administradores');
+      return usersApi(req, res, user, id);
+    }
+    if (!isAdmin && ((ADMIN_RESOURCES.has(resource) && req.method !== 'GET') || sub === 'deliver')) {
+      throw new HttpError(403, 'Solo los administradores pueden cambiar la configuracion');
+    }
+
+    // Vault de secretos: solo administradores (ni siquiera para leer los metadatos).
+    if (resource === 'vault') {
+      if (!isAdmin) throw new HttpError(403, 'Solo para administradores');
+      if (await vaultApi({ db, vault, req, res, url, user, parts, h: { send, readJson, HttpError } })) return undefined;
+      throw new HttpError(404, 'Ruta no encontrada');
+    }
+
+    // Permisos por proyecto: un miembro solo llega a lo que cuelga de sus proyectos (lo demas responde como si no existiera).
+    const access = makeAccess(db, user);
+    if (!access.admin) {
+      const qp = url.searchParams.get('project_id');
+      if (qp && !access.can(qp)) throw new HttpError(404, 'Proyecto no encontrado');
+      if (id && id !== 'edges' && !(resource === 'vms' && id === 'pending')) {
+        const t = targetOf(db, resource, id);
+        if (t) {
+          if (t.kind === 'none' || (t.kind === 'project' && !access.can(t.id))) throw new HttpError(404, 'No encontrado');
+          if (t.kind === 'global' && req.method !== 'GET' && resource === 'memory') throw new HttpError(403, 'Solo los administradores modifican la memoria global');
+        }
+      }
+    }
+    {
+      const helpers = { send, readJson, HttpError, jobs };
+      if (await learningApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      if (await auditApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      if (await reviewsApi({ db, runtime, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      if (await vmsApi({ db, vault, vms, req, res, url, user, parts, h: helpers, access })) return undefined;
+    }
+
+    if (resource === 'agents') {
+      const agent = (aid) => {
+        const a = db.prepare('SELECT * FROM agents WHERE id = ?').get(aid);
+        if (!a) throw new HttpError(404, 'Agente no encontrado');
+        return a;
+      };
+      if (!id && req.method === 'GET') {
+        return send(res, 200, db.prepare('SELECT * FROM agents ORDER BY created_at, id').all().map(agentOut));
+      }
+      if (!id && req.method === 'POST') {
+        const body = await readJson(req);
+        const aid = createAgent(db, validateAgent(db, body));
+        if (Array.isArray(body.skills)) setDeclaredSkills(db, aid, body.skills);
+        return send(res, 201, agentOut(agent(aid)));
+      }
+      if (id && req.method === 'GET') return send(res, 200, agentOut(agent(id)));
+      if (id && req.method === 'PATCH') {
+        const cur = agent(id);
+        if (cur.kind === 'expert') throw new HttpError(409, 'Los expertos se editan en /api/experts');
+        const body = await readJson(req);
+        const f = validateAgent(db, body, cur);
+        const keys = Object.keys(f);
+        if (!keys.length && !Array.isArray(body.skills)) throw new HttpError(400, 'Nada que actualizar');
+        if (keys.length) db.prepare(`UPDATE agents SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => f[k]), id);
+        if (Array.isArray(body.skills)) setDeclaredSkills(db, id, body.skills);
+        return send(res, 200, agentOut(agent(id)));
+      }
+      if (id && req.method === 'DELETE') {
+        const cur = agent(id);
+        if (cur.manager_id === null) throw new HttpError(409, 'No se puede borrar al responsable raiz del organigrama');
+        try {
+          db.prepare('DELETE FROM agents WHERE id = ?').run(id);
+        } catch {
+          throw new HttpError(409, 'El agente tiene equipo a cargo, tickets o ejecuciones: reasignalos antes de borrarlo');
+        }
+        return send(res, 200, { deleted: id });
+      }
+    }
+
+    // Resumen de solo lectura del entorno (se cambia con variables de entorno al arrancar).
+    if (resource === 'settings' && req.method === 'GET') {
+      if (!isAdmin) throw new HttpError(403, 'Solo para administradores');
+      return send(res, 200, { ...settings, queue: jobs.status(), last_backup: lastBackup(), notifications: notifier ? notifier.status() : { enabled: false }, vault: vault ? { enabled: true, ...vault.status() } : { enabled: false } });
+    }
+
+    if (resource === 'projects') {
+      const project = (pid) => {
+        const p = db.prepare('SELECT * FROM projects WHERE id = ?').get(pid);
+        if (!p) throw new HttpError(404, 'Proyecto no encontrado');
+        return p;
+      };
+      const fields = (body, current) => {
+        const out = {};
+        if (!current || 'name' in body) out.name = requireText(body.name, 'name', 100);
+        if ('description' in body) out.description = String(body.description ?? '').slice(0, 5000);
+        if ('budget_usd_month' in body) {
+          const b = body.budget_usd_month;
+          if (b !== null && (!Number.isFinite(b) || b < 0 || b > 1_000_000)) throw new HttpError(400, 'budget_usd_month debe ser un numero >= 0 o null');
+          out.budget_usd_month = b;
+        }
+        if ('origin_type' in body) {
+          if (!['existing', 'new'].includes(body.origin_type)) throw new HttpError(400, 'origin_type debe ser "existing" o "new"');
+          out.origin_type = body.origin_type;
+        }
+        if ('allow_actions' in body) out.allow_actions = body.allow_actions ? 1 : 0;
+        if ('egress_allow' in body) {
+          const list = Array.isArray(body.egress_allow) ? body.egress_allow.map((x) => String(x).trim()).filter(Boolean) : null;
+          if (!list || list.length > 50) throw new HttpError(400, 'egress_allow debe ser una lista de hasta 50 destinos');
+          const bad = list.find((x) => parseRules([x]).length !== 1);
+          if (bad) throw new HttpError(400, `Destino no valido: ${bad} (usa host, host:puerto o *.dominio)`);
+          out.egress_allow = JSON.stringify([...new Set(list)]);
+        }
+        if ('origin_notes' in body) out.origin_notes = String(body.origin_notes ?? '').slice(0, 10000);
+        if ('workdir' in body) {
+          const w = body.workdir;
+          if (w !== null && (typeof w !== 'string' || !/^[\w.-]+(\/[\w.-]+)*$/.test(w) || w.split('/').includes('..'))) {
+            throw new HttpError(400, 'workdir debe ser una ruta relativa sin ".."');
+          }
+          out.workdir = w;
+        }
+        return out;
+      };
+      if (!id && req.method === 'GET') {
+        return send(res, 200, db.prepare('SELECT * FROM projects ORDER BY created_at, id').all().filter((p) => access.can(p.id)).map((p) => ({ ...publicProject(p), my_role: access.role(p.id) })));
+      }
+      if (!id && req.method === 'POST') {
+        const f = fields(await readJson(req), null);
+        const pid = randomUUID();
+        db.prepare('INSERT INTO projects (id, name, description, workdir, created_at) VALUES (?, ?, ?, ?, ?)').run(
+          pid, f.name, f.description ?? '', f.workdir ?? null, Date.now(),
+        );
+        for (const k of ['budget_usd_month', 'origin_type', 'origin_notes', 'allow_actions', 'egress_allow']) {
+          if (k in f) db.prepare(`UPDATE projects SET ${k} = ? WHERE id = ?`).run(f[k], pid);
+        }
+        logEvent(db, { actor: `user:${user.username}`, type: 'project_created_pending_audit', entity_type: 'project', entity_id: pid, project_id: pid });
+        return send(res, 201, publicProject(project(pid)));
+      }
+      if (id && !sub && req.method === 'GET') return send(res, 200, publicProject(project(id)));
+      if (id && !sub && req.method === 'PATCH') {
+        const cur = project(id);
+        const f = fields(await readJson(req), cur);
+        const keys = Object.keys(f);
+        if (!keys.length) throw new HttpError(400, 'Nada que actualizar');
+        db.prepare(`UPDATE projects SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(
+          ...keys.map((k) => f[k]), id,
+        );
+        return send(res, 200, publicProject(project(id)));
+      }
+      // Quien tiene acceso al proyecto (solo administradores). PUT sustituye la lista completa.
+      if (id && sub === 'members') {
+        if (!isAdmin) throw new HttpError(403, 'Solo para administradores');
+        project(id);
+        if (req.method === 'PUT') {
+          const body = await readJson(req);
+          if (!Array.isArray(body.members)) throw new HttpError(400, 'members debe ser una lista');
+          const rows = body.members.map((m) => {
+            const u = db.prepare('SELECT * FROM users WHERE id = ? OR username = ?').get(m?.user_id ?? '', String(m?.username ?? '').toLowerCase());
+            if (!u) throw new HttpError(400, `Usuario no encontrado: ${m?.username ?? m?.user_id}`);
+            const role = m.role ?? 'member';
+            if (!['member', 'manager'].includes(role)) throw new HttpError(400, 'role debe ser "member" o "manager"');
+            return { user_id: u.id, role };
+          });
+          db.exec('BEGIN');
+          try {
+            db.prepare('DELETE FROM project_members WHERE project_id = ?').run(id);
+            for (const r of rows) db.prepare('INSERT OR REPLACE INTO project_members (project_id, user_id, role, added_at) VALUES (?, ?, ?, ?)').run(id, r.user_id, r.role, Date.now());
+            db.exec('COMMIT');
+          } catch (err) {
+            db.exec('ROLLBACK');
+            throw err;
+          }
+          logEvent(db, { actor: `user:${user.username}`, type: 'project_access_changed', entity_type: 'project', entity_id: id, project_id: id, detail: { members: rows.length } });
+        }
+        if (req.method === 'GET' || req.method === 'PUT') {
+          return send(res, 200, db.prepare('SELECT m.user_id, u.username, m.role FROM project_members m JOIN users u ON u.id = m.user_id WHERE m.project_id = ? ORDER BY u.username').all(id));
+        }
+      }
+      // Conectores efectivos del proyecto: compartidos + propios.
+      if (id && sub === 'connectors' && req.method === 'GET') {
+        project(id);
+        return send(res, 200, availableConnectors(db, id));
+      }
+    }
+
+    if (resource === 'jobs') {
+      if (!id && req.method === 'GET') {
+        const where = [];
+        const args = [];
+        for (const f of ['status', 'ticket_id']) if (url.searchParams.get(f)) { where.push(`${f} = ?`); args.push(url.searchParams.get(f)); }
+        const limit = Math.min(Number(url.searchParams.get('limit') ?? 50) || 50, 200);
+        const scope = access.sql('t.project_id');
+        return send(res, 200, db.prepare(`SELECT j.* FROM jobs j JOIN tickets t ON t.id = j.ticket_id WHERE ${scope.clause} ${where.length ? 'AND ' + where.map((w) => 'j.' + w).join(' AND ') : ''} ORDER BY j.enqueued_at DESC LIMIT ?`).all(...scope.args, ...args, limit));
+      }
+      if (id && req.method === 'GET') {
+        const j = jobs.getJob(id);
+        if (!j) throw new HttpError(404, 'Trabajo no encontrado');
+        return send(res, 200, j);
+      }
+    }
+
+    // Copia de seguridad consistente de toda la base de datos (solo admin). Contiene datos sensibles.
+    if (resource === 'backup' && req.method === 'GET') {
+      if (!isAdmin) throw new HttpError(403, 'Solo para administradores');
+      const dir = mkdtempSync(join(tmpdir(), 'teamit-backup-'));
+      const file = backupTo(db, join(dir, 'copia.db'));
+      logEvent(db, { actor: `user:${user.username}`, type: 'backup_downloaded' });
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-disposition': `attachment; filename="${backupName()}"`,
+        'cache-control': 'no-store',
+        ...SECURITY_HEADERS,
+      });
+      const stream = createReadStream(file);
+      stream.pipe(res);
+      stream.on('close', () => rmSync(dir, { recursive: true, force: true }));
+      return undefined;
+    }
+
+    // Avisos en vivo: el panel se actualiza solo cuando cambia algo (otra persona, un agente, la cola).
+    if (resource === 'stream' && req.method === 'GET') {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+        ...SECURITY_HEADERS,
+      });
+      res.write('retry: 3000\n\n');
+      const access2 = makeAccess(db, user);
+      const projectOfEvent = (e) => {
+        const tid = e.ticket_id ?? (e.resource === 'tickets' ? e.id : null);
+        return tid ? db.prepare('SELECT project_id FROM tickets WHERE id = ?').get(tid)?.project_id ?? null : null;
+      };
+      const onEvent = (e) => {
+        const pid = projectOfEvent(e);
+        if (!access2.admin && pid && !access2.can(pid)) return; // no se avisa de lo que no se puede ver
+        res.write(`event: change\ndata: ${JSON.stringify(e)}\n\n`);
+      };
+      events.on('event', onEvent);
+      // Cada ping se vuelve a comprobar la sesion: si caduco, se cerro o el usuario se desactivo, el flujo se corta.
+      const ping = setInterval(() => {
+        if (!insecureNoAuth && !currentUser(db, req)) { res.end(); return; }
+        res.write(': ping\n\n');
+      }, streamPingMs);
+      req.on('close', () => { events.off('event', onEvent); clearInterval(ping); });
+      return undefined;
+    }
+
+    // Prueba del canal de avisos (solo admin): manda un mensaje de prueba.
+    if (resource === 'notifications' && id === 'test' && req.method === 'POST') {
+      if (!notifier) throw new HttpError(409, 'No hay canal de notificaciones configurado (TEAMIT_NOTIFY_WEBHOOK_URL)');
+      const r = await notifier.test();
+      return send(res, r.ok ? 200 : 502, r);
+    }
+
+    if (resource === 'experts') {
+      const expert = (eid) => {
+        const a = db.prepare("SELECT * FROM agents WHERE id = ? AND kind = 'expert'").get(eid);
+        if (!a) throw new HttpError(404, 'Experto no encontrado');
+        return a;
+      };
+      if (!id && req.method === 'GET') {
+        return send(res, 200, db.prepare("SELECT * FROM agents WHERE kind = 'expert' ORDER BY created_at, id").all().map(agentOut));
+      }
+      if (!id && req.method === 'POST') {
+        const body = await readJson(req);
+        const eid = createExpert(db, validateExpert(db, body));
+        setDeclaredSkills(db, eid, [...(Array.isArray(body.skills) ? body.skills : []), body.technology]);
+        return send(res, 201, agentOut(expert(eid)));
+      }
+      if (id && req.method === 'GET') return send(res, 200, agentOut(expert(id)));
+      if (id && req.method === 'PATCH') {
+        const cur = expert(id);
+        const body = await readJson(req);
+        const f = validateExpert(db, body, cur);
+        const keys = Object.keys(f);
+        if (!keys.length && !Array.isArray(body.skills)) throw new HttpError(400, 'Nada que actualizar');
+        if (keys.length) db.prepare(`UPDATE agents SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => f[k]), id);
+        if (Array.isArray(body.skills)) setDeclaredSkills(db, id, body.skills);
+        return send(res, 200, agentOut(expert(id)));
+      }
+      if (id && req.method === 'DELETE') {
+        expert(id);
+        try {
+          db.prepare('DELETE FROM agents WHERE id = ?').run(id);
+        } catch {
+          throw new HttpError(409, 'El experto tiene tickets o ejecuciones asociados: reasigna sus tickets antes de borrarlo');
+        }
+        return send(res, 200, { deleted: id });
+      }
+    }
+
+    // Canal de solicitudes de mejora para las herramientas (conectores).
+    if (resource === 'improvements') {
+      const imp = (iid) => {
+        const r = db.prepare('SELECT * FROM improvement_requests WHERE id = ?').get(iid);
+        if (!r) throw new HttpError(404, 'Solicitud no encontrada');
+        return r;
+      };
+      if (!id && req.method === 'GET') {
+        const where = [];
+        const args = [];
+        for (const [param, col] of [['connector_id', 'connector_id'], ['project_id', 'project_id'], ['status', 'status']]) {
+          const v = url.searchParams.get(param);
+          if (v) { where.push(`${col} = ?`); args.push(v); }
+        }
+        const scope = access.sql('project_id');
+        const rows = db.prepare(`SELECT * FROM improvement_requests WHERE ${scope.clause} ${where.length ? 'AND ' + where.join(' AND ') : ''} ORDER BY created_at DESC`).all(...scope.args, ...args);
+        return send(res, 200, rows.map(publicImprovement));
+      }
+      if (!id && req.method === 'POST') {
+        const body = await readJson(req);
+        const c = db.prepare('SELECT * FROM connectors WHERE id = ?').get(body.connector_id);
+        if (!c) throw new HttpError(400, 'connector_id no existe');
+        if (!access.admin && (!body.project_id || !access.can(body.project_id))) throw new HttpError(404, 'Proyecto no encontrado');
+        if (body.project_id && c.scope === 'project' && c.project_id !== body.project_id) {
+          throw new HttpError(400, 'Ese conector no esta disponible en el proyecto indicado');
+        }
+        requireText(body.title, 'title', 200);
+        const iid = createImprovement(db, { ...body, author: 'humano', ticket_id: null });
+        if (!iid) throw new HttpError(409, 'Ya existe una solicitud abierta con ese titulo para esta herramienta');
+        await deliverImprovement(db, iid, { fetchImpl });
+        return send(res, 201, publicImprovement(imp(iid)));
+      }
+      if (id && !sub && req.method === 'GET') return send(res, 200, publicImprovement(imp(id)));
+      if (id && !sub && req.method === 'PATCH') {
+        imp(id);
+        const body = await readJson(req);
+        if (!IMPROVEMENT_STATUSES.includes(body.status)) throw new HttpError(400, 'status no valido');
+        db.prepare('UPDATE improvement_requests SET status = ?, updated_at = ? WHERE id = ?').run(body.status, Date.now(), id);
+        return send(res, 200, publicImprovement(imp(id)));
+      }
+      if (id && sub === 'deliver' && req.method === 'POST') {
+        imp(id);
+        const ok = await deliverImprovement(db, id, { fetchImpl });
+        return send(res, 200, { delivered: ok, request: publicImprovement(imp(id)) });
+      }
+    }
+
+    if (resource === 'connectors') {
+      const connector = (cid) => {
+        const c = db.prepare('SELECT * FROM connectors WHERE id = ?').get(cid);
+        if (!c) throw new HttpError(404, 'Conector no encontrado');
+        return c;
+      };
+      if (!id && req.method === 'GET') {
+        const pid = url.searchParams.get('project_id');
+        const rows = db.prepare('SELECT * FROM connectors ORDER BY scope DESC, name').all();
+        return send(res, 200, rows.filter((c) => (!pid || c.scope === 'shared' || c.project_id === pid) && (c.scope === 'shared' || access.can(c.project_id))).map(publicConnector));
+      }
+      if (!id && req.method === 'POST') {
+        const f = validateConnector(db, await readJson(req));
+        const cid = randomUUID();
+        db.prepare(
+          `INSERT INTO connectors (id, name, type, scope, project_id, config, secret_env, enabled, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(cid, f.name, f.type, f.scope, f.project_id, f.config ?? '{}', f.secret_env ?? null, f.enabled ?? 1, Date.now());
+        return send(res, 201, publicConnector(connector(cid)));
+      }
+      if (id && sub === 'improvements' && req.method === 'GET') {
+        connector(id);
+        const st = url.searchParams.get('status');
+        const rows = st
+          ? db.prepare('SELECT * FROM improvement_requests WHERE connector_id = ? AND status = ? ORDER BY created_at DESC').all(id, st)
+          : db.prepare('SELECT * FROM improvement_requests WHERE connector_id = ? ORDER BY created_at DESC').all(id);
+        return send(res, 200, rows.filter((r) => access.admin || access.can(r.project_id)).map(publicImprovement));
+      }
+      if (id && !sub && req.method === 'GET') return send(res, 200, publicConnector(connector(id)));
+      if (id && !sub && req.method === 'PATCH') {
+        const cur = connector(id);
+        const f = validateConnector(db, await readJson(req), cur);
+        const keys = Object.keys(f);
+        if (!keys.length) throw new HttpError(400, 'Nada que actualizar');
+        db.prepare(`UPDATE connectors SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(
+          ...keys.map((k) => f[k]), id,
+        );
+        return send(res, 200, publicConnector(connector(id)));
+      }
+      if (id && !sub && req.method === 'DELETE') {
+        connector(id);
+        db.prepare('DELETE FROM connectors WHERE id = ?').run(id);
+        return send(res, 200, { deleted: id });
+      }
     }
 
     if (resource === 'tickets') {
       if (!id && req.method === 'GET') {
+        const pid = url.searchParams.get('project_id');
+        const scope = access.sql('t.project_id');
         return send(
           res,
           200,
-          db.prepare('SELECT * FROM tickets ORDER BY created_at DESC').all(),
+          pid
+            ? db.prepare(`SELECT t.*, ${JOB_STATUS} FROM tickets t WHERE project_id = ? ORDER BY created_at DESC`).all(pid)
+            : db.prepare(`SELECT t.*, ${JOB_STATUS} FROM tickets t WHERE ${scope.clause} ORDER BY created_at DESC`).all(...scope.args),
         );
       }
       if (!id && req.method === 'POST') {
@@ -89,18 +674,27 @@ export function createApp({ db, runtime }) {
         if (!PRIORITIES.includes(priority)) throw new HttpError(400, 'priority no valida');
         const assignee = body.assignee_id ?? null;
         if (assignee !== null && !agentExists(assignee)) throw new HttpError(400, 'assignee_id no existe');
+        const projectId = body.project_id ?? 'general';
+        if (!access.can(projectId)) throw new HttpError(404, 'Proyecto no encontrado');
+        if (!db.prepare('SELECT 1 AS x FROM projects WHERE id = ?').get(projectId)) {
+          throw new HttpError(400, 'project_id no existe');
+        }
         const now = Date.now();
         const tid = randomUUID();
+        // Fecha limite: la que indique la persona o, si hay SLA configurado para esa prioridad, ahora + sus horas.
+        const sla = slaHours(priority);
+        const due = parseDue(body.due_at, { mustBeFuture: true }) ?? (sla ? now + sla * 3_600_000 : null);
         db.prepare(
-          `INSERT INTO tickets (id, title, description, status, priority, assignee_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).run(tid, title, description, assignee ? 'todo' : 'backlog', priority, assignee, now, now);
+          `INSERT INTO tickets (id, title, description, status, priority, assignee_id, project_id, due_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(tid, title, description, assignee ? 'todo' : 'backlog', priority, assignee, projectId, due, now, now);
         return send(res, 201, ticketWithDetail(tid));
       }
       if (id && !sub && req.method === 'GET') return send(res, 200, ticketWithDetail(id));
       if (id && !sub && req.method === 'PATCH') {
-        ticketWithDetail(id);
+        const before = ticketWithDetail(id);
         const body = await readJson(req);
+        if ('status' in body) assertCanClose(db, before, body.status);
         const sets = [];
         const values = [];
         if ('title' in body) {
@@ -128,10 +722,27 @@ export function createApp({ db, runtime }) {
           sets.push('assignee_id = ?');
           values.push(body.assignee_id);
         }
+        if ('due_at' in body) {
+          const due = parseDue(body.due_at);
+          sets.push('due_at = ?');
+          values.push(due);
+          // al mover la fecha al futuro, el SLA vuelve a vigilarse
+          if (due === null || due > Date.now()) sets.push('sla_breached_at = NULL');
+        }
+        if ('project_id' in body) {
+          if (!access.can(body.project_id)) throw new HttpError(404, 'Proyecto no encontrado');
+          if (!db.prepare('SELECT 1 AS x FROM projects WHERE id = ?').get(body.project_id)) {
+            throw new HttpError(400, 'project_id no existe');
+          }
+          sets.push('project_id = ?');
+          values.push(body.project_id);
+        }
         if (!sets.length) throw new HttpError(400, 'Nada que actualizar');
         sets.push('updated_at = ?');
         values.push(Date.now(), id);
         db.prepare(`UPDATE tickets SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+        // El cambio de estado hecho por una persona es el veredicto con el que el sistema aprende.
+        if ('status' in body) onTicketStatusChange(db, before, before.status, body.status, `user:${user.username}`);
         return send(res, 200, ticketWithDetail(id));
       }
       if (id && sub === 'comments' && req.method === 'POST') {
@@ -144,28 +755,20 @@ export function createApp({ db, runtime }) {
         ).run(randomUUID(), id, author, text, Date.now());
         return send(res, 201, ticketWithDetail(id));
       }
+      // Cancelar: descarta el trabajo en cola o aborta al agente si esta ejecutandose.
+      if (id && sub === 'cancel' && req.method === 'POST') {
+        ticketWithDetail(id);
+        return send(res, 200, { cancelled: jobs.cancel(id, `user:${user.username}`) });
+      }
+      // En segundo plano (?async=1): encola y responde enseguida. Sin el, espera al resultado.
+      if (id && sub === 'run' && req.method === 'POST' && url.searchParams.get('async') === '1') {
+        ticketWithDetail(id);
+        const { job, existing } = jobs.enqueue(id, `user:${user.username}`);
+        return send(res, 202, { job, existing });
+      }
       if (id && sub === 'run' && req.method === 'POST') {
-        const result = await runTicket(db, runtime, id);
+        const result = await runTicket(db, runtime, id, { fetch: fetchImpl, vault, vms });
         return send(res, 200, { ...result, ticket: ticketWithDetail(id) });
-      }
-    }
-
-    if (resource === 'reviews') {
-      if (!id && req.method === 'GET') return send(res, 200, listReviews(db));
-      if (!id && req.method === 'POST') {
-        const reviewId = createReview(db, await readJson(req));
-        runReview(db, runtime, reviewId).catch((err) => console.error(err));
-        return send(res, 202, getReview(db, reviewId));
-      }
-      if (id && !sub && req.method === 'GET') {
-        const review = getReview(db, id);
-        if (!review) throw new HttpError(404, 'Evaluacion no encontrada');
-        return send(res, 200, review);
-      }
-      if (id && sub === 'report.md' && req.method === 'GET') {
-        const review = getReview(db, id);
-        if (!review) throw new HttpError(404, 'Evaluacion no encontrada');
-        return sendText(res, 200, reportMarkdown(review), 'text/markdown; charset=utf-8');
       }
     }
 
@@ -175,27 +778,48 @@ export function createApp({ db, runtime }) {
   async function staticFile(req, res, url) {
     const rel = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
     const file = normalize(join(PUBLIC_DIR, rel));
-    if (!file.startsWith(PUBLIC_DIR)) throw new HttpError(403, 'Prohibido');
+    if (file !== PUBLIC_DIR && !file.startsWith(PUBLIC_DIR + sep)) throw new HttpError(403, 'Prohibido');
     try {
       const data = await readFile(file);
       const ext = file.slice(file.lastIndexOf('.'));
-      res.writeHead(200, { 'content-type': MIME[ext] ?? 'application/octet-stream' });
+      res.writeHead(200, { 'content-type': MIME[ext] ?? 'application/octet-stream', ...SECURITY_HEADERS });
       res.end(data);
     } catch {
       throw new HttpError(404, 'No encontrado');
     }
   }
 
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
-      if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+      if (url.pathname === '/api/health' && req.method === 'GET') return send(res, 200, { ok: true });
+      if (url.pathname.startsWith('/api/')) {
+        // Defensa extra contra CSRF (ademas de SameSite=Strict): en peticiones que cambian datos, el Origin debe ser este servidor.
+        const origin = req.headers.origin;
+        if (!['GET', 'HEAD'].includes(req.method) && origin) {
+          let host = null;
+          try { host = new URL(origin).host; } catch { /* origen invalido ("null") */ }
+          if (host !== req.headers.host) throw new HttpError(403, 'Origen no permitido');
+        }
+        const user = insecureNoAuth ? { id: 'test', username: 'test', role: 'admin' } : currentUser(db, req);
+        const out = await api(req, res, url, user);
+        // Auditoria generica de todo cambio hecho por una persona (sin cuerpos: nunca contrasenas ni secretos).
+        const [resource, rid] = url.pathname.split('/').filter(Boolean).slice(1);
+        if (user && req.method !== 'GET' && resource !== 'auth' && res.statusCode < 400) {
+          logEvent(db, { actor: `user:${user.username}`, type: `${resource}.${req.method.toLowerCase()}`, entity_type: resource, entity_id: rid ?? res.auditEntity ?? null });
+          events.emit('event', { type: 'changed', resource, id: rid ?? res.auditEntity ?? null });
+        }
+        return out;
+      }
       if (req.method !== 'GET') throw new HttpError(405, 'Metodo no permitido');
       return await staticFile(req, res, url);
     } catch (err) {
-      const status = err instanceof HttpError || err instanceof RunError ? err.status : 500;
+      const status = err instanceof HttpError || err instanceof RunError || err instanceof ConnectorError || err instanceof AuthError || err instanceof AuditError || err instanceof VaultError || err instanceof ApprovalError || err instanceof AgentError || err instanceof ExpertError || err instanceof VmError || err instanceof ProxmoxError ? err.status : 500;
       if (status === 500) console.error(err);
       send(res, status, { error: status === 500 ? 'Error interno' : err.message });
     }
   });
+  server.worker = jobs;
+  server.bus = events;
+  return server;
 }

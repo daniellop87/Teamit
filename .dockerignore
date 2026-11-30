@@ -1,0 +1,5 @@
+# El contexto de la imagen del agente solo necesita esto: nada de datos, claves ni codigo del servidor.
+*
+!sandbox/Dockerfile
+!sandbox/entrypoint.sh
+!bin/tvm.mjs

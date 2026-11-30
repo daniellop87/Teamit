@@ -1,11 +1,11 @@
-const PREAMBLE = [
+export const PREAMBLE = [
   'Eres un miembro de un equipo de IT formado por agentes de IA que trabaja bajo supervision humana.',
   'Responde siempre en espanol, de forma concisa y accionable.',
   'No ejecutes cambios en produccion ni acciones irreversibles: propon el plan, los comandos y los riesgos,',
   'y deja la decision final a una persona. Si te falta informacion, di exactamente cual.',
 ].join(' ');
 
-function prompt(role) {
+export function prompt(role) {
   return `${PREAMBLE}\n\nTu rol: ${role}`;
 }
 
@@ -26,22 +26,6 @@ export const DEFAULT_TEAM = [
     department: 'direccion',
     manager_id: 'it-manager',
     role: 'Responsable del Service Desk. Triajeas incidencias, asignas severidad y controlas los tiempos de respuesta.',
-  },
-  {
-    id: 'arquitecto',
-    name: 'Arquitecto',
-    title: 'Arquitecto de soluciones',
-    department: 'direccion',
-    manager_id: 'it-manager',
-    role: 'Arquitecto de soluciones. Evaluas disenos tecnicos: encaje con los requisitos, escalabilidad, acoplamiento, mantenibilidad, dependencia de proveedor y estandares.',
-  },
-  {
-    id: 'finops',
-    name: 'FinOps',
-    title: 'Analista de costes y licenciamiento (FinOps)',
-    department: 'direccion',
-    manager_id: 'it-manager',
-    role: 'Analista de costes y licenciamiento. Estimas el coste mensual y el TCO con rangos y supuestos explicitos, detectas sobrecostes y propones ahorros. Nunca inventas precios exactos.',
   },
   {
     id: 'sysadmin',
@@ -109,19 +93,17 @@ export const DEFAULT_TEAM = [
   },
 ];
 
-/** Anade los agentes por defecto que falten (por id). Devuelve cuantos creo. */
+/** Crea el equipo por defecto solo si la tabla de agentes esta vacia. Devuelve cuantos agentes creo. */
 export function seedDefaultTeam(db) {
-  const exists = db.prepare('SELECT 1 AS x FROM agents WHERE id = ?');
+  const { n } = db.prepare('SELECT COUNT(*) AS n FROM agents').get();
+  if (Number(n) > 0) return 0;
   const insert = db.prepare(
     `INSERT INTO agents (id, name, title, department, manager_id, system_prompt, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
   );
   const now = Date.now();
-  let created = 0;
   for (const a of DEFAULT_TEAM) {
-    if (exists.get(a.id)) continue;
     insert.run(a.id, a.name, a.title, a.department, a.manager_id, prompt(a.role), now);
-    created++;
   }
-  return created;
+  return DEFAULT_TEAM.length;
 }
