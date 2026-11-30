@@ -91,19 +91,19 @@ test('un valor cifrado no se puede mover a otro secreto ni manipular (datos aute
 test('validacion: nombres, campos exigidos por tipo, longitud minima, variables reservadas y duplicados', () => {
   const { vault } = mem();
   const ok = { name: 'x-token', type: 'token', scope: 'global', fields: { token: TOKEN } };
-  assert.throws(() => vault.create({ ...ok, name: 'Mal Nombre!' }), /name no valido/);
+  assert.throws(() => vault.create({ ...ok, name: 'Mal Nombre!' }), /name no v[aá]lido/);
   assert.throws(() => vault.create({ ...ok, type: 'inventado' }), /type debe ser/);
   assert.throws(() => vault.create({ ...ok, scope: 'proyecto' }), /scope/);
   assert.throws(() => vault.create({ ...ok, scope: 'project' }), /project_id/);
   assert.throws(() => vault.create({ ...ok, level: 'root' }), /level/);
   assert.throws(() => vault.create({ ...ok, fields: {} }), /necesita el campo token/);
   assert.throws(() => vault.create({ ...ok, fields: { token: 'corto' } }), /al menos 6 caracteres/);
-  assert.throws(() => vault.create({ ...ok, fields: { token: TOKEN, 'MAL CAMPO': 'valor-largo-1' } }), /Nombre de campo no valido/);
+  assert.throws(() => vault.create({ ...ok, fields: { token: TOKEN, 'MAL CAMPO': 'valor-largo-1' } }), /Nombre de campo no v[aá]lido/);
   assert.throws(() => vault.create({ name: 'oauth', type: 'oauth_client', scope: 'global', fields: { client_id: 'abcdef123' } }), /client_secret/);
   for (const bad of ['PATH', 'LD_PRELOAD', 'NODE_OPTIONS', 'ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR', 'HTTPS_PROXY', 'TEAMIT_VAULT_KEY', 'GIT_SSH_COMMAND', 'SSL_CERT_FILE', 'HOME', 'BASH_ENV']) {
-    assert.throws(() => vault.create({ ...ok, name: 'v-' + bad.toLowerCase().replace(/_/g, '-'), env_map: [{ env: bad, field: 'token' }] }), /reservada|no valido/, bad);
+    assert.throws(() => vault.create({ ...ok, name: 'v-' + bad.toLowerCase().replace(/_/g, '-'), env_map: [{ env: bad, field: 'token' }] }), /reservada|no v[aá]lido/, bad);
   }
-  assert.throws(() => vault.create({ ...ok, env_map: [{ env: 'minuscula', field: 'token' }] }), /Nombre de variable no valido/);
+  assert.throws(() => vault.create({ ...ok, env_map: [{ env: 'minuscula', field: 'token' }] }), /Nombre de variable no v[aá]lido/);
   assert.throws(() => vault.create({ ...ok, env_map: [{ env: 'A_VAR', field: 'no_existe' }] }), /no existe/);
   assert.throws(() => vault.create({ ...ok, env_map: [{ env: 'A_VAR', field: 'token' }, { env: 'A_VAR', field: 'token' }] }), /repetida/);
   vault.create(ok, 'user:ana');
@@ -140,7 +140,7 @@ test('versiones: rotar crea otra, se conservan 5, se puede volver atras y cambia
   assert.equal(vault.get(id).version, 8, 'metadatos: misma version');
   assert.equal(vault.rollback(id, 5), 9);
   assert.equal(run(vault).env.M365_TOKEN, 'valor-numero-5-largo');
-  assert.throws(() => vault.rollback(id, 1), /Version no encontrada/);
+  assert.throws(() => vault.rollback(id, 1), /Versi[oó]n no encontrada/);
   assert.throws(() => vault.setValue(id, { otro: 'valor-largo-123' }, { replace: true }), /necesita el campo token/);
   assert.ok(vault.auditLog({ secret_id: id, action: 'rotate' }).length >= 7);
   vault.remove(id, 'user:ana');

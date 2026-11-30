@@ -38,7 +38,7 @@ export function webTools(agent) {
 }
 
 function normalizeSources(list) {
-  if (!Array.isArray(list) || list.length > 20) throw new ExpertError('sources debe ser una lista de maximo 20 fuentes');
+  if (!Array.isArray(list) || list.length > 20) throw new ExpertError('sources debe ser una lista de máximo 20 fuentes');
   return list.map((item) => {
     const raw = typeof item === 'string' ? { url: item } : item;
     let url;

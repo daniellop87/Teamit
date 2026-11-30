@@ -197,7 +197,7 @@ test('arranque: crea el primer admin una sola vez y respeta las variables de ent
   migrate(d);
   const logs = [];
   assert.equal(await ensureBootstrapAdmin(d, {}, (m) => logs.push(m)), 'admin');
-  assert.match(logs[0], /Contrasena/);
+  assert.match(logs[0], /Contrase[nñ]a/);
   assert.equal(await ensureBootstrapAdmin(d, {}, () => {}), null);
   const e = openDb(':memory:');
   migrate(e);

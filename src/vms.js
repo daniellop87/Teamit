@@ -52,7 +52,7 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
   const nodeOf = (connection, policy) => {
     if (policy.node) return policy.node;
     const { params } = vault.internal(connection, { purpose: 'node' });
-    if (!params.node) throw new VmError('Falta el nodo de Proxmox: indicalo en la politica o en la credencial', 400);
+    if (!params.node) throw new VmError('Falta el nodo de Proxmox: indicalo en la política o en la credencial', 400);
     return params.node;
   };
 
@@ -81,12 +81,12 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
   /** Una maquina SOLO es accesible desde el proyecto al que pertenece. */
   function owned(projectId, id) {
     const v = row(id);
-    if (!v || v.project_id !== projectId) throw new VmError('No existe esa maquina en este proyecto', 404, 'not_found');
+    if (!v || v.project_id !== projectId) throw new VmError('No existe esa máquina en este proyecto', 404, 'not_found');
     return v;
   }
   const resolve = (projectId, ref) => {
     const v = row(ref) ?? db.prepare('SELECT * FROM vms WHERE project_id = ? AND name = ? AND status IN (?, ?, ?) ORDER BY created_at DESC').get(projectId, ref, ...LIVE);
-    if (!v || v.project_id !== projectId) throw new VmError('No existe esa maquina en este proyecto', 404, 'not_found');
+    if (!v || v.project_id !== projectId) throw new VmError('No existe esa máquina en este proyecto', 404, 'not_found');
     return v;
   };
 
@@ -95,15 +95,15 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
   function checkQuotas(policy, projectId, runId, add) {
     const qt = policy.quotas;
     const live = db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(cores),0) c, COALESCE(SUM(memory_mb),0) m FROM vms WHERE project_id = ? AND status IN (${ACTIVE.map(() => '?').join(',')})`).get(projectId, ...ACTIVE);
-    if (live.n + 1 > qt.max_vms) throw new VmError(`Limite de maquinas del proyecto alcanzado (${qt.max_vms}). Destruye alguna antes.`, 429, 'quota');
-    if (live.c + add.cores > qt.max_cores) throw new VmError(`Limite de CPU del proyecto: ${live.c} en uso + ${add.cores} pedidas > ${qt.max_cores}`, 429, 'quota');
-    if (live.m + add.memory_mb > qt.max_memory_mb) throw new VmError(`Limite de memoria del proyecto: ${live.m} MB en uso + ${add.memory_mb} MB pedidos > ${qt.max_memory_mb} MB`, 429, 'quota');
+    if (live.n + 1 > qt.max_vms) throw new VmError(`Límite de máquinas del proyecto alcanzado (${qt.max_vms}). Destruye alguna antes.`, 429, 'quota');
+    if (live.c + add.cores > qt.max_cores) throw new VmError(`Límite de CPU del proyecto: ${live.c} en uso + ${add.cores} pedidas > ${qt.max_cores}`, 429, 'quota');
+    if (live.m + add.memory_mb > qt.max_memory_mb) throw new VmError(`Límite de memoria del proyecto: ${live.m} MB en uso + ${add.memory_mb} MB pedidos > ${qt.max_memory_mb} MB`, 429, 'quota');
     if (runId) {
       const n = db.prepare('SELECT COUNT(*) n FROM vms WHERE run_id = ?').get(runId).n;
-      if (n >= qt.max_creates_per_run) throw new VmError(`Esta ejecucion ya ha pedido ${n} maquinas (maximo ${qt.max_creates_per_run})`, 429, 'quota');
+      if (n >= qt.max_creates_per_run) throw new VmError(`Esta ejecución ya ha pedido ${n} máquinas (máximo ${qt.max_creates_per_run})`, 429, 'quota');
     }
     const day = db.prepare('SELECT COUNT(*) n FROM vms WHERE project_id = ? AND created_at > ?').get(projectId, now() - 86_400_000).n;
-    if (day >= qt.max_creates_per_day) throw new VmError(`Limite diario de maquinas creadas (${qt.max_creates_per_day})`, 429, 'quota');
+    if (day >= qt.max_creates_per_day) throw new VmError(`Límite diario de máquinas creadas (${qt.max_creates_per_day})`, 429, 'quota');
   }
 
   /**
@@ -112,8 +112,8 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
    */
   async function request(ctx, r = {}) {
     const policy = policyOf(ctx.projectId);
-    if (!policy.enabled) throw new VmError('Las maquinas virtuales no estan activadas en este proyecto', 403, 'disabled');
-    if (ctx.mode === 'plan' && !policy.allow_in_plan_mode) throw new VmError('Este proyecto no permite crear maquinas en modo plan', 403, 'plan_mode');
+    if (!policy.enabled) throw new VmError('Las máquinas virtuales no están activadas en este proyecto', 403, 'disabled');
+    if (ctx.mode === 'plan' && !policy.allow_in_plan_mode) throw new VmError('Este proyecto no permite crear máquinas en modo plan', 403, 'plan_mode');
     const tpl = policy.templates.find((t) => t.name === r.template || String(t.vmid) === String(r.template));
     if (!tpl) throw new VmError(`Plantilla no permitida: ${r.template ?? '(ninguna)'}. Disponibles: ${policy.templates.map((t) => t.name).join(', ')}`, 403, 'template');
     const cores = r.cores === undefined ? tpl.default_cores : Number(r.cores);
@@ -153,7 +153,7 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
       update(id, { status: 'creating' });
       let px; let node; let vmid = null;
       try {
-        if (!policy.enabled) throw new VmError('Las maquinas virtuales se han desactivado en el proyecto', 403, 'disabled');
+        if (!policy.enabled) throw new VmError('Las máquinas virtuales se han desactivado en el proyecto', 403, 'disabled');
         px = client(v.connection, 'create');
         node = nodeOf(v.connection, policy);
         vmid = await px.nextId();
@@ -167,7 +167,7 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
         for (;;) {
           try { await px.agentPing(node, vmid); break; } catch (e) {
             if (e.code === 'auth' || e.code === 'forbidden') throw e;
-            if (now() > limit) throw new VmError('La maquina arranco pero el agente invitado de QEMU no responde: la plantilla debe tener qemu-guest-agent instalado y activo', 504, 'agent');
+            if (now() > limit) throw new VmError('La máquina arranco pero el agente invitado de QEMU no responde: la plantilla debe tener qemu-guest-agent instalado y activo', 504, 'agent');
             await sleep(pollMs);
           }
         }
@@ -194,8 +194,8 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
 
   async function decide(id, approve, actor, { reason = '' } = {}) {
     const v = row(id);
-    if (!v) throw new VmError('No existe esa peticion', 404, 'not_found');
-    if (v.status !== 'pending_approval') throw new VmError('Esa peticion ya no esta pendiente', 409, 'state');
+    if (!v) throw new VmError('No existe esa petición', 404, 'not_found');
+    if (v.status !== 'pending_approval') throw new VmError('Esa petición ya no esta pendiente', 409, 'state');
     if (!approve) {
       update(id, { status: 'rejected', decided_by: actor, decided_at: now(), last_error: String(reason).slice(0, 200) || null });
       log('vm_rejected', v, actor, { reason });
@@ -204,9 +204,9 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
     // Se vuelve a validar contra la politica ACTUAL: pudo cambiar desde la peticion.
     const policy = policyOf(v.project_id);
     const tpl = policy.templates.find((t) => t.vmid === v.template_vmid);
-    if (!policy.enabled || !tpl || v.cores > tpl.max_cores || v.memory_mb > tpl.max_memory_mb) throw new VmError('La politica ha cambiado y esta peticion ya no es valida: rechazala y que el agente la repita', 409, 'policy');
+    if (!policy.enabled || !tpl || v.cores > tpl.max_cores || v.memory_mb > tpl.max_memory_mb) throw new VmError('La política ha cambiado y esta petición ya no es valida: rechazala y que el agente la repita', 409, 'policy');
     const others = db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(cores),0) c, COALESCE(SUM(memory_mb),0) m FROM vms WHERE project_id = ? AND status IN ('creating','running','stopped','destroying')`).get(v.project_id);
-    if (others.n + 1 > policy.quotas.max_vms || others.c + v.cores > policy.quotas.max_cores || others.m + v.memory_mb > policy.quotas.max_memory_mb) throw new VmError('Con las maquinas actuales se superarian las cuotas del proyecto', 429, 'quota');
+    if (others.n + 1 > policy.quotas.max_vms || others.c + v.cores > policy.quotas.max_cores || others.m + v.memory_mb > policy.quotas.max_memory_mb) throw new VmError('Con las máquinas actuales se superarian las cuotas del proyecto', 429, 'quota');
     update(id, { status: 'creating', decided_by: actor, decided_at: now() });
     log('vm_approved', v, actor);
     await provision(id, actor).catch(() => {});
@@ -215,7 +215,7 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
 
   // ------------------------------------------------------------------ operaciones sobre una maquina
 
-  const running = (v) => { if (v.status !== 'running') throw new VmError(`La maquina ${v.name} esta ${v.status}`, 409, 'state'); };
+  const running = (v) => { if (v.status !== 'running') throw new VmError(`La máquina ${v.name} esta ${v.status}`, 409, 'state'); };
 
   function record(v, ctx, kind, command, extra = {}) {
     const red = redactOf(ctx);
@@ -229,11 +229,11 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
     const v = resolve(ctx.projectId, ref);
     running(v);
     const policy = policyOf(ctx.projectId);
-    if (!policy.enabled) throw new VmError('Las maquinas virtuales estan desactivadas en este proyecto', 403, 'disabled');
-    if (typeof command !== 'string' || !command.trim() || command.length > 100_000) throw new VmError('command debe ser un texto no vacio (maximo 100 KB)', 400);
+    if (!policy.enabled) throw new VmError('Las máquinas virtuales están desactivadas en este proyecto', 403, 'disabled');
+    if (typeof command !== 'string' || !command.trim() || command.length > 100_000) throw new VmError('command debe ser un texto no vacío (máximo 100 KB)', 400);
     if (ctx.runId) {
       const n = db.prepare("SELECT COUNT(*) n FROM vm_commands WHERE run_id = ? AND kind = 'exec'").get(ctx.runId).n;
-      if (n >= policy.quotas.max_exec_per_run) throw new VmError(`Esta ejecucion ya ha lanzado ${n} comandos (maximo ${policy.quotas.max_exec_per_run})`, 429, 'quota');
+      if (n >= policy.quotas.max_exec_per_run) throw new VmError(`Esta ejecución ya ha lanzado ${n} comandos (máximo ${policy.quotas.max_exec_per_run})`, 429, 'quota');
     }
     const timeout = Math.min(Math.max(Number(timeoutSec) || 120, 1), 1800);
     const px = client(v.connection, 'exec');
@@ -244,7 +244,7 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
       for (;;) {
         st = await px.agentExecStatus(v.node, v.vmid, pid);
         if (st?.exited) break;
-        if (now() - t0 > timeout * 1000) throw new VmError(`El comando no termino en ${timeout}s (sigue ejecutandose en la maquina)`, 504, 'timeout');
+        if (now() - t0 > timeout * 1000) throw new VmError(`El comando no termino en ${timeout}s (sigue ejecutandose en la máquina)`, 504, 'timeout');
         await sleep(Math.min(pollMs, 1000));
       }
       const red = redactOf(ctx);
@@ -292,7 +292,7 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
 
   async function snapshot(ctx, ref, name, description = '') {
     const v = resolve(ctx.projectId, ref);
-    if (!['running', 'stopped'].includes(v.status)) throw new VmError(`La maquina ${v.name} esta ${v.status}`, 409, 'state');
+    if (!['running', 'stopped'].includes(v.status)) throw new VmError(`La máquina ${v.name} esta ${v.status}`, 409, 'state');
     const px = client(v.connection, 'snapshot');
     await px.waitTask(v.node, await px.snapshot(v.node, v.vmid, name, String(description).slice(0, 200)), { timeoutMs: taskTimeoutMs });
     log('vm_snapshot', v, ctx.agentId ?? 'agent', { snapshot: name });
@@ -302,7 +302,7 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
   async function rollback(ctx, ref, name) {
     return serial(resolve(ctx.projectId, ref).id, async () => {
       const v = resolve(ctx.projectId, ref);
-      if (!['running', 'stopped'].includes(v.status)) throw new VmError(`La maquina ${v.name} esta ${v.status}`, 409, 'state');
+      if (!['running', 'stopped'].includes(v.status)) throw new VmError(`La máquina ${v.name} esta ${v.status}`, 409, 'state');
       const px = client(v.connection, 'rollback');
       await px.waitTask(v.node, await px.rollback(v.node, v.vmid, name), { timeoutMs: taskTimeoutMs });
       await px.waitTask(v.node, await px.start(v.node, v.vmid), { timeoutMs: taskTimeoutMs });
@@ -317,11 +317,11 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
       const v = resolve(ctx.projectId, ref);
       const px = client(v.connection, action);
       if (action === 'start') {
-        if (v.status !== 'stopped') throw new VmError(`La maquina ${v.name} esta ${v.status}`, 409, 'state');
+        if (v.status !== 'stopped') throw new VmError(`La máquina ${v.name} esta ${v.status}`, 409, 'state');
         await px.waitTask(v.node, await px.start(v.node, v.vmid), { timeoutMs: taskTimeoutMs });
         update(v.id, { status: 'running' });
       } else {
-        if (v.status !== 'running') throw new VmError(`La maquina ${v.name} esta ${v.status}`, 409, 'state');
+        if (v.status !== 'running') throw new VmError(`La máquina ${v.name} esta ${v.status}`, 409, 'state');
         await px.waitTask(v.node, await px.stop(v.node, v.vmid), { timeoutMs: taskTimeoutMs });
         update(v.id, { status: 'stopped' });
       }
@@ -332,10 +332,10 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
 
   function extend(ctx, ref, hours) {
     const v = resolve(ctx.projectId, ref);
-    if (!LIVE.includes(v.status)) throw new VmError(`La maquina ${v.name} esta ${v.status}`, 409, 'state');
+    if (!LIVE.includes(v.status)) throw new VmError(`La máquina ${v.name} esta ${v.status}`, 409, 'state');
     const policy = policyOf(ctx.projectId);
     const h = Number(hours);
-    if (!Number.isFinite(h) || h <= 0) throw new VmError('hours debe ser un numero positivo', 400);
+    if (!Number.isFinite(h) || h <= 0) throw new VmError('hours debe ser un número positivo', 400);
     const max = now() + policy.ttl_hours.max * 3_600_000;
     const next = Math.min((v.expires_at ?? now()) + h * 3_600_000, max);
     update(v.id, { expires_at: next });
@@ -363,7 +363,7 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
             if (cur && cur.status === 'running') await px.waitTask(node, await px.stop(node, v.vmid), { timeoutMs: taskTimeoutMs });
             if (cur) await px.waitTask(node, await px.destroy(node, v.vmid), { timeoutMs: taskTimeoutMs });
           } else if (await px.status(node, v.vmid).then(() => true, () => false)) {
-            throw new VmError(`La maquina ${v.vmid} ya no esta en el pool ${pool}: no se destruye por seguridad. Revisalo en Proxmox.`, 409, 'not_in_pool');
+            throw new VmError(`La máquina ${v.vmid} ya no esta en el pool ${pool}: no se destruye por seguridad. Revisalo en Proxmox.`, 409, 'not_in_pool');
           }
         }
         update(v.id, { status: 'destroyed', destroyed_at: now(), destroy_reason: String(reason).slice(0, 120), ip: null });

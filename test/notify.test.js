@@ -27,7 +27,7 @@ test('avisa de lo importante, sin planes ni datos sensibles, con texto apto para
   await tick();
   assert.equal(sent.length, 1);
   const m = sent[0].body;
-  assert.match(m.text, /^Aprobacion pendiente en "General"/);
+  assert.match(m.text, /^Aprobaci[oó]n pendiente en "General"/);
   assert.equal(m.content, m.text, 'sirve para Discord (content) y Slack/Teams (text)');
   assert.match(m.text, /https:\/\/teamit\.example\.com$/);
   assert.ok(!m.text.includes('PLAN SECRETO') && !m.text.includes('rm -rf'), 'nunca el contenido del plan');
@@ -60,7 +60,7 @@ test('solo se avisa de los eventos elegidos; los hallazgos solo si son graves; l
   logEvent(db, { type: 'run_failed', entity_id: 't1', project_id: 'general' });
   await tick();
   assert.equal(b.sent.length, 1);
-  assert.match(b.sent[0].body.text, /Auditoria completada en "General" \(version 2\)/);
+  assert.match(b.sent[0].body.text, /Auditor[ií]a completada en "General" \(versi[oó]n 2\)/);
   only.stop();
   assert.ok(DEFAULT_NOTIFY_EVENTS.includes('approval_requested') && DEFAULT_NOTIFY_EVENTS.includes('budget_blocked'));
 });

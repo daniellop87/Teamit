@@ -61,7 +61,7 @@ test('equipo de auditoria: coordinador + un auditor por area, idempotente y sin 
   for (const a of AUDIT_AREAS) assert.equal(db.prepare('SELECT manager_id FROM agents WHERE id = ?').get(a.agent).manager_id, 'aud-lead');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM agents WHERE manager_id IS NULL').get().n, 1);
   for (const a of team) {
-    assert.match(a.system_prompt, /supervision humana/, 'hereda el preambulo de seguridad');
+    assert.match(a.system_prompt, /supervisi[oó]n humana/, 'hereda el preambulo de seguridad');
     assert.match(a.system_prompt, /solo lectura/);
     assert.ok(db.prepare('SELECT COUNT(*) AS n FROM agent_skills WHERE agent_id = ?').get(a.id).n >= 2);
   }
@@ -81,7 +81,7 @@ test('un proyecto nuevo nace pendiente de auditoria y no ejecuta tickets normale
   const before = calls.length;
   const r = await run(t.id);
   assert.equal(r.status, 409);
-  assert.match(r.data.error, /aun no tiene auditoria inicial/);
+  assert.match(r.data.error, /aun no tiene auditor[ií]a inicial/);
   assert.equal(calls.length, before, 'no se llamo al modelo');
   assert.equal((await detail(t.id)).status, 'todo');
   // los tickets del proyecto anterior siguen funcionando
@@ -183,7 +183,7 @@ test('los auditores trabajan siempre en solo lectura, con modelo mas exigente, y
   const res = await run(seg.id);
   assert.equal(res.status, 200);
   assert.equal(lastCall().ctx.permissionMode, 'plan');
-  assert.match(res.data.route.reason, /auditoria/);
+  assert.match(res.data.route.reason, /auditor[ií]a/);
   assert.equal(res.data.findings.length, 4);
   const all = (await call('GET', `/api/findings?project_id=${p.id}`)).data;
   assert.equal(all.length, 4);
@@ -205,7 +205,7 @@ test('los auditores trabajan siempre en solo lectura, con modelo mas exigente, y
   assert.equal((await call('GET', `/api/inventory?project_id=${p.id}&category=dominio`)).data.length, 1);
   // el comentario no lleva los bloques y avisa de lo registrado
   const t = await detail(seg.id);
-  assert.ok(t.comments.some((c) => /Auditoria: 4 hallazgos/.test(c.body)));
+  assert.ok(t.comments.some((c) => /Auditor[ií]a: 4 hallazgos/.test(c.body)));
   assert.ok(!t.comments.some((c) => c.body.includes('```')));
   assert.equal(t.status, 'review');
   // repetir no duplica
@@ -377,7 +377,7 @@ test('un hallazgo se puede aceptar, descartar o convertir en ticket de correccio
   assert.equal(tk.data.kind, 'work');
   assert.equal(tk.data.project_id, p.id);
   assert.match(tk.data.description, /No hay registro de restauraciones/);
-  assert.match(tk.data.description, /Probar la restauracion/);
+  assert.match(tk.data.description, /Probar la restauraci[oó]n/);
   assert.equal((await call('GET', `/api/findings/${high.id}`)).data.status, 'accepted');
   assert.equal((await call('POST', '/api/findings/nope/ticket')).status, 404);
   // lo descartado no llega al resumen del coordinador

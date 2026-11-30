@@ -81,7 +81,7 @@ export async function auditApi({ db, req, res, url, user, parts, env, h, access 
       const body = await h.readJson(req);
       const sets = {};
       if ('status' in body) {
-        if (!FINDING_STATUSES.includes(body.status)) throw new h.HttpError(400, 'status no valido');
+        if (!FINDING_STATUSES.includes(body.status)) throw new h.HttpError(400, 'status no válido');
         sets.status = body.status;
       }
       if ('severity' in body) {

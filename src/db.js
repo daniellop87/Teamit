@@ -48,7 +48,7 @@ export function migrate(db, dir = MIGRATIONS_DIR) {
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
-      throw new Error(`Fallo en la migracion ${file}: ${err.message}`);
+      throw new Error(`Fallo en la migración ${file}: ${err.message}`);
     } finally {
       if (noFk) db.exec('PRAGMA foreign_keys = ON');
     }

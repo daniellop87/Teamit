@@ -19,7 +19,7 @@ export function assertSafeUrl(value) {
     throw new Error('no es una URL valida');
   }
   if (!['https:', 'http:'].includes(u.protocol)) throw new Error('debe ser http o https');
-  if (isBlockedHost(u.hostname)) throw new Error('el destino no esta permitido (metadatos de nube o direccion link-local)');
+  if (isBlockedHost(u.hostname)) throw new Error('el destino no esta permitido (metadatos de nube o dirección link-local)');
   return u;
 }
 

@@ -85,7 +85,7 @@ async function readJson(req) {
   try {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch {
-    throw new HttpError(400, 'JSON no valido');
+    throw new HttpError(400, 'JSON no válido');
   }
 }
 
@@ -94,7 +94,7 @@ function parseDue(v, { mustBeFuture = false } = {}) {
   if (v === null || v === undefined || v === '') return null;
   const ms = typeof v === 'number' ? v : Date.parse(v);
   if (!Number.isFinite(ms) || ms > Date.now() + 10 * 365 * 86_400_000 || ms < 0) throw new HttpError(400, 'due_at no es una fecha valida');
-  if (mustBeFuture && ms < Date.now() - 60_000) throw new HttpError(400, 'La fecha limite ya ha pasado');
+  if (mustBeFuture && ms < Date.now() - 60_000) throw new HttpError(400, 'La fecha límite ya ha pasado');
   return Math.round(ms);
 }
 
@@ -162,7 +162,7 @@ export function createApp({
         limiter.fail(key);
         ipLimiter.fail(ip);
         logEvent(db, { actor: `anon:${ip}`, type: 'login_failed', detail: { username: username.slice(0, 40) } });
-        throw new HttpError(401, 'Usuario o contrasena incorrectos');
+        throw new HttpError(401, 'Usuario o contraseña incorrectos');
       }
       limiter.reset(key);
       const token = createSession(db, row.id);
@@ -175,15 +175,15 @@ export function createApp({
       return send(res, 200, { ok: true }, { 'set-cookie': cookieHeader('', { secure: secureCookie, clear: true }) });
     }
     if (sub === 'me' && req.method === 'GET') {
-      if (!user) throw new HttpError(401, 'No has iniciado sesion');
+      if (!user) throw new HttpError(401, 'No has iniciado sesión');
       const acc = makeAccess(db, user);
       return send(res, 200, { user: publicUser(user), projects: db.prepare('SELECT id FROM projects').all().filter((p) => acc.can(p.id)).map((p) => ({ id: p.id, role: acc.role(p.id) })) });
     }
     if (sub === 'password' && req.method === 'POST') {
-      if (!user) throw new HttpError(401, 'No has iniciado sesion');
+      if (!user) throw new HttpError(401, 'No has iniciado sesión');
       const body = await readJson(req);
       if (!(await verifyPassword(String(body.current ?? ''), user.password_hash))) {
-        throw new HttpError(403, 'La contrasena actual no es correcta');
+        throw new HttpError(403, 'La contraseña actual no es correcta');
       }
       validatePassword(body.new);
       db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(body.new), user.id);
@@ -221,7 +221,7 @@ export function createApp({
       const body = await readJson(req);
       const sets = {};
       if ('role' in body) {
-        if (!ROLES.includes(body.role)) throw new HttpError(400, 'role no valido');
+        if (!ROLES.includes(body.role)) throw new HttpError(400, 'role no válido');
         sets.role = body.role;
       }
       if ('disabled' in body) sets.disabled = body.disabled ? 1 : 0;
@@ -270,14 +270,14 @@ export function createApp({
       }
     }
     if (resource === 'auth') return authApi(req, res, user, id);
-    if (!user) throw new HttpError(401, 'No has iniciado sesion');
+    if (!user) throw new HttpError(401, 'No has iniciado sesión');
     const isAdmin = user.role === 'admin';
     if (resource === 'users') {
       if (!isAdmin) throw new HttpError(403, 'Solo para administradores');
       return usersApi(req, res, user, id);
     }
     if (!isAdmin && ((ADMIN_RESOURCES.has(resource) && req.method !== 'GET') || sub === 'deliver')) {
-      throw new HttpError(403, 'Solo los administradores pueden cambiar la configuracion');
+      throw new HttpError(403, 'Solo los administradores pueden cambiar la configuración');
     }
 
     // Vault de secretos: solo administradores (ni siquiera para leer los metadatos).
@@ -338,7 +338,7 @@ export function createApp({
       }
       if (id && req.method === 'DELETE') {
         const cur = agent(id);
-        if (cur.manager_id === null) throw new HttpError(409, 'No se puede borrar al responsable raiz del organigrama');
+        if (cur.manager_id === null) throw new HttpError(409, 'No se puede borrar al responsable raíz del organigrama');
         try {
           db.prepare('DELETE FROM agents WHERE id = ?').run(id);
         } catch {
@@ -366,7 +366,7 @@ export function createApp({
         if ('description' in body) out.description = String(body.description ?? '').slice(0, 5000);
         if ('budget_usd_month' in body) {
           const b = body.budget_usd_month;
-          if (b !== null && (!Number.isFinite(b) || b < 0 || b > 1_000_000)) throw new HttpError(400, 'budget_usd_month debe ser un numero >= 0 o null');
+          if (b !== null && (!Number.isFinite(b) || b < 0 || b > 1_000_000)) throw new HttpError(400, 'budget_usd_month debe ser un número >= 0 o null');
           out.budget_usd_month = b;
         }
         if ('origin_type' in body) {
@@ -378,7 +378,7 @@ export function createApp({
           const list = Array.isArray(body.egress_allow) ? body.egress_allow.map((x) => String(x).trim()).filter(Boolean) : null;
           if (!list || list.length > 50) throw new HttpError(400, 'egress_allow debe ser una lista de hasta 50 destinos');
           const bad = list.find((x) => parseRules([x]).length !== 1);
-          if (bad) throw new HttpError(400, `Destino no valido: ${bad} (usa host, host:puerto o *.dominio)`);
+          if (bad) throw new HttpError(400, `Destino no válido: ${bad} (usa host, host:puerto o *.dominio)`);
           out.egress_allow = JSON.stringify([...new Set(list)]);
         }
         if ('origin_notes' in body) out.origin_notes = String(body.origin_notes ?? '').slice(0, 10000);
@@ -589,7 +589,7 @@ export function createApp({
         }
         requireText(body.title, 'title', 200);
         const iid = createImprovement(db, { ...body, author: 'humano', ticket_id: null });
-        if (!iid) throw new HttpError(409, 'Ya existe una solicitud abierta con ese titulo para esta herramienta');
+        if (!iid) throw new HttpError(409, 'Ya existe una solicitud abierta con ese título para esta herramienta');
         await deliverImprovement(db, iid, { fetchImpl });
         return send(res, 201, publicImprovement(imp(iid)));
       }
@@ -597,7 +597,7 @@ export function createApp({
       if (id && !sub && req.method === 'PATCH') {
         imp(id);
         const body = await readJson(req);
-        if (!IMPROVEMENT_STATUSES.includes(body.status)) throw new HttpError(400, 'status no valido');
+        if (!IMPROVEMENT_STATUSES.includes(body.status)) throw new HttpError(400, 'status no válido');
         db.prepare('UPDATE improvement_requests SET status = ?, updated_at = ? WHERE id = ?').run(body.status, Date.now(), id);
         return send(res, 200, publicImprovement(imp(id)));
       }
@@ -706,7 +706,7 @@ export function createApp({
           values.push(String(body.description ?? '').slice(0, 20000));
         }
         if ('status' in body) {
-          if (!STATUSES.includes(body.status)) throw new HttpError(400, 'status no valido');
+          if (!STATUSES.includes(body.status)) throw new HttpError(400, 'status no válido');
           sets.push('status = ?');
           values.push(body.status);
         }
@@ -811,7 +811,7 @@ export function createApp({
         }
         return out;
       }
-      if (req.method !== 'GET') throw new HttpError(405, 'Metodo no permitido');
+      if (req.method !== 'GET') throw new HttpError(405, 'Método no permitido');
       return await staticFile(req, res, url);
     } catch (err) {
       const status = err instanceof HttpError || err instanceof RunError || err instanceof ConnectorError || err instanceof AuthError || err instanceof AuditError || err instanceof VaultError || err instanceof ApprovalError || err instanceof AgentError || err instanceof ExpertError || err instanceof VmError || err instanceof ProxmoxError ? err.status : 500;

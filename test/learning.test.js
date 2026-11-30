@@ -202,7 +202,7 @@ test('claudeRuntime pasa modelo, esfuerzo, tope de gasto y herramientas, y lee t
 
 test('parseClaudeOutput: JSON, error del agente y texto plano', () => {
   assert.equal(parseClaudeOutput('{"result":" hola ","total_cost_usd":0.5,"usage":{"input_tokens":1,"output_tokens":2}}').text, 'hola');
-  assert.throws(() => parseClaudeOutput('{"is_error":true,"result":"limite de gasto"}'), /limite de gasto/);
+  assert.throws(() => parseClaudeOutput('{"is_error":true,"result":"limite de gasto"}'), /l[ií]mite de gasto/);
   assert.equal(parseClaudeOutput('texto plano\n').text, 'texto plano');
 });
 
@@ -266,7 +266,7 @@ test('memoria: la memoria global (solo admin) la ven todos los proyectos y las p
   assert.equal(g.data.confidence, 0.8);
   script = async () => 'ok';
   await run((await mk('Revisar la politica de contrasenas', 'seguridad', { project_id: p.id, description: 'contrasenas y MFA' })).id);
-  assert.match(lastCall().prompt, /Politica de contrasenas/);
+  assert.match(lastCall().prompt, /Pol[ií]tica de contrase[nñ]as/);
   const upd = await call('PATCH', `/api/memory/${g.data.id}`, { pinned: true, tags: ['Seguridad', 'mfa'] });
   assert.equal(upd.data.pinned, true);
   assert.deepEqual(upd.data.tags, ['seguridad', 'mfa']);
@@ -444,7 +444,7 @@ test('subagentes: un responsable los crea con su tarea, heredan seguridad y se r
   assert.equal(sub.manager_id, 'it-manager');
   assert.equal(sub.created_by, 'it-manager');
   assert.equal(sub.retired_at, null);
-  assert.match(sub.system_prompt, /supervision humana/);
+  assert.match(sub.system_prompt, /supervisi[oó]n humana/);
   assert.match(sub.system_prompt, /subagente temporal/);
   assert.equal(sub.skills[0].skill, 'licencias');
   const task = (await call('GET', `/api/tickets/${r.data.subagents[0].ticket_id}`)).data;

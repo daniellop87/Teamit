@@ -61,12 +61,12 @@ test('errores claros y sin filtrar el token: credencial mala (401), sin permiso 
 test('los parametros que acaban en la ruta se validan: no se puede escapar de /qemu/<vmid>', async () => {
   const f = await fake();
   const px = client(f);
-  await assert.rejects(px.status('pve1', '../../access/users'), /vmid no valido/);
-  await assert.rejects(px.status('pve1', 99), /vmid no valido/);
-  await assert.rejects(px.status('pve1; rm', 200), /nodo no valido/);
+  await assert.rejects(px.status('pve1', '../../access/users'), /vmid no v[aá]lido/);
+  await assert.rejects(px.status('pve1', 99), /vmid no v[aá]lido/);
+  await assert.rejects(px.status('pve1; rm', 200), /nodo no v[aá]lido/);
   await assert.rejects(px.status('../x', 200), /nodo no valido/);
-  await assert.rejects(px.snapshot('pve1', 200, '../../x'), /instantanea no valido/);
-  await assert.rejects(px.pool('a/b'), /pool no valido/);
+  await assert.rejects(px.snapshot('pve1', 200, '../../x'), /instantanea no v[aá]lido/);
+  await assert.rejects(px.pool('a/b'), /pool no v[aá]lido/);
   assert.equal(f.state.calls.length, 0, 'nada llego al servidor');
 });
 

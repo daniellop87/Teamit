@@ -51,7 +51,7 @@ export const AUDIT_AREAS = [
     checklist: ['Alcance, frecuencia y retencion de las copias (regla 3-2-1, inmutabilidad)', 'Pruebas reales de restauracion', 'RPO/RTO acordados y plan de recuperacion ante desastres', 'Monitorizacion y alertas de copias', 'Capacidad y crecimiento'],
   },
   {
-    id: 'documentacion', agent: 'aud-docs', title: 'Documentacion y origen',
+    id: 'documentacion', agent: 'aud-docs', title: 'Documentación y origen',
     checklist: ['Documentacion existente y su actualizacion', 'Procedencia del entorno, propietarios y responsables', 'Contratos, proveedores y garantias', 'Deuda tecnica y conocimiento que solo tiene una persona', 'Historial de incidentes y repositorios/codigo si aplica'],
   },
   {
@@ -63,12 +63,12 @@ export const AUDIT_AREAS = [
 /** Equipo de auditoria. El coordinador cuelga del IT Manager y cada auditor del coordinador. */
 export const AUDIT_TEAM = [
   {
-    id: 'aud-lead', name: 'Coordinador de Auditoria', title: 'Coordinador de auditoria', manager_id: 'it-manager',
+    id: 'aud-lead', name: 'Coordinador de Auditoría', title: 'Coordinador de auditoría', manager_id: 'it-manager',
     role: 'Coordinas la auditoria inicial de cada proyecto: preparas el plan, controlas que cada area este cubierta, y consolidas los resultados en un informe claro con los riesgos priorizados y un plan de actuacion. No haces el trabajo de campo: lo hacen los auditores de cada area. ' + AUDITOR_RULES,
     skills: ['auditoria', 'gestion de riesgos', 'informes'],
   },
   ...AUDIT_AREAS.map((a) => ({
-    id: a.agent, name: `Auditor de ${a.title}`, title: `Auditor de ${a.title.toLowerCase()}`, manager_id: 'aud-lead',
+    id: a.agent, name: `Auditor de ${a.title}`, title: `Auditor de ${a.title[0].toLowerCase() + a.title.slice(1)}`, manager_id: 'aud-lead',
     role: `Auditor especializado en ${a.title.toLowerCase()}. ${AUDITOR_RULES}`,
     skills: ['auditoria', a.id],
   })),
@@ -109,7 +109,7 @@ export function isAuditTicket(db, ticket) {
 export function assertCanRun(db, ticket, env = process.env) {
   if (ticket.kind === 'audit_lead') {
     const open = db.prepare("SELECT COUNT(*) AS n FROM tickets WHERE audit_id = ? AND kind = 'audit_area' AND status != 'done'").get(ticket.audit_id);
-    if (Number(open.n) > 0) throw new AuditError('El coordinador no puede consolidar hasta que se aprueben todas las areas de la auditoria');
+    if (Number(open.n) > 0) throw new AuditError('El coordinador no puede consolidar hasta que se aprueben todas las áreas de la auditoría');
   }
   if (!auditRequired(env) || isAuditTicket(db, ticket)) return;
   const p = db.prepare('SELECT * FROM projects WHERE id = ?').get(ticket.project_id);
@@ -158,7 +158,7 @@ function areaDescription(project, area) {
 
 /** Inicia (o reinicia, version nueva) la auditoria de un proyecto: ticket del coordinador + uno por area. */
 export function startAudit(db, project, actor) {
-  if (project.audit_status === 'in_progress') throw new AuditError('Este proyecto ya tiene una auditoria en curso');
+  if (project.audit_status === 'in_progress') throw new AuditError('Este proyecto ya tiene una auditoría en curso');
   ensureAuditTeam(db);
   const version = Number(db.prepare('SELECT COALESCE(MAX(version), 0) AS v FROM project_audits WHERE project_id = ?').get(project.id).v) + 1;
   const now = Date.now();
@@ -189,7 +189,7 @@ export function startAudit(db, project, actor) {
 /** Exime a un proyecto de la auditoria (solo administradores; el motivo queda registrado). */
 export function waiveAudit(db, project, reason, actor) {
   const why = typeof reason === 'string' ? reason.trim() : '';
-  if (why.length < 10) throw new AuditError('Indica el motivo de la exencion (minimo 10 caracteres)', 400);
+  if (why.length < 10) throw new AuditError('Indica el motivo de la exención (mínimo 10 caracteres)', 400);
   cancelOpenAudit(db, project.id, 'Auditoria cancelada por exencion del proyecto');
   db.prepare("UPDATE projects SET audit_status = 'waived', audit_waived_reason = ? WHERE id = ?").run(why.slice(0, 1000), project.id);
   logEvent(db, { actor, type: 'audit_waived', entity_type: 'project', entity_id: project.id, project_id: project.id, detail: { reason: why.slice(0, 500) } });
@@ -197,7 +197,7 @@ export function waiveAudit(db, project, reason, actor) {
 
 /** Cancela la auditoria en curso: el proyecto vuelve a "pendiente" y sus tickets quedan bloqueados. */
 export function cancelAudit(db, project, actor) {
-  if (project.audit_status !== 'in_progress') throw new AuditError('No hay ninguna auditoria en curso');
+  if (project.audit_status !== 'in_progress') throw new AuditError('No hay ninguna auditoría en curso');
   cancelOpenAudit(db, project.id, 'Auditoria cancelada por una persona');
   db.prepare("UPDATE projects SET audit_status = 'pending' WHERE id = ?").run(project.id);
   logEvent(db, { actor, type: 'audit_cancelled', entity_type: 'project', entity_id: project.id, project_id: project.id });
@@ -298,9 +298,9 @@ export function auditDigest(db, ticket) {
 export function assertCanClose(db, ticket, newStatus) {
   if (ticket.kind === 'audit_lead' && newStatus === 'done') {
     const open = db.prepare("SELECT COUNT(*) AS n FROM tickets WHERE audit_id = ? AND kind = 'audit_area' AND status != 'done'").get(ticket.audit_id);
-    if (Number(open.n) > 0) throw new AuditError('No se puede aprobar el informe: faltan areas de la auditoria por aprobar');
+    if (Number(open.n) > 0) throw new AuditError('No se puede aprobar el informe: faltan áreas de la auditoría por aprobar');
     const audit = db.prepare('SELECT report FROM project_audits WHERE id = ?').get(ticket.audit_id);
-    if (!audit?.report) throw new AuditError('No se puede aprobar: el coordinador todavia no ha entregado el informe consolidado');
+    if (!audit?.report) throw new AuditError('No se puede aprobar: el coordinador todavía no ha entregado el informe consolidado');
   }
 }
 

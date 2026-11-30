@@ -229,7 +229,7 @@ test('avisos del vault: caducadas, a punto de caducar y sin rotar, una vez al di
   n.stop();
   const text = sent.join('\n');
   assert.match(text, /Credencial CADUCADA: ya-caduco/);
-  assert.match(text, /Credencial sin rotar mas de lo previsto: sin-rotar/);
+  assert.match(text, /Credencial sin rotar m[aá]s de lo previsto: sin-rotar/);
   assert.equal(sent.filter((x) => /ya-caduco/.test(x)).length, 1, 'una vez al dia');
   assert.ok(!/valor-/.test(text), 'los avisos nunca llevan valores');
 });

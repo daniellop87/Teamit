@@ -81,7 +81,7 @@ test('SSH sin known_hosts avisa y acepta la huella la primera vez; con contrasen
   assert.ok(!('SSH_PASS_PRIVATE_KEY' in r.env));
   assert.ok(r.env.SSH_PASS_SSH_ARGS.includes('StrictHostKeyChecking=accept-new'));
   assert.ok(!r.env.SSH_PASS_SSH_ARGS.includes(' -i '));
-  assert.match(r.used[0].hint, /acceso con contrasena/);
+  assert.match(r.used[0].hint, /acceso con contrase[nñ]a/);
   vault.create({ name: 'ssh-vieja', type: 'ssh_key', ...base, fields: { private_key: PEM } });
   assert.ok(existsSync(run(vault).env.SSH_VIEJA));
 });
@@ -90,15 +90,15 @@ test('SSH: se rechazan servidores, usuarios y puertos que permitirian inyectar o
   const { vault } = mem();
   const mk = (params, fields = { private_key: PEM }) => vault.create({ name: 'ssh-x', type: 'ssh', ...base, fields, params });
   assert.throws(() => mk({ host: 'srv.example.com; rm -rf /', username: 'deploy' }), /host no valido/);
-  assert.throws(() => mk({ host: '-oProxyCommand=evil', username: 'deploy' }), /host no valido/);
-  assert.throws(() => mk({ host: 'srv example.com', username: 'deploy' }), /host no valido/);
-  assert.throws(() => mk({ host: 'srv.example.com', username: 'root -o Foo=1' }), /username no valido/);
-  assert.throws(() => mk({ host: 'srv.example.com', username: 'a$(id)' }), /username no valido/);
+  assert.throws(() => mk({ host: '-oProxyCommand=evil', username: 'deploy' }), /host no v[aá]lido/);
+  assert.throws(() => mk({ host: 'srv example.com', username: 'deploy' }), /host no v[aá]lido/);
+  assert.throws(() => mk({ host: 'srv.example.com', username: 'root -o Foo=1' }), /username no v[aá]lido/);
+  assert.throws(() => mk({ host: 'srv.example.com', username: 'a$(id)' }), /username no v[aá]lido/);
   assert.throws(() => mk({ host: 'srv.example.com', username: 'deploy', port: '22; ls' }), /entre 1 y 65535/);
   assert.throws(() => mk({ host: 'srv.example.com', username: 'deploy', port: '70000' }), /entre 1 y 65535/);
-  assert.throws(() => mk({ username: 'deploy' }), /necesita el parametro host/);
-  assert.throws(() => mk({ host: 'srv.example.com' }), /necesita el parametro username/);
-  assert.throws(() => mk({ host: 'srv.example.com', username: 'deploy', extra: 'x' }), /Parametro no reconocido/);
+  assert.throws(() => mk({ username: 'deploy' }), /necesita el par[aá]metro host/);
+  assert.throws(() => mk({ host: 'srv.example.com' }), /necesita el par[aá]metro username/);
+  assert.throws(() => mk({ host: 'srv.example.com', username: 'deploy', extra: 'x' }), /Par[aá]metro no reconocido/);
   assert.throws(() => mk({ host: 'srv.example.com', username: 'deploy' }, {}), /necesita el campo private_key/);
   assert.throws(() => mk({ host: 'srv.example.com', username: 'deploy' }, { password: 'solo-password-123', passphrase: 'frase-de-paso-1' }), /frase de paso solo tiene sentido/);
   assert.throws(() => mk({ host: 'srv.example.com', username: 'deploy' }, { private_key: PEM, otra: 'cosa-larga-123' }), /no admite el campo otra/);
@@ -120,7 +120,7 @@ test('HTTP Basic: usuario (parametro) y contrasena (secreto), con la cabecera ya
   for (const leaked of ['clave-del-panel-1234', header, Buffer.from('soporte:clave-del-panel-1234').toString('base64')]) assert.ok(!r.redact(`x ${leaked} y`).includes(leaked), leaked);
   assert.throws(() => vault.create({ name: 'b1', type: 'http_basic', ...base, fields: { password: 'clave-del-panel-1234' }, params: { username: 'a:b' } }), /no puede contener/);
   assert.throws(() => vault.create({ name: 'b2', type: 'http_basic', ...base, fields: { password: 'clave-del-panel-1234' }, params: { username: 'u', url: 'http://169.254.169.254/x' } }), /no esta permitido/);
-  assert.throws(() => vault.create({ name: 'b3', type: 'http_basic', ...base, fields: { password: 'clave-del-panel-1234' }, params: {} }), /necesita el parametro username/);
+  assert.throws(() => vault.create({ name: 'b3', type: 'http_basic', ...base, fields: { password: 'clave-del-panel-1234' }, params: {} }), /necesita el par[aá]metro username/);
 });
 
 test('API key: cabecera y esquema configurables (Authorization: Bearer por defecto, X-Api-Key sin esquema, Token...)', () => {
@@ -135,8 +135,8 @@ test('API key: cabecera y esquema configurables (Authorization: Bearer por defec
   assert.equal(r.env.API_DOS_AUTH_HEADER_NAME, 'X-Api-Key');
   assert.equal(r.env.API_TRES_AUTH_HEADER, 'Token tok-9876543210zyx');
   assert.ok(!r.redact('Authorization: Bearer sk_live_abcdefghijkl').includes('sk_live'));
-  assert.throws(() => vault.create({ name: 'api-mal', type: 'api_key', ...base, fields: { key: 'sk_live_abcdefghijkl' }, params: { header: 'X Mal: cabecera' } }), /header no valido/);
-  assert.throws(() => vault.create({ name: 'api-mal2', type: 'api_key', ...base, fields: { key: 'sk_live_abcdefghijkl' }, params: { scheme: 'Bearer token' } }), /scheme no valido/);
+  assert.throws(() => vault.create({ name: 'api-mal', type: 'api_key', ...base, fields: { key: 'sk_live_abcdefghijkl' }, params: { header: 'X Mal: cabecera' } }), /header no v[aá]lido/);
+  assert.throws(() => vault.create({ name: 'api-mal2', type: 'api_key', ...base, fields: { key: 'sk_live_abcdefghijkl' }, params: { scheme: 'Bearer token' } }), /scheme no v[aá]lido/);
 });
 
 test('login web (formulario HTML): direccion, usuario y nombres de los campos del formulario; la contrasena es el unico secreto', () => {
@@ -148,7 +148,7 @@ test('login web (formulario HTML): direccion, usuario y nombres de los campos de
   assert.equal(r.env.INTRANET_USERNAME_FIELD, 'email');
   assert.equal(r.env.INTRANET_PASSWORD_FIELD, 'password', 'por defecto');
   assert.equal(r.env.INTRANET_PASSWORD, 'clave-intranet-123');
-  assert.match(r.used[0].hint, /inicia sesion en \$INTRANET_LOGIN_URL/);
+  assert.match(r.used[0].hint, /inicia sesi[oó]n en \$INTRANET_LOGIN_URL/);
   assert.ok(r.redact('tecnico entro con clave-intranet-123').startsWith('tecnico entro con [secreto:intranet]'));
   for (const bad of ['ftp://x.example.com/login', 'http://169.254.169.254/login', 'esto no es una url']) {
     assert.throws(() => vault.create({ name: 'w-x', type: 'web_login', ...base, fields: { password: 'clave-intranet-123' }, params: { login_url: bad, username: 'u' } }), /login_url/);
@@ -188,7 +188,7 @@ test('OAuth (credenciales de cliente): el agente recibe un TOKEN de corta duraci
   assert.equal(r1.env.GRAPH_AUTH_HEADER, 'Bearer access-token-1-abcdef');
   assert.ok(Date.parse(r1.env.GRAPH_TOKEN_EXPIRES_AT) > c.now());
   assert.ok(!Object.values(r1.env).includes(SECRET) && !('GRAPH_CLIENT_SECRET' in r1.env), 'el secreto del cliente no sale del vault');
-  assert.match(r1.used[0].hint, /token de corta duracion/);
+  assert.match(r1.used[0].hint, /token de corta duraci[oó]n/);
   assert.ok(!r1.redact('Bearer access-token-1-abcdef y ' + SECRET).match(/access-token-1|cliente-secreto/));
   await vault.forRun(ctx);
   assert.equal(f.calls.length, 1, 'se reutiliza mientras sea valido');
@@ -250,7 +250,7 @@ test('OAuth: si el proveedor falla no se entrega nada, se informa sin filtrar lo
   const r = await vault.forRun({ projectId: 'p1', agentId: 'a', mode: 'plan' });
   assert.deepEqual(r.used, []);
   assert.equal(r.errors.length, 1);
-  assert.match(r.errors[0].error, /rechazo la peticion \(invalid_client\)/);
+  assert.match(r.errors[0].error, /rechazo la petici[oó]n \(invalid_client\)/);
   assert.ok(!r.errors[0].error.includes(SECRET) && !r.errors[0].error.includes('incorrecto'), 'no se repite la descripcion del proveedor');
   assert.ok(!('GRAPH_ACCESS_TOKEN' in r.env));
   assert.equal(vault.auditLog({ action: 'token_error' }).length, 1);
@@ -341,7 +341,7 @@ test('OAuth con consentimiento (authorization code + PKCE): inicio, vuelta del p
   c.advance(11 * 60_000);
   await assert.rejects(vault.oauthCallback({ state: s2, code: 'codigo-tardio-1234' }), /no es valida o ha caducado/);
   const s3 = new URL(vault.oauthStart(id, 'user:ana').url).searchParams.get('state');
-  await assert.rejects(vault.oauthCallback({ state: s3, error: 'access_denied' }), /no concedio la autorizacion/);
+  await assert.rejects(vault.oauthCallback({ state: s3, error: 'access_denied' }), /no concedio la autorizaci[oó]n/);
   await assert.rejects(vault.oauthCallback({ state: s3, code: 'codigo-1234' }), /no es valida/, 'una denegacion consume el estado');
 });
 
@@ -352,8 +352,8 @@ test('OAuth con consentimiento: exige direccion publica, solo vale para ese tipo
   assert.throws(() => noUrl.vault.oauthStart(id0, 'user:ana'), /TEAMIT_PUBLIC_URL/);
   const { vault } = mem({ fetch: f, publicUrl: 'https://teamit.example.com' });
   const idNo = vault.create({ ...oauth(), name: 'cliente-simple' });
-  assert.throws(() => vault.oauthStart(idNo, 'user:ana'), /no usa autorizacion con consentimiento/);
-  assert.throws(() => vault.create(oauth({ grant: 'authorization_code' })), /necesita el parametro auth_url/);
+  assert.throws(() => vault.oauthStart(idNo, 'user:ana'), /no usa autorizaci[oó]n con consentimiento/);
+  assert.throws(() => vault.create(oauth({ grant: 'authorization_code' })), /necesita el par[aá]metro auth_url/);
   const id = vault.create(oauth({ grant: 'authorization_code', auth_url: 'https://login.example.com/authorize' }));
   const state = new URL(vault.oauthStart(id, 'user:ana').url).searchParams.get('state');
   await assert.rejects(vault.oauthCallback({ state, code: 'codigo-1234' }), /no devolvio un refresh token/);
@@ -417,7 +417,7 @@ test('probar HTTP/web: peticion con la cabecera de la credencial; 2xx bien, 401 
   const web = vault.create({ name: 'login-web', type: 'web_login', ...base, fields: { password: 'clave-intranet-123' }, params: { login_url: 'https://intranet.example.com/login', username: 'tecnico' } });
   const w = await vault.test(web, 'user:ana');
   assert.equal(w.ok, true);
-  assert.match(w.note, /no inicia sesion/);
+  assert.match(w.note, /no inicia sesi[oó]n/);
   assert.equal(f.calls.at(-1).init.headers && Object.keys(f.calls.at(-1).init.headers).length, 0, 'al probar el login no se envia ninguna credencial');
   assert.ok(!JSON.stringify(vault.auditLog({ limit: 500 })).includes('clave-del-panel'));
 });
@@ -453,7 +453,7 @@ test('al cambiar parametros o nombre, las variables de los tipos con estructura 
   assert.equal(vault.update(id, { name: 'ssh-renombrada' }).env[0].env, 'SSH_RENOMBRADA_PRIVATE_KEY');
   assert.equal(vault.update(id, { params: { port: '' } }).params.port, undefined, 'un parametro vacio se quita');
   assert.throws(() => vault.update(id, { type: 'token' }), /no se puede cambiar/);
-  assert.throws(() => vault.update(id, { params: { host: 'a b' } }), /host no valido/);
+  assert.throws(() => vault.update(id, { params: { host: 'a b' } }), /host no v[aá]lido/);
   const o = vault.create(oauth({ inject: 'client' }));
   assert.ok(vault.get(o).env.some((e) => e.env === 'GRAPH_CLIENT_SECRET'));
   assert.ok(vault.update(o, { params: { inject: 'token' } }).env.some((e) => e.env === 'GRAPH_ACCESS_TOKEN'));
@@ -463,7 +463,7 @@ test('al cambiar parametros o nombre, las variables de los tipos con estructura 
   assert.equal(r.env.LIBRE_REGION, 'eu-west-1');
   assert.equal(r.env.LIBRE_VALOR, 'secreto-libre-1234');
   assert.ok(vault.get(t).env.find((e) => e.env === 'LIBRE_REGION').kind === 'parametro');
-  assert.throws(() => vault.create({ name: 'libre2', type: 'generic', ...base, fields: { valor: 'secreto-libre-1234' }, env_map: [{ env: 'X_Y', param: 'no_existe' }] }), /parametro no_existe, que no existe/);
+  assert.throws(() => vault.create({ name: 'libre2', type: 'generic', ...base, fields: { valor: 'secreto-libre-1234' }, env_map: [{ env: 'X_Y', param: 'no_existe' }] }), /par[aá]metro no_existe, que no existe/);
 });
 
 test('migracion del vault: un vault creado antes de los tipos nuevos conserva sus secretos y gana parametros vacios', () => {

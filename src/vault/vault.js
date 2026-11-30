@@ -46,13 +46,13 @@ const ALLOWED = {
 function normalizeFields(type, fields, params = {}) {
   if (fields === null || typeof fields !== 'object' || Array.isArray(fields)) throw new VaultError('fields debe ser un objeto {campo: valor}');
   const names = Object.keys(fields);
-  if (names.length > 20) throw new VaultError('Demasiados campos (maximo 20)');
+  if (names.length > 20) throw new VaultError('Demasiados campos (máximo 20)');
   const out = {};
   for (const n of names) {
     if (!FIELD_RE.test(n)) throw new VaultError(`Nombre de campo no valido: ${n} (minusculas, numeros y guion bajo)`);
     if (ALLOWED[type] && !ALLOWED[type].includes(n)) throw new VaultError(`El tipo ${type} no admite el campo ${n} (admitidos: ${ALLOWED[type].join(', ')})`);
     const v = fields[n];
-    if (typeof v !== 'string' || v.length < MIN_VALUE) throw new VaultError(`El campo ${n} debe ser un texto de al menos ${MIN_VALUE} caracteres (identificadores no secretos, como tenant o usuario, van en los parametros)`);
+    if (typeof v !== 'string' || v.length < MIN_VALUE) throw new VaultError(`El campo ${n} debe ser un texto de al menos ${MIN_VALUE} caracteres (identificadores no secretos, como tenant o usuario, van en los parámetros)`);
     if (v.length > 20000) throw new VaultError(`El campo ${n} es demasiado largo`);
     out[n] = v;
   }
@@ -80,7 +80,7 @@ function normalizeEnvMap(map, fieldNames, name, params = {}) {
     if (seen.has(env)) throw new VaultError(`La variable ${env} esta repetida`);
     seen.add(env);
     if (m.param) {
-      if (!(m.param in params)) throw new VaultError(`env_map apunta al parametro ${m.param}, que no existe`);
+      if (!(m.param in params)) throw new VaultError(`env_map apunta al parámetro ${m.param}, que no existe`);
       return { env, param: m.param, as: m.as === 'file' ? 'file' : 'env' };
     }
     if (!fieldNames.includes(m.field)) throw new VaultError(`env_map apunta al campo ${m.field}, que no existe`);
@@ -195,7 +195,7 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
 
   const readVersion = (secretId, version) => {
     const v = db.prepare('SELECT * FROM secret_versions WHERE secret_id = ? AND version = ?').get(secretId, version);
-    if (!v) throw new VaultError('Version no encontrada', 404);
+    if (!v) throw new VaultError('Versión no encontrada', 404);
     const dek = open(kek, { iv: v.dek_iv, tag: v.dek_tag, ct: v.wrapped_dek }, `dek:${secretId}:${version}`);
     return parse(open(dek, { iv: v.iv, tag: v.tag, ct: v.ct }, `val:${secretId}:${version}`).toString('utf8'), {});
   };
@@ -243,7 +243,7 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     }
     if ('rotate_every_days' in m) {
       const d = m.rotate_every_days;
-      if (d !== null && (!Number.isInteger(d) || d < 1 || d > 3650)) throw new VaultError('rotate_every_days debe ser un numero entero de dias o null');
+      if (d !== null && (!Number.isInteger(d) || d < 1 || d > 3650)) throw new VaultError('rotate_every_days debe ser un número entero de días o null');
       out.rotate_every_days = d;
     }
     return out;
@@ -300,7 +300,7 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     try { data = JSON.parse(text); } catch { /* respuesta que no es JSON */ }
     if (!res.ok || typeof data.access_token !== 'string') {
       const code = typeof data.error === 'string' ? data.error.replace(/[^A-Za-z0-9_ .-]/g, '').slice(0, 60) : `HTTP ${res.status}`;
-      throw new VaultError(`El servidor de tokens rechazo la peticion (${code})`, 502);
+      throw new VaultError(`El servidor de tokens rechazo la petición (${code})`, 502);
     }
     return data;
   }
@@ -321,7 +321,7 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
         form.grant_type = 'client_credentials';
         if (params.audience) form.audience = params.audience;
       } else {
-        if (!fields.refresh_token) throw new VaultError('Pendiente de autorizar: todavia no hay refresh token (autoriza la credencial desde el panel)', 409);
+        if (!fields.refresh_token) throw new VaultError('Pendiente de autorizar: todavía no hay refresh token (autoriza la credencial desde el panel)', 409);
         form.grant_type = 'refresh_token';
         form.refresh_token = fields.refresh_token;
       }
@@ -431,9 +431,9 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
         audit('reveal_denied', { secret: r, actor, detail: { why: 'desactivado' } });
         throw new VaultError('Ver los valores esta desactivado en este servidor (TEAMIT_VAULT_ALLOW_REVEAL=1). Para cambiar un valor, rotalo.', 403);
       }
-      if (String(reason ?? '').trim().length < 5) throw new VaultError('Indica el motivo (minimo 5 caracteres)');
+      if (String(reason ?? '').trim().length < 5) throw new VaultError('Indica el motivo (mínimo 5 caracteres)');
       const recent = (revealLog.get(actor) ?? []).filter((t) => t > now() - 3_600_000);
-      if (recent.length >= 10) throw new VaultError('Demasiadas consultas de valores en la ultima hora', 429);
+      if (recent.length >= 10) throw new VaultError('Demasiadas consultas de valores en la última hora', 429);
       revealLog.set(actor, [...recent, now()]);
       audit('reveal', { secret: r, actor, project_id: r.project_id, detail: { reason: String(reason).slice(0, 200) } });
       return readVersion(r.id, r.version);
@@ -465,7 +465,7 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     grants: () => db.prepare('SELECT g.*, s.name AS secret_name FROM secret_grants g JOIN secrets s ON s.id = g.secret_id WHERE g.expires_at > ? ORDER BY g.expires_at').all(now()),
     revokeGrant(id, actor) {
       const g = db.prepare('SELECT * FROM secret_grants WHERE id = ?').get(id);
-      if (!g) throw new VaultError('Concesion no encontrada', 404);
+      if (!g) throw new VaultError('Concesión no encontrada', 404);
       db.prepare('DELETE FROM secret_grants WHERE id = ?').run(id);
       audit('grant_revoked', { secret: { id: g.secret_id }, actor, project_id: g.project_id });
     },
@@ -486,16 +486,16 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     requests: ({ status } = {}) => db.prepare(`SELECT * FROM secret_requests ${status ? 'WHERE status = ?' : ''} ORDER BY created_at DESC LIMIT 200`).all(...(status ? [status] : [])),
     decideRequest(id, decision, { actor, hours = 24, secret_id = null, note = '' }) {
       const q = db.prepare('SELECT * FROM secret_requests WHERE id = ?').get(id);
-      if (!q) throw new VaultError('Peticion no encontrada', 404);
-      if (q.status !== 'pending') throw new VaultError(`La peticion ya esta ${q.status}`, 409);
+      if (!q) throw new VaultError('Petición no encontrada', 404);
+      if (q.status !== 'pending') throw new VaultError(`La petición ya esta ${q.status}`, 409);
       if (decision === 'approve') {
         const sid = secret_id ?? q.secret_id;
-        if (!sid) throw new VaultError('Indica a que secreto se concede el acceso (secret_id): la peticion no apuntaba a uno existente');
+        if (!sid) throw new VaultError('Indica a que secreto se concede el acceso (secret_id): la petición no apuntaba a uno existente');
         api.grant({ secret_id: sid, project_id: q.project_id, agent_id: q.agent_id, hours }, actor, id);
         db.prepare("UPDATE secret_requests SET status = 'approved', secret_id = ?, decided_by = ?, decided_at = ?, note = ? WHERE id = ?").run(row(sid).id, actor, now(), String(note).slice(0, 500), id);
       } else if (decision === 'reject') {
         db.prepare("UPDATE secret_requests SET status = 'rejected', decided_by = ?, decided_at = ?, note = ? WHERE id = ?").run(actor, now(), String(note).slice(0, 500), id);
-      } else throw new VaultError('decision debe ser "approve" o "reject"');
+      } else throw new VaultError('decisión debe ser "approve" o "reject"');
       audit(decision === 'approve' ? 'request_approved' : 'request_rejected', { secret: { id: q.secret_id, name: q.secret_name }, actor, project_id: q.project_id });
       return db.prepare('SELECT * FROM secret_requests WHERE id = ?').get(id);
     },
@@ -626,8 +626,8 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     oauthStart(id, actor) {
       const r = row(id);
       const params = parse(r.params, {});
-      if (r.type !== 'oauth_client' || params.grant !== 'authorization_code') throw new VaultError('Esta credencial no usa autorizacion con consentimiento (grant authorization_code)', 409);
-      if (!publicUrl) throw new VaultError('Define TEAMIT_PUBLIC_URL (la direccion publica del panel): el proveedor devuelve al usuario a esa direccion despues de autorizar', 409);
+      if (r.type !== 'oauth_client' || params.grant !== 'authorization_code') throw new VaultError('Esta credencial no usa autorización con consentimiento (grant authorization_code)', 409);
+      if (!publicUrl) throw new VaultError('Define TEAMIT_PUBLIC_URL (la dirección publica del panel): el proveedor devuelve al usuario a esa dirección después de autorizar', 409);
       prunePending();
       if (pendingAuth.size >= 20) throw new VaultError('Hay demasiadas autorizaciones en curso: espera unos minutos', 429);
       const fields = readVersion(r.id, r.version);
@@ -653,11 +653,11 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     async oauthCallback({ state, code, error }) {
       prunePending();
       const p = pendingAuth.get(String(state ?? ''));
-      if (!p) throw new VaultError('La autorizacion no es valida o ha caducado. Inicia el proceso otra vez desde el panel.', 400);
+      if (!p) throw new VaultError('La autorización no es valida o ha caducado. Inicia el proceso otra vez desde el panel.', 400);
       pendingAuth.delete(String(state));
       const r = row(p.id);
-      if (error) { audit('oauth_denied', { secret: r, actor: p.actor }); throw new VaultError('El proveedor no concedio la autorizacion', 400); }
-      if (typeof code !== 'string' || code.length < 4 || code.length > 4000) throw new VaultError('Falta el codigo de autorizacion', 400);
+      if (error) { audit('oauth_denied', { secret: r, actor: p.actor }); throw new VaultError('El proveedor no concedio la autorización', 400); }
+      if (typeof code !== 'string' || code.length < 4 || code.length > 4000) throw new VaultError('Falta el código de autorización', 400);
       const params = parse(r.params, {});
       const fields = readVersion(r.id, r.version);
       let data;
@@ -665,7 +665,7 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
         data = await callTokenEndpoint(params, fields, { grant_type: 'authorization_code', code, redirect_uri: p.redirect, code_verifier: p.verifier });
       } catch (e) { audit('oauth_error', { secret: r, actor: p.actor, detail: { error: e.message.slice(0, 150) } }); throw e; }
       if (typeof data.refresh_token !== 'string' || data.refresh_token.length < MIN_VALUE) {
-        throw new VaultError('El proveedor no devolvio un refresh token (suele hacer falta pedir acceso sin conexion: parametro auth_params, por ejemplo access_type=offline&prompt=consent)', 502);
+        throw new VaultError('El proveedor no devolvio un refresh token (suele hacer falta pedir acceso sin conexión: parámetro auth_params, por ejemplo access_type=offline&prompt=consent)', 502);
       }
       const version = api.setValue(r.id, { refresh_token: data.refresh_token }, { actor: p.actor, reason: 'autorizacion OAuth' });
       tokenCache.set(`${r.id}:${version}`, { access_token: data.access_token, expires_at: now() + ttlOf(data) * 1000, scope: params.scopes });

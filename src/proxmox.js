@@ -25,7 +25,7 @@ export class ProxmoxError extends Error {
 }
 
 const MAX_BYTES = 8 * 1024 * 1024;
-const int = (v, name) => { const n = Number(v); if (!Number.isInteger(n) || n < 100 || n > 999_999_999) throw new ProxmoxError(`${name} no valido`, 400, 'bad_arg'); return n; };
+const int = (v, name) => { const n = Number(v); if (!Number.isInteger(n) || n < 100 || n > 999_999_999) throw new ProxmoxError(`${name} no válido`, 400, 'bad_arg'); return n; };
 const seg = (v, name) => { if (!/^[A-Za-z0-9._-]{1,64}$/.test(String(v))) throw new ProxmoxError(`${name} no valido`, 400, 'bad_arg'); return String(v); };
 
 /** Handshake TLS con huella fijada: devuelve un socket YA verificado (o falla sin haber enviado nada). */
@@ -38,7 +38,7 @@ function connectPinned(u, fingerprint, timeoutMs) {
       const got = String(s.getPeerCertificate()?.fingerprint256 ?? '').toUpperCase();
       if (got !== fingerprint) {
         s.destroy();
-        reject(new ProxmoxError('La huella del certificado de Proxmox no coincide con la configurada: no se envia nada. Si has renovado el certificado, actualiza la huella; si no, alguien podria estar interceptando la conexion.', 495, 'fingerprint'));
+        reject(new ProxmoxError('La huella del certificado de Proxmox no coincide con la configurada: no se envia nada. Si has renovado el certificado, actualiza la huella; si no, alguien podria estar interceptando la conexión.', 495, 'fingerprint'));
         return;
       }
       s.setTimeout(0);

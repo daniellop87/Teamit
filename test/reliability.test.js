@@ -182,7 +182,7 @@ test('un trabajo que no puede empezar (auditoria pendiente) falla con el motivo 
     const t = await mkTicket(call, 'Bloqueado por auditoria', 'sysadmin', { project_id: p.id });
     const r = await call('POST', `/api/tickets/${t.id}/run?async=1`);
     const job = await waitFor(async () => { const j = (await call('GET', `/api/jobs/${r.data.job.id}`)).data; return j.status === 'failed' && j; });
-    assert.match(job.error, /auditoria inicial/);
+    assert.match(job.error, /auditor[ií]a inicial/);
     assert.equal((await call('GET', `/api/tickets/${t.id}`)).data.status, 'todo');
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM runs WHERE ticket_id = ?').get(t.id).n, 0);
     assert.equal((await call('GET', `/api/tickets/${t.id}`)).data.last_failed_job.id, job.id);
@@ -209,7 +209,7 @@ test('cancelar: un trabajo en cola se descarta y una ejecucion en curso se abort
   await waitFor(() => worker.status().running === 0);
   const run = db.prepare('SELECT * FROM runs WHERE ticket_id = ?').get(x.id);
   assert.equal(run.status, 'failed');
-  assert.match(run.output, /Ejecucion cancelada/);
+  assert.match(run.output, /Ejecuci[oó]n cancelada/);
   assert.equal((await call('GET', `/api/tickets/${x.id}`)).data.status, 'blocked');
   assert.equal(db.prepare('SELECT status FROM jobs WHERE ticket_id = ?').get(x.id).status, 'cancelled');
   assert.equal(seen.length, 1, 'lo cancelado en cola nunca llego a ejecutarse');

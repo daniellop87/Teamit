@@ -18,7 +18,7 @@ function extractJson(raw) {
       /* siguiente candidato */
     }
   }
-  throw new Error('La respuesta del agente no contiene un JSON valido');
+  throw new Error('La respuesta del agente no contiene un JSON válido');
 }
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -43,7 +43,7 @@ function money(v) {
 export function parseAgentOutput(raw, dimension, defaultCurrency = 'EUR') {
   const data = extractJson(raw);
   const score = Number(data.score);
-  if (!Number.isFinite(score)) throw new Error('Falta la puntuacion (score) en la respuesta del agente');
+  if (!Number.isFinite(score)) throw new Error('Falta la puntuación (score) en la respuesta del agente');
 
   const findings = (Array.isArray(data.findings) ? data.findings : [])
     .slice(0, 15)
@@ -67,7 +67,7 @@ export function parseAgentOutput(raw, dimension, defaultCurrency = 'EUR') {
     let low = money(c?.monthly_low);
     let high = money(c?.monthly_high);
     if (low === null || high === null) {
-      throw new Error('Falta la estimacion de coste mensual (cost.monthly_low y cost.monthly_high)');
+      throw new Error('Falta la estimación de coste mensual (cost.monthly_low y cost.monthly_high)');
     }
     if (low > high) [low, high] = [high, low];
     const currency = /^[A-Za-z]{3}$/.test(c?.currency ?? '') ? c.currency.toUpperCase() : defaultCurrency;
