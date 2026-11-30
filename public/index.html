@@ -6,232 +6,434 @@
 <title>Teamit</title>
 <style>
   :root {
-    --bg: #f5f6f8; --panel: #fff; --text: #1d2330; --muted: #667085; --line: #e3e6ec;
-    --accent: #e8590c; --ok: #2b8a3e; --warn: #b7791f; --bad: #c92a2a;
+    --bg: #f6f6f7; --panel: #fff; --text: #1b1d22; --muted: #6b7079; --line: #e7e8eb; --soft: #f1f2f4;
+    --accent: #e8590c; --accent-soft: #fdeee5; --ok: #2b8a3e; --warn: #b7791f; --bad: #c92a2a; --info: #3b82c4;
+    --radius: 10px; --shadow: 0 1px 2px rgba(16, 24, 40, .05);
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #14171f; --panel: #1c212c; --text: #e8ebf2; --muted: #98a2b3; --line: #2c3340; }
+    :root { --bg: #121419; --panel: #1a1d24; --text: #e8eaef; --muted: #9aa1ad; --line: #2a2e37; --soft: #22262e; --accent-soft: #3a2417; --shadow: none; }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--text); }
-  header { padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); display: flex; align-items: center; gap: 12px; }
-  header h1 { margin: 0; font-size: 18px; } header span { color: var(--muted); }
-  main { display: grid; grid-template-columns: 280px 1fr; gap: 16px; padding: 16px 20px; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; padding: 12px 16px; } }
-  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
-  h2 { margin: 0 0 10px; font-size: 14px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
-  ul.tree, ul.tree ul { list-style: none; margin: 0; padding-left: 16px; border-left: 1px dashed var(--line); }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+  a { color: var(--accent); }
+  h1 { font-size: 22px; margin: 0 0 4px; font-weight: 650; letter-spacing: -.01em; }
+  h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; }
+  h3 { font-size: 14px; margin: 16px 0 8px; font-weight: 600; }
+  small, .muted { color: var(--muted); }
+
+  /* Controles */
+  input, select, textarea, button { font: inherit; color: var(--text); }
+  input, select, textarea { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); min-width: 0; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+  textarea { width: 100%; min-height: 80px; resize: vertical; }
+  button { cursor: pointer; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent); color: #fff; font-weight: 550; }
+  button:hover { filter: brightness(.96); }
+  button:disabled { opacity: .6; cursor: default; }
+  button.secondary { background: var(--panel); color: var(--text); border-color: var(--line); font-weight: 500; }
+  button.secondary:hover { background: var(--soft); filter: none; }
+  button.ghost { background: transparent; color: var(--text); border-color: transparent; font-weight: 500; }
+  button.ghost:hover { background: var(--soft); filter: none; }
+  details > summary { cursor: pointer; color: var(--muted); }
+  label { display: inline-flex; gap: 6px; align-items: center; }
+  code { background: var(--soft); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+
+  /* Barra superior */
+  .topbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 10px; padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; margin-right: 12px; }
+  .logo { width: 26px; height: 26px; border-radius: 7px; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 14px; }
+  .project-pick { color: var(--muted); font-size: 13px; }
+  .project-pick select { font-weight: 600; color: var(--text); max-width: 240px; }
+  .spacer { flex: 1; }
+  .usermenu { position: relative; }
+  .usermenu > summary { list-style: none; color: var(--text); padding: 6px 10px; border-radius: 8px; }
+  .usermenu > summary::-webkit-details-marker { display: none; }
+  .usermenu > summary:hover { background: var(--soft); }
+  .usermenu .menu { position: absolute; right: 0; top: 40px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px; display: grid; min-width: 200px; box-shadow: 0 8px 24px rgba(0,0,0,.12); }
+  .usermenu .menu button { text-align: left; }
+
+  /* Estructura */
+  .shell { display: grid; grid-template-columns: 220px 1fr; min-height: calc(100vh - 53px); }
+  .sidenav { border-right: 1px solid var(--line); padding: 16px 10px; position: sticky; top: 53px; height: calc(100vh - 53px); overflow-y: auto; background: var(--panel); }
+  .navgroup { margin-bottom: 18px; display: grid; gap: 2px; }
+  .navgroup > span { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 0 10px 4px; }
+  .sidenav a { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; border-radius: 8px; color: var(--text); text-decoration: none; }
+  .sidenav a:hover { background: var(--soft); }
+  .sidenav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .count { background: var(--accent); color: #fff; border-radius: 10px; font-size: 11px; padding: 0 7px; font-weight: 600; }
+  .count:empty { display: none; }
+  .content { padding: 28px 32px 60px; max-width: 1180px; width: 100%; min-width: 0; }
+  .view[hidden] { display: none !important; }
+  .view-head { margin-bottom: 18px; }
+  .view-head p { margin: 0; color: var(--muted); max-width: 720px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; box-shadow: var(--shadow); }
+  section + section, .view > * + section { margin-top: 16px; }
+  .notice { border-color: var(--warn); background: var(--panel); margin-bottom: 16px; }
+  @media (max-width: 900px) {
+    .shell { grid-template-columns: 1fr; }
+    .sidenav { position: sticky; top: 53px; z-index: 10; height: auto; display: flex; gap: 4px; overflow-x: auto; padding: 8px; border-right: 0; border-bottom: 1px solid var(--line); }
+    .navgroup { display: flex; margin: 0; } .navgroup > span { display: none; }
+    .sidenav a { white-space: nowrap; }
+    .content { padding: 18px 16px 48px; }
+    .topbar { flex-wrap: wrap; padding: 8px 16px; }
+    .project-pick span, .brand-name { display: none; }
+    .topbar { gap: 6px; }
+  }
+
+  /* Inicio */
+  .hello { margin-bottom: 22px; }
+  .actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 22px; }
+  .action { text-align: left; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; display: grid; gap: 4px; font-weight: 400; box-shadow: var(--shadow); }
+  .action:hover { border-color: var(--accent); filter: none; }
+  .action b { font-size: 15px; } .action span { color: var(--muted); font-size: 13px; }
+  .action.primary { border-color: var(--accent); background: var(--accent-soft); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 22px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; cursor: pointer; }
+  .tile:hover { border-color: var(--accent); }
+  .tile b { display: block; font-size: 24px; font-weight: 650; }
+  .tile span { color: var(--muted); font-size: 13px; }
+  .tile.alert b { color: var(--bad); } .tile.warn b { color: var(--warn); }
+  .list-item { display: flex; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); cursor: pointer; }
+  .list-item:first-of-type { border-top: 0; }
+  .list-item:hover .li-title { color: var(--accent); }
+  .li-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .steps { display: grid; gap: 8px; counter-reset: s; }
+  .step { display: flex; gap: 10px; align-items: center; }
+  .step::before { counter-increment: s; content: counter(s); width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; background: var(--soft); color: var(--muted); flex: none; }
+  .step.done::before { content: '✓'; background: var(--ok); color: #fff; }
+  .step.done { color: var(--muted); text-decoration: line-through; }
+  .banner { border-left: 4px solid var(--warn); background: var(--soft); border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; }
+  .empty { color: var(--muted); padding: 18px 0; text-align: center; }
+
+  /* Equipo */
+  ul.tree, ul.tree ul { list-style: none; margin: 0; padding-left: 18px; border-left: 1px solid var(--line); }
   ul.tree { padding-left: 0; border: 0; }
-  .agent { padding: 4px 0; } .agent small { display: block; color: var(--muted); }
+  .agent { padding: 6px 0; } .agent small { display: block; color: var(--muted); }
   .agent small.dept { color: var(--accent); font-size: 11px; }
-  .board { display: grid; grid-template-columns: repeat(6, minmax(150px, 1fr)); gap: 10px; overflow-x: auto; }
-  .col { background: var(--bg); border-radius: 8px; padding: 8px; min-height: 120px; }
-  .col h3 { margin: 0 0 8px; font-size: 12px; color: var(--muted); text-transform: uppercase; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 6px; padding: 8px; margin-bottom: 8px; cursor: pointer; }
+
+  /* Tickets */
+  form.new { display: grid; grid-template-columns: 2fr 1fr 1fr auto; gap: 8px; }
+  @media (max-width: 700px) { form.new { grid-template-columns: 1fr; } }
+  .board { display: grid; grid-template-columns: repeat(6, minmax(160px, 1fr)); gap: 10px; overflow-x: auto; padding-bottom: 4px; }
+  .col { background: var(--soft); border-radius: var(--radius); padding: 10px; min-height: 140px; }
+  .col h3 { margin: 0 0 10px; font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--line); border-radius: 8px; padding: 10px; margin-bottom: 8px; cursor: pointer; box-shadow: var(--shadow); }
   .card:hover { border-color: var(--accent); }
   .card.p-high { border-left-color: var(--warn); } .card.p-urgent { border-left-color: var(--bad); }
   .card small { color: var(--muted); display: block; margin-top: 4px; }
-  form.new { display: grid; grid-template-columns: 2fr 1fr 1fr auto; gap: 8px; margin-bottom: 14px; }
-  @media (max-width: 700px) { form.new { grid-template-columns: 1fr; } }
-  input, select, textarea, button { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); }
-  textarea { width: 100%; min-height: 70px; }
-  button { cursor: pointer; background: var(--accent); color: #fff; border-color: var(--accent); }
-  button.secondary { background: var(--panel); color: var(--text); border-color: var(--line); }
-  #detail { margin-top: 16px; display: none; }
-  .comment { border-top: 1px solid var(--line); padding: 8px 0; white-space: pre-wrap; }
+  .comment { border-top: 1px solid var(--line); padding: 10px 0; white-space: pre-wrap; }
   .comment b { color: var(--accent); }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
   .err { color: var(--bad); }
+  .err:empty { display: none; }
   body.member .admin-only { display: none !important; }
-  .rv-form { display: grid; gap: 8px; margin: 8px 0 14px; }
+
+  /* Aprobaciones: la seccion siempre se ve dentro de su vista (el JS la oculta si no hay). */
+  #approvalsBox { display: block !important; }
+  #approvals:empty::after { content: 'No hay nada esperando tu decisión. Cuando un agente proponga una acción (por ejemplo, cambiar una configuración), aparecerá aquí para que la apruebes o la rechaces.'; color: var(--muted); display: block; padding: 8px 0; }
+
+  /* Cajones laterales (detalle de ticket y de evaluacion) */
+  #scrim { position: fixed; inset: 0; background: rgba(10, 12, 16, .35); z-index: 40; opacity: 0; pointer-events: none; transition: opacity .15s; }
+  #scrim.open { opacity: 1; pointer-events: auto; }
+  .drawer { position: fixed; top: 0; right: 0; height: 100vh; width: min(760px, 100vw); background: var(--panel); z-index: 50; transform: translateX(100%); visibility: hidden; transition: transform .18s ease, visibility .18s; overflow-y: auto; border-left: 1px solid var(--line); }
+  .drawer.open { transform: none; visibility: visible; box-shadow: -12px 0 32px rgba(0,0,0,.12); }
+  #reviewDetail > h3:first-child { font-size: 20px; margin-top: 0 !important; }
+  .drawer .rv-scores { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  @media (max-width: 700px) { .drawer .rv-scores { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .projmenu > summary { font-size: 18px; line-height: 1; padding: 6px 10px; color: var(--muted); }
+  .drawer > section, .drawer > div { border: 0; box-shadow: none; border-radius: 0; padding: 22px 26px 40px; }
+  .drawer-close { position: sticky; top: 10px; float: right; margin: 10px 12px 0 0; z-index: 1; }
+  #detail { display: block !important; }
+  #detail > h2:first-child { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; margin-bottom: 4px; }
+  #detail > h3:nth-child(2) { font-size: 20px; margin-top: 0; }
+
+  /* Aviso flotante */
+  #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(20px); background: var(--text); color: var(--panel); padding: 10px 16px; border-radius: 10px; z-index: 60; opacity: 0; pointer-events: none; transition: all .2s; max-width: min(560px, 92vw); }
+  #toast.show { opacity: 1; transform: translateX(-50%); }
+  #toast.bad { background: var(--bad); color: #fff; }
+
+  /* Login */
+  #login { max-width: 380px; margin: 12vh auto; padding: 0 16px; }
+  #login section { padding: 28px; }
+  #login .brand { margin-bottom: 6px; }
+
+  /* Dialogo del editor */
+  dialog { border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; box-shadow: 0 20px 50px rgba(0,0,0,.2); }
+  dialog::backdrop { background: rgba(10, 12, 16, .35); }
+
+  /* Evaluacion de disenos */
+  .rv-form { display: grid; gap: 10px; margin: 14px 0 4px; }
   .rv-form .two { display: grid; grid-template-columns: 1fr 90px 1fr; gap: 8px; }
   @media (max-width: 700px) { .rv-form .two { grid-template-columns: 1fr; } }
-  .rv-form textarea.design { min-height: 180px; font-family: ui-monospace, monospace; font-size: 13px; width: 100%; }
-  .rv-item { display: flex; gap: 8px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 6px; cursor: pointer; }
-  .rv-item:hover { border-color: var(--accent); }
-  .rv-badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; color: #fff; background: var(--muted); white-space: nowrap; }
-  .rv-badge.approve, .rv-badge.low { background: var(--ok); } .rv-badge.low { background: #3b82c4; }
+  .rv-form textarea.design { min-height: 220px; font-family: ui-monospace, monospace; font-size: 13px; }
+  #reviewFormBox > summary { display: inline-block; list-style: none; background: var(--accent); color: #fff; padding: 8px 14px; border-radius: 8px; font-weight: 550; }
+  #reviewFormBox > summary::-webkit-details-marker { display: none; }
+  #reviewFormBox[open] > summary { background: var(--soft); color: var(--text); }
+  #reviewList:empty::after { content: 'Todavía no hay evaluaciones. Pulsa «Nueva evaluación», pega tu diseño y en un par de minutos tendrás el veredicto.'; display: block; color: var(--muted); padding: 18px 0; text-align: center; }
+  .rv-item { display: flex; gap: 10px; align-items: center; padding: 10px 4px; border-top: 1px solid var(--line); cursor: pointer; }
+  .rv-item:first-child { border-top: 0; }
+  .rv-item:hover { color: var(--accent); }
+  .rv-badge { display: inline-block; padding: 2px 9px; border-radius: 10px; font-size: 12px; font-weight: 600; color: #fff; background: var(--muted); white-space: nowrap; }
+  .rv-badge.approve { background: var(--ok); } .rv-badge.low { background: var(--info); }
   .rv-badge.approve_with_changes, .rv-badge.medium { background: var(--warn); }
   .rv-badge.reject, .rv-badge.critical { background: var(--bad); } .rv-badge.high { background: #e8590c; }
-  .rv-scores { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 10px 0; }
-  .rv-score { background: var(--bg); border-radius: 8px; padding: 8px; }
+  .rv-scores { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 14px 0; }
+  .rv-score { background: var(--soft); border-radius: 8px; padding: 10px; }
   .rv-score b { font-size: 22px; } .rv-score small { display: block; color: var(--muted); }
-  .rv-finding { border-top: 1px solid var(--line); padding: 8px 0; }
+  .rv-finding { border-top: 1px solid var(--line); padding: 10px 0; }
   .rv-finding p { margin: 4px 0; } .rv-finding .rec { color: var(--muted); }
   .rv-tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 8px; padding: 0 6px; }
 </style>
 </head>
 <body>
-<header><h1>Teamit</h1><span>Tu equipo de IT hecho de agentes</span>
-  <span style="margin-left:auto">Proyecto</span><select id="project"></select>
-  <button class="secondary admin-only" id="newProject">+ Proyecto</button><button class="secondary admin-only" id="editProject">Editar proyecto</button>
-  <span id="who"></span><button class="secondary" id="pwBtn">Contrasena</button><button class="secondary" id="logout">Salir</button></header>
-<dialog id="editor" style="max-width:560px;width:92vw;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px">
-  <form id="editorForm" style="display:grid;gap:8px"><h2 id="editorTitle"></h2><div id="editorFields" style="display:grid;gap:8px"></div>
+<header class="topbar">
+  <div class="brand"><span class="logo">T</span><span class="brand-name">Teamit</span></div>
+  <label class="project-pick"><span>Proyecto</span><select id="project" aria-label="Proyecto"></select></label>
+  <details class="usermenu projmenu admin-only"><summary title="Opciones del proyecto" aria-label="Opciones del proyecto">⋯</summary>
+    <div class="menu" style="left:0;right:auto"><button class="ghost" id="newProject">Nuevo proyecto</button><button class="ghost" id="editProject">Ajustes del proyecto (miembros, presupuesto…)</button></div>
+  </details>
+  <div class="spacer"></div>
+  <details class="usermenu"><summary id="who"></summary>
+    <div class="menu"><button class="ghost" id="pwBtn">Cambiar contraseña</button><button class="ghost" id="logout">Cerrar sesión</button></div>
+  </details>
+</header>
+<dialog id="editor" style="max-width:560px;width:92vw;background:var(--panel);color:var(--text)">
+  <form id="editorForm" style="display:grid;gap:10px"><h2 id="editorTitle"></h2><div id="editorFields" style="display:grid;gap:8px"></div>
     <div class="err" id="editorError"></div>
     <div class="row"><button>Guardar</button><button type="button" class="secondary" id="editorCancel">Cancelar</button>
     <button type="button" class="secondary" id="editorDelete" style="margin-left:auto;color:var(--bad)">Borrar</button></div></form>
 </dialog>
-<div id="login" style="display:none;max-width:340px;margin:60px auto;padding:0 16px">
+<div id="login" style="display:none">
   <section>
-    <h2>Iniciar sesion</h2>
-    <form id="loginForm" style="display:grid;gap:8px">
+    <div class="brand"><span class="logo">T</span>Teamit</div>
+    <p class="muted" style="margin-top:0">Tu equipo de IT formado por agentes de IA. Entra para continuar.</p>
+    <form id="loginForm" style="display:grid;gap:10px">
       <input name="username" placeholder="Usuario" autocomplete="username" required>
-      <input name="password" type="password" placeholder="Contrasena" autocomplete="current-password" required>
+      <input name="password" type="password" placeholder="Contraseña" autocomplete="current-password" required>
       <button>Entrar</button>
       <div class="err" id="loginError"></div>
     </form>
   </section>
 </div>
-<main id="app" style="display:none">
-  <div style="min-width:0">
-  <section><h2>Equipo</h2><div id="team"></div><div class="row admin-only"><button class="secondary" id="newAgent">+ Agente</button></div></section>
-  <section style="margin-top:16px" class="admin-only">
-    <h2>Entorno (solo lectura)</h2>
-    <div id="settings" style="color:var(--muted)"></div>
-    <p style="color:var(--muted);margin-bottom:0">Runtime, modo de permisos y latido se cambian con variables de entorno al arrancar (ver README).</p>
-  </section>
-  <section style="margin-top:16px" class="admin-only">
-    <h2>Usuarios</h2>
-    <div id="users"></div>
-    <form id="newUser" style="display:grid;gap:8px;margin-top:8px">
-      <input name="username" placeholder="Usuario" required>
-      <input name="password" type="password" placeholder="Contrasena (min. 12 caracteres)" minlength="12" autocomplete="new-password" required>
-      <select name="role"><option value="member">Miembro (trabaja con tickets)</option><option value="admin">Administrador (configura)</option></select>
-      <button>Crear usuario</button>
-    </form>
-  </section>
-  <section style="margin-top:16px" class="admin-only" id="vaultBox">
-    <h2>Credenciales (vault)</h2>
-    <p style="color:var(--muted);margin-top:0">Almacen cifrado e independiente. Los agentes reciben las credenciales como variables de entorno segun proyecto, conector, agente y nivel; nunca las ven en el prompt y se tapan en todo lo que escriben.</p>
-    <div id="vaultStatus"></div>
-    <div id="vaultList"></div>
-    <div class="row"><button id="newSecret">+ Credencial</button></div>
-    <div id="vaultRequests"></div>
-    <details style="margin-top:8px"><summary>Registro de accesos del vault</summary><div id="vaultAudit" style="max-height:240px;overflow:auto"></div></details>
-  </section>
-  <section style="margin-top:16px" class="admin-only">
-    <h2>Anadir experto</h2>
-    <form id="newExpert" style="display:grid;gap:8px">
-      <input name="name" placeholder="Nombre (p. ej. Experto PostgreSQL)" required maxlength="100">
-      <input name="technology" placeholder="Tecnologia (p. ej. PostgreSQL)" required maxlength="100">
-      <textarea name="sources" placeholder="Fuentes oficiales, una URL https por linea" required></textarea>
-      <label><input type="checkbox" name="web_search"> Puede ademas buscar en la web</label>
-      <button>Anadir experto</button>
-    </form>
-    <p style="color:var(--muted)">El experto solo lee la web en los dominios de sus fuentes, cita lo que consulta y sigue las buenas practicas oficiales.</p>
-  </section>
-  </div>
-  <div style="min-width:0">
-    <section id="noProjects" style="display:none"><h2>Sin proyectos</h2><p>No tienes acceso a ningun proyecto todavia. Pide a un administrador que te asigne uno.</p></section>
-    <section id="reviewBox" style="margin-bottom:16px">
-      <h2>Evaluar un diseno</h2>
-      <p style="color:var(--muted);margin-top:0">Pega un diseno (texto, Markdown, Terraform, diagrama como codigo...). Cinco especialistas lo revisan en solo lectura: seguridad, coste, arquitectura, fiabilidad e infraestructura. El veredicto lo calcula el codigo, no un modelo.</p>
-      <details id="reviewFormBox"><summary>Nueva evaluacion</summary>
-        <form class="rv-form" id="newReview">
-          <input name="title" placeholder="Nombre del diseno" required maxlength="200">
-          <textarea name="content" class="design" placeholder="Describe o pega el diseno completo: componentes, flujos de datos, usuarios, requisitos..." required minlength="20" maxlength="100000"></textarea>
-          <div class="two">
-            <input name="budget_monthly" type="number" min="0" step="1" placeholder="Presupuesto mensual (opcional)">
-            <input name="currency" value="EUR" maxlength="3" aria-label="Moneda">
-            <select name="project_id" id="reviewProject" aria-label="Proyecto"></select>
-          </div>
-          <textarea name="context_notes" placeholder="Contexto opcional: sector, normativa aplicable (RGPD, ENS...), criticidad, licencias que ya teneis..." maxlength="5000"></textarea>
-          <button>Evaluar</button>
+<main id="app" class="shell" style="display:none">
+  <nav class="sidenav" aria-label="Secciones">
+    <div class="navgroup"><span>Trabajo</span>
+      <a href="#/inicio" data-nav="inicio">Inicio</a>
+      <a href="#/tickets" data-nav="tickets">Tickets</a>
+      <a href="#/disenos" data-nav="disenos">Evaluar diseños</a>
+      <a href="#/aprobaciones" data-nav="aprobaciones">Aprobaciones <b class="count" id="navApprovals"></b></a>
+    </div>
+    <div class="navgroup"><span>Proyecto</span>
+      <a href="#/auditoria" data-nav="auditoria">Auditoría</a>
+      <a href="#/maquinas" data-nav="maquinas" id="navVms">Máquinas virtuales</a>
+      <a href="#/memoria" data-nav="memoria">Memoria del equipo</a>
+      <a href="#/actividad" data-nav="actividad">Actividad y gasto</a>
+    </div>
+    <div class="navgroup"><span>Equipo</span>
+      <a href="#/equipo" data-nav="equipo">Agentes</a>
+      <a href="#/integraciones" data-nav="integraciones">Integraciones</a>
+    </div>
+    <div class="navgroup admin-only"><span>Administración</span>
+      <a href="#/usuarios" data-nav="usuarios">Usuarios</a>
+      <a href="#/credenciales" data-nav="credenciales">Credenciales</a>
+      <a href="#/entorno" data-nav="entorno">Entorno</a>
+    </div>
+  </nav>
+
+  <div class="content">
+    <section id="noProjects" class="notice" style="display:none"><h2>Todavía no tienes ningún proyecto</h2><p style="margin:0" class="muted">Los tickets, la auditoría y la memoria van siempre dentro de un proyecto. Pide a un administrador que te asigne uno. Mientras tanto, ya puedes <a href="#/disenos">evaluar un diseño</a>.</p></section>
+
+    <!-- Inicio -->
+    <div class="view" data-view="inicio"><div id="home"></div></div>
+
+    <!-- Evaluar disenos (no depende de tener proyecto) -->
+    <div class="view" data-view="disenos" hidden>
+      <div class="view-head"><h1>Evaluar diseños</h1>
+        <p>Pega un diseño (texto, Markdown, Terraform, diagrama como código…). Cinco especialistas lo revisan en solo lectura (seguridad, coste, arquitectura, fiabilidad e infraestructura) y te devuelven un veredicto con lo que hay que corregir.</p></div>
+      <section id="reviewBox">
+        <details id="reviewFormBox"><summary>Nueva evaluación</summary>
+          <form class="rv-form" id="newReview">
+            <input name="title" placeholder="Nombre del diseño, p. ej. «Portal de clientes»" required maxlength="200">
+            <textarea name="content" class="design" placeholder="Describe o pega el diseño completo: componentes, flujos de datos, usuarios, requisitos…" required minlength="20" maxlength="100000"></textarea>
+            <div class="two">
+              <input name="budget_monthly" type="number" min="0" step="1" placeholder="Presupuesto mensual (opcional)">
+              <input name="currency" value="EUR" maxlength="3" aria-label="Moneda">
+              <select name="project_id" id="reviewProject" aria-label="Proyecto"></select>
+            </div>
+            <textarea name="context_notes" placeholder="Contexto opcional: sector, normativa (RGPD, ENS…), criticidad, licencias que ya tenéis…" maxlength="5000" style="min-height:60px"></textarea>
+            <div class="row" style="margin:0"><button>Evaluar</button><small>Tarda un par de minutos. Puedes seguir trabajando: la lista se actualiza sola.</small></div>
+          </form>
+        </details>
+        <div class="err" id="reviewError"></div>
+        <h3>Evaluaciones</h3>
+        <div id="reviewList"></div>
+      </section>
+    </div>
+
+    <!-- Agentes -->
+    <div class="view" data-view="equipo" hidden>
+      <div class="view-head"><h1>Agentes</h1><p>Quién forma tu equipo y de quién depende cada uno. Cada agente tiene un rol y trabaja en solo lectura salvo que apruebes una acción.</p></div>
+      <section><div id="team"></div><div class="row admin-only"><button class="secondary" id="newAgent">+ Agente</button></div></section>
+      <section class="admin-only">
+        <h2>Añadir un experto en una tecnología</h2>
+        <p class="muted" style="margin-top:0">Un experto solo lee la web en los dominios de sus fuentes oficiales, cita lo que consulta y sigue sus buenas prácticas.</p>
+        <form id="newExpert" style="display:grid;gap:8px;max-width:560px">
+          <input name="name" placeholder="Nombre (p. ej. Experto PostgreSQL)" required maxlength="100">
+          <input name="technology" placeholder="Tecnología (p. ej. PostgreSQL)" required maxlength="100">
+          <textarea name="sources" placeholder="Fuentes oficiales, una URL https por línea" required></textarea>
+          <label><input type="checkbox" name="web_search"> Puede además buscar en la web</label>
+          <div><button>Añadir experto</button></div>
         </form>
-      </details>
-      <div class="err" id="reviewError"></div>
-      <div id="reviewList"></div>
-      <div id="reviewDetail" style="margin-top:12px"></div>
-    </section>
+      </section>
+    </div>
+
+    <!-- Administracion (sin proyecto) -->
+    <div class="view" data-view="usuarios" hidden>
+      <div class="view-head"><h1>Usuarios</h1><p>Quién puede entrar. Los miembros solo ven los proyectos a los que los asignas (en «Ajustes del proyecto»); los administradores lo ven y configuran todo.</p></div>
+      <section>
+        <div id="users"></div>
+        <h3>Nuevo usuario</h3>
+        <form id="newUser" style="display:grid;gap:8px;max-width:420px">
+          <input name="username" placeholder="Usuario" required>
+          <input name="password" type="password" placeholder="Contraseña (mín. 12 caracteres)" minlength="12" autocomplete="new-password" required>
+          <select name="role"><option value="member">Miembro (trabaja con tickets)</option><option value="admin">Administrador (configura)</option></select>
+          <div><button>Crear usuario</button></div>
+        </form>
+      </section>
+    </div>
+    <div class="view" data-view="credenciales" hidden>
+      <div class="view-head"><h1>Credenciales</h1><p>Almacén cifrado. Los agentes reciben las credenciales como variables de entorno según proyecto, conector, agente y nivel; nunca las ven en el texto y se tapan en todo lo que escriben.</p></div>
+      <section id="vaultBox">
+        <div id="vaultStatus"></div>
+        <div id="vaultList"></div>
+        <div class="row"><button id="newSecret">+ Credencial</button></div>
+        <div id="vaultRequests"></div>
+        <details style="margin-top:8px"><summary>Registro de accesos</summary><div id="vaultAudit" style="max-height:240px;overflow:auto"></div></details>
+      </section>
+    </div>
+    <div class="view" data-view="entorno" hidden>
+      <div class="view-head"><h1>Entorno</h1><p>Cómo está arrancado el servidor. Solo lectura: se cambia con variables de entorno al arrancar (ver README).</p></div>
+      <section><div id="settings"></div></section>
+    </div>
+
     <div id="workArea">
-    <section id="approvalsBox" style="display:none;margin-bottom:16px;border-color:var(--warn)">
-      <h2>Aprobaciones pendientes</h2>
-      <p style="color:var(--muted);margin-top:0">Los agentes de este proyecto proponen acciones y esperan tu decision. Hasta que alguien las aprueba, solo leen.</p>
-      <div id="approvals"></div>
-    </section>
-    <section id="vmBox" style="display:none;margin-bottom:16px">
-      <h2>Maquinas virtuales de los agentes</h2>
-      <p style="color:var(--muted);margin-top:0" id="vmIntro"></p>
-      <div id="vmList"></div>
-      <details id="vmPolicyBox" style="margin-top:8px"><summary>Politica y conexion con Proxmox</summary>
-        <p style="color:var(--muted)">Lo que los agentes de este proyecto pueden pedir: plantillas permitidas (la credencial Proxmox se crea en el vault con tipo <code>proxmox</code>), el pool y la red aislada donde viven, cuotas y caducidad. Las plantillas de Windows piden aprobacion por defecto.</p>
-        <textarea id="vmPolicy" rows="16" spellcheck="false" style="width:100%;font-family:monospace"></textarea>
-        <div class="row" id="vmPolicyBtns"></div>
-        <div id="vmTest"></div>
-      </details>
-    </section>
-    <section id="auditBox">
-      <h2>Auditoria del proyecto</h2>
-      <div id="auditStatus"></div>
-      <details id="auditDetails" style="margin-top:8px"><summary>Hallazgos, inventario e informe</summary>
-        <div class="row"><select id="findSev"><option value="">Toda gravedad</option><option>critical</option><option>high</option><option>medium</option><option>low</option><option>info</option></select>
-          <select id="findState"><option value="open,accepted">Abiertos y aceptados</option><option value="">Todos</option><option value="fixed">Corregidos</option><option value="wont_fix">Descartados</option></select></div>
-        <div id="findings"></div>
-        <h3>Inventario</h3><div id="inventory"></div>
-        <h3>Informe del coordinador</h3><pre id="auditReport" style="white-space:pre-wrap;margin:0"></pre>
-      </details>
-    </section>
-    <section style="margin-top:16px">
-      <h2>Tickets</h2>
-      <form class="new" id="newTicket">
-        <input name="title" placeholder="Nuevo ticket: que hay que hacer" required maxlength="200">
-        <select name="priority">
-          <option value="low">Baja</option><option value="medium" selected>Media</option>
-          <option value="high">Alta</option><option value="urgent">Urgente</option>
-        </select>
-        <select name="assignee_id"></select>
-        <button>Crear</button>
-      </form>
-      <div class="err" id="error"></div>
-      <div class="board" id="board"></div>
-    </section>
-    <section id="detail"></section>
-    <section style="margin-top:16px">
-      <h2>Control</h2>
-      <div id="stats"></div>
-      <details class="admin-only" style="margin-top:8px"><summary>Registro de actividad</summary><div id="events" style="max-height:260px;overflow:auto"></div></details>
-    </section>
-    <section style="margin-top:16px">
-      <h2>Memoria y grafo del equipo</h2>
-      <p style="color:var(--muted);margin-top:0">Lo que el equipo aprende. Los agentes solo escriben en la memoria de su proyecto; lo que apruebas o devuelves ajusta la confianza de cada recuerdo.</p>
-      <div class="row"><input id="memQ" placeholder="Buscar en la memoria..." style="flex:1"><button class="secondary" id="memSearch">Buscar</button>
-        <label><input type="checkbox" id="memArchived"> ver archivados</label></div>
-      <div id="memory"></div>
-      <form class="new" id="newMemory" style="grid-template-columns:1fr 1fr 2fr auto">
-        <select name="kind"><option value="leccion">Leccion</option><option value="hecho">Hecho</option><option value="procedimiento">Procedimiento</option><option value="decision">Decision</option></select>
-        <select name="scope"><option value="project">Este proyecto</option><option value="global">Global (todos)</option></select>
-        <input name="title" placeholder="Titulo del recuerdo" required maxlength="200">
-        <button>Guardar</button>
-        <textarea name="body" placeholder="Detalle" style="grid-column:1/-1;min-height:50px"></textarea>
-      </form>
-      <h3>Grafo</h3>
-      <svg id="graph" viewBox="0 0 900 520" style="width:100%;background:var(--bg);border-radius:8px"></svg>
-      <div id="legend" style="color:var(--muted)"></div>
-    </section>
-    <section style="margin-top:16px">
-      <h2>Solicitudes de mejora de herramientas</h2>
-      <p style="color:var(--muted);margin-top:0">Lo que los expertos detectan sobre cada herramienta conectada. Si el conector tiene <code>config.improvements_webhook</code>, se envia ahi automaticamente.</p>
-      <div id="improvements"></div>
-    </section>
-    <section style="margin-top:16px">
-      <h2>Conectores</h2>
-      <p style="color:var(--muted);margin-top:0">Compartidos: los ven todos los proyectos. De proyecto: solo el proyecto elegido. El secreto es el <i>nombre</i> de una variable de entorno, nunca el valor.</p>
-      <div id="connectors"></div>
-      <form class="new admin-only" id="newConnector" style="grid-template-columns:1fr 1fr 1fr 1fr auto">
-        <input name="name" placeholder="Nombre (p. ej. BookStack)" required maxlength="100">
-        <input name="type" placeholder="Tipo (m365, bookstack...)" required maxlength="50">
-        <select name="scope"><option value="shared">Compartido (todos los proyectos)</option><option value="project">Solo este proyecto</option></select>
-        <input name="secret_env" placeholder="Variable del secreto (opcional)" pattern="[A-Z][A-Z0-9_]*">
-        <button>Anadir</button>
-      </form>
-    </section>
+      <!-- Tickets -->
+      <div class="view" data-view="tickets" hidden>
+        <div class="view-head"><h1>Tickets</h1><p>El trabajo que encargas a los agentes. Crea un ticket, asígnalo y pulsa «Ejecutar con el agente» dentro del ticket. Lo que hagan queda en <b>Revisión</b> hasta que tú lo apruebas.</p></div>
+        <section>
+          <form class="new" id="newTicket">
+            <input name="title" placeholder="¿Qué hay que hacer? p. ej. «Revisar las copias de seguridad del servidor de ficheros»" required maxlength="200">
+            <select name="priority" aria-label="Prioridad">
+              <option value="low">Prioridad baja</option><option value="medium" selected>Prioridad media</option>
+              <option value="high">Prioridad alta</option><option value="urgent">Urgente</option>
+            </select>
+            <select name="assignee_id" aria-label="Agente"></select>
+            <button>Crear ticket</button>
+          </form>
+          <div class="err" id="error"></div>
+        </section>
+        <section style="padding:12px"><div class="board" id="board"></div></section>
+      </div>
+
+      <!-- Aprobaciones -->
+      <div class="view" data-view="aprobaciones" hidden>
+        <div class="view-head"><h1>Aprobaciones</h1><p>Los agentes solo leen. Cuando uno quiere cambiar algo, te propone un plan y espera aquí tu decisión.</p></div>
+        <section id="approvalsBox"><div id="approvals"></div></section>
+      </div>
+
+      <!-- Auditoria -->
+      <div class="view" data-view="auditoria" hidden>
+        <div class="view-head"><h1>Auditoría</h1><p>Antes de trabajar en un proyecto nuevo, un equipo de auditores lo revisa en solo lectura: inventario, hallazgos con evidencia y lo que falta por verificar.</p></div>
+        <section id="auditBox">
+          <div id="auditStatus"></div>
+          <details id="auditDetails" style="margin-top:12px"><summary>Hallazgos, inventario e informe</summary>
+            <div class="row"><select id="findSev"><option value="">Toda gravedad</option><option>critical</option><option>high</option><option>medium</option><option>low</option><option>info</option></select>
+              <select id="findState"><option value="open,accepted">Abiertos y aceptados</option><option value="">Todos</option><option value="fixed">Corregidos</option><option value="wont_fix">Descartados</option></select></div>
+            <div id="findings"></div>
+            <h3>Inventario</h3><div id="inventory"></div>
+            <h3>Informe del coordinador</h3><pre id="auditReport" style="white-space:pre-wrap;margin:0"></pre>
+          </details>
+        </section>
+      </div>
+
+      <!-- Maquinas virtuales -->
+      <div class="view" data-view="maquinas" hidden>
+        <div class="view-head"><h1>Máquinas virtuales</h1><p>Máquinas de prueba que los agentes pueden pedir en Proxmox para este proyecto, con cuotas y caducidad.</p></div>
+        <p class="empty" id="vmEmpty">Las máquinas virtuales no están activadas en este proyecto.</p>
+        <section id="vmBox" style="display:none">
+          <p class="muted" style="margin-top:0" id="vmIntro"></p>
+          <div id="vmList"></div>
+          <details id="vmPolicyBox" style="margin-top:8px"><summary>Política y conexión con Proxmox</summary>
+            <p class="muted">Lo que los agentes de este proyecto pueden pedir: plantillas permitidas (la credencial Proxmox se crea en Credenciales con tipo <code>proxmox</code>), el pool y la red aislada donde viven, cuotas y caducidad. Las plantillas de Windows piden aprobación por defecto.</p>
+            <textarea id="vmPolicy" rows="16" spellcheck="false" style="font-family:monospace"></textarea>
+            <div class="row" id="vmPolicyBtns"></div>
+            <div id="vmTest"></div>
+          </details>
+        </section>
+      </div>
+
+      <!-- Memoria -->
+      <div class="view" data-view="memoria" hidden>
+        <div class="view-head"><h1>Memoria del equipo</h1><p>Lo que el equipo aprende. Los agentes solo escriben en la memoria de su proyecto; lo que apruebas o devuelves ajusta la confianza de cada recuerdo.</p></div>
+        <section>
+          <div class="row" style="margin-top:0"><input id="memQ" placeholder="Buscar en la memoria…" style="flex:1"><button class="secondary" id="memSearch">Buscar</button>
+            <label><input type="checkbox" id="memArchived"> ver archivados</label></div>
+          <div id="memory"></div>
+          <h3>Añadir un recuerdo</h3>
+          <form class="new" id="newMemory" style="grid-template-columns:1fr 1fr 2fr auto">
+            <select name="kind"><option value="leccion">Lección</option><option value="hecho">Hecho</option><option value="procedimiento">Procedimiento</option><option value="decision">Decisión</option></select>
+            <select name="scope"><option value="project">Este proyecto</option><option value="global">Global (todos)</option></select>
+            <input name="title" placeholder="Título del recuerdo" required maxlength="200">
+            <button>Guardar</button>
+            <textarea name="body" placeholder="Detalle" style="grid-column:1/-1;min-height:50px"></textarea>
+          </form>
+        </section>
+        <section>
+          <h2>Grafo</h2>
+          <svg id="graph" viewBox="0 0 900 520" style="width:100%;background:var(--soft);border-radius:8px"></svg>
+          <div id="legend" class="muted"></div>
+        </section>
+      </div>
+
+      <!-- Actividad -->
+      <div class="view" data-view="actividad" hidden>
+        <div class="view-head"><h1>Actividad y gasto</h1><p>Cuánto llevan gastado los agentes este mes frente a su presupuesto, y qué ha pasado últimamente.</p></div>
+        <section><div id="stats"></div></section>
+        <section class="admin-only"><h2>Registro de actividad</h2><div id="events" style="max-height:420px;overflow:auto"></div></section>
+      </div>
+
+      <!-- Integraciones -->
+      <div class="view" data-view="integraciones" hidden>
+        <div class="view-head"><h1>Integraciones</h1><p>Herramientas a las que se conectan los agentes (Microsoft 365, BookStack…). Las compartidas las ven todos los proyectos; las de proyecto, solo el proyecto elegido.</p></div>
+        <section>
+          <h2>Conectores</h2>
+          <div id="connectors"></div>
+          <form class="new admin-only" id="newConnector" style="grid-template-columns:1fr 1fr 1fr 1fr auto;margin-top:10px">
+            <input name="name" placeholder="Nombre (p. ej. BookStack)" required maxlength="100">
+            <input name="type" placeholder="Tipo (m365, bookstack…)" required maxlength="50">
+            <select name="scope"><option value="shared">Compartido (todos los proyectos)</option><option value="project">Solo este proyecto</option></select>
+            <input name="secret_env" placeholder="Variable del secreto (opcional)" pattern="[A-Z][A-Z0-9_]*">
+            <button>Añadir</button>
+          </form>
+          <p class="muted">El secreto es el <i>nombre</i> de una variable de entorno, nunca el valor.</p>
+        </section>
+        <section>
+          <h2>Solicitudes de mejora</h2>
+          <p class="muted" style="margin-top:0">Lo que los expertos detectan sobre cada herramienta conectada. Si el conector tiene <code>config.improvements_webhook</code>, se envía ahí automáticamente.</p>
+          <div id="improvements"></div>
+        </section>
+      </div>
     </div>
   </div>
 </main>
+<div id="scrim"></div>
+<aside class="drawer" id="ticketDrawer" aria-label="Detalle del ticket"><button class="secondary drawer-close" data-close>Cerrar</button><section id="detail"></section></aside>
+<aside class="drawer" id="reviewDrawer" aria-label="Detalle de la evaluación"><button class="secondary drawer-close" data-close>Cerrar</button><div id="reviewDetail"></div></aside>
+<div id="toast" role="status" aria-live="polite"></div>
 <script>
-const STATUS = { backlog: 'Backlog', todo: 'Por hacer', in_progress: 'En curso', review: 'Revision', done: 'Hecho', blocked: 'Bloqueado' };
-const DEPT = { direccion: 'Direccion y gestion', infraestructura: 'Infraestructura y sistemas', seguridad_soporte: 'Seguridad y soporte', expertos: 'Expertos en tecnologia', auditoria: 'Auditoria' };
+const STATUS = { backlog: 'Backlog', todo: 'Por hacer', in_progress: 'En curso', review: 'Revisión', done: 'Hecho', blocked: 'Bloqueado' };
+const DEPT = { direccion: 'Dirección y gestión', infraestructura: 'Infraestructura y sistemas', seguridad_soporte: 'Seguridad y soporte', expertos: 'Expertos en tecnología', auditoria: 'Auditoría' };
 const PRIO = { low: 'Baja', medium: 'Media', high: 'Alta', urgent: 'Urgente' };
 let agents = [], tickets = [], projects = [], connectors = [], improvements = [], projectId = localStorage.getItem('project') || 'general', openId = null;
 
@@ -252,7 +454,7 @@ async function api(path, opts = {}) {
   return data;
 }
 const agentName = (id) => (agents.find((a) => a.id === id) || {}).name || 'Sin asignar';
-function fail(e) { $('#error').textContent = e.message; }
+function fail(e) { $('#error').textContent = e.message; toast(e.message, 'bad'); }
 
 function renderTeam() {
   const root = $('#team'); root.replaceChildren();
@@ -293,28 +495,28 @@ function renderBoard() {
 async function openTicket(id) {
   openId = id;
   const t = await api('tickets/' + id);
-  const box = $('#detail'); box.style.display = 'block'; box.replaceChildren();
+  const box = $('#detail'); box.replaceChildren(); openDrawer('ticketDrawer');
   const assignee = el('select', { onchange: (e) => patch({ assignee_id: e.target.value || null }) },
     el('option', { value: '' }, 'Sin asignar'),
     ...agents.filter((a) => !a.retired_at || a.id === t.assignee_id).map((a) => el('option', { value: a.id, selected: a.id === t.assignee_id }, a.name)));
   const status = el('select', { onchange: (e) => patch({ status: e.target.value }) },
     ...Object.entries(STATUS).map(([k, v]) => el('option', { value: k, selected: k === t.status }, v)));
-  const comment = el('textarea', { placeholder: 'Anade un comentario o la decision de la persona...' });
+  const comment = el('textarea', { placeholder: 'Añade un comentario o tu decisión…' });
   box.append(
     el('h2', {}, 'Ticket'),
     el('h3', {}, t.title),
-    el('p', {}, t.description || '(sin descripcion)'),
+    el('p', {}, t.description || '(sin descripción)'),
     el('div', { class: 'row' }, 'Asignado a', assignee, 'Estado', status,
       ...(t.job ? [el('b', { style: 'color:var(--warn)' }, t.job.status === 'queued' ? 'En cola (posicion ' + t.queue_position + ')' : 'Ejecutando desde las ' + new Date(t.job.started_at).toLocaleTimeString()),
         el('button', { class: 'secondary', onclick: cancelIt }, 'Cancelar')]
         : [el('button', { onclick: runIt }, 'Ejecutar con el agente')])),
     ...(!t.job && t.last_failed_job && (!t.runs.length || t.last_failed_job.finished_at > t.runs[0].started_at)
       ? [el('p', { style: 'color:var(--bad)' }, (t.last_failed_job.status === 'cancelled' ? 'Cancelada. ' : 'No se pudo ejecutar: ') + (t.last_failed_job.error || ''))] : []),
-    el('div', { class: 'row' }, 'Fecha limite', el('input', { type: 'datetime-local', value: toLocalInput(t.due_at), onchange: (e) => patch({ due_at: e.target.value ? new Date(e.target.value).toISOString() : null }) }),
+    el('div', { class: 'row' }, 'Fecha límite', el('input', { type: 'datetime-local', value: toLocalInput(t.due_at), onchange: (e) => patch({ due_at: e.target.value ? new Date(e.target.value).toISOString() : null }) }),
       ...(t.sla_breached_at && t.status !== 'done' ? [el('b', { style: 'color:var(--bad)' }, 'SLA vencido')] : [])),
     ...approvalBox(t),
     ...(t.waiting_on.length ? [el('p', { style: 'color:var(--warn)' }, 'Esperando respuesta de: ' + t.waiting_on.map(agentName).join(', '))] : []),
-    ...(t.status === 'review' ? [el('div', { class: 'row' }, 'Tu valoracion ensena al sistema:',
+    ...(t.status === 'review' ? [el('div', { class: 'row' }, 'Tu valoración enseña al sistema:',
       el('button', { onclick: () => patch({ status: 'done' }) }, 'Aprobar (hecho)'),
       el('button', { class: 'secondary', onclick: () => patch({ status: 'todo' }) }, 'Rehacer'))] : []),
     ...(t.runs.length ? [el('details', {}, el('summary', {}, 'Ejecuciones (' + t.runs.length + ')'), ...t.runs.map((r) =>
@@ -386,7 +588,7 @@ function renderProjects() {
   const sel = $('#project'); sel.replaceChildren();
   for (const p of projects) sel.append(el('option', { value: p.id, selected: p.id === projectId }, p.name));
 }
-$('#project').addEventListener('change', (e) => { projectId = e.target.value; localStorage.setItem('project', projectId); $('#detail').style.display = 'none'; load().catch(fail); });
+$('#project').addEventListener('change', (e) => { projectId = e.target.value; localStorage.setItem('project', projectId); closeDrawers(); load().catch(fail); });
 $('#newProject').addEventListener('click', async () => {
   const name = prompt('Nombre del proyecto'); if (!name) return;
   try { const p = await api('projects', { method: 'POST', body: { name } }); projectId = p.id; localStorage.setItem('project', p.id); await load(); } catch (e) { fail(e); }
@@ -931,13 +1133,14 @@ function startLive() {
 function stopLive() { if (live) { live.close(); live = null; } }
 
 let me = null;
-function showLogin() { stopLive(); clearTimeout(rvTimer); rvOpen = null; me = null; $('#app').style.display = 'none'; $('#login').style.display = 'block'; document.querySelector('header').style.visibility = 'hidden'; }
+function showLogin() { stopLive(); clearTimeout(rvTimer); closeDrawers(); me = null; $('#app').style.display = 'none'; $('#login').style.display = 'block'; document.querySelector('header').style.visibility = 'hidden'; }
 async function showApp(user) {
   me = user; startLive(); document.body.classList.toggle('member', user.role !== 'admin'); const gopt = document.querySelector('#newMemory [name=scope] option[value=global]'); if (gopt) gopt.hidden = user.role !== 'admin';
   $('#login').style.display = 'none'; $('#app').style.display = ''; document.querySelector('header').style.visibility = '';
   $('#who').textContent = user.username + ' (' + (user.role === 'admin' ? 'admin' : 'miembro') + ')';
   await load();
   renderReviews().catch(failReview);
+  route();
 }
 $('#loginForm').addEventListener('submit', async (e) => {
   e.preventDefault(); $('#loginError').textContent = '';
@@ -974,9 +1177,9 @@ $('#newUser').addEventListener('submit', async (e) => {
 
 // ---- Evaluacion de disenos
 const RV_VERDICT = { approve: 'Aprobado', approve_with_changes: 'Aprobado con cambios', reject: 'Rechazado' };
-const RV_SEV = { critical: 'Critico', high: 'Alto', medium: 'Medio', low: 'Bajo', info: 'Info' };
+const RV_SEV = { critical: 'Crítico', high: 'Alto', medium: 'Medio', low: 'Bajo', info: 'Info' };
 const RV_DIM = { security: 'Seguridad', cost: 'Coste y precio', architecture: 'Arquitectura', reliability: 'Fiabilidad y continuidad', infrastructure: 'Infraestructura y redes' };
-const RV_SOURCE = { heuristic: 'regla automatica', rule: 'regla de presupuesto' };
+const RV_SOURCE = { heuristic: 'regla automática', rule: 'regla de presupuesto' };
 let rvTimer = null, rvOpen = null;
 // Barra de puntuacion: aqui mas es mejor (la bar() de gasto pinta en rojo lo alto).
 const rvBar = (score) => el('div', { style: 'background:var(--line);border-radius:4px;height:6px;margin-top:4px' }, el('div', { style: `height:6px;border-radius:4px;width:${score ?? 0}%;background:${score == null ? 'var(--muted)' : score >= 80 ? 'var(--ok)' : score >= 50 ? 'var(--warn)' : 'var(--bad)'}` }));
@@ -986,14 +1189,14 @@ async function renderReviews() {
   if (!me) return;
   const sel = $('#reviewProject');
   if (!sel.dataset.filled || sel.dataset.count !== String(projects.length)) {
-    sel.replaceChildren(el('option', { value: '' }, 'Sin proyecto (solo yo y los administradores)'),
+    sel.replaceChildren(el('option', { value: '' }, 'Sin proyecto (solo tú y los administradores)'),
       ...projects.map((p) => el('option', { value: p.id }, p.name)));
     sel.dataset.filled = '1'; sel.dataset.count = String(projects.length);
   }
   const list = await api('reviews');
   const box = $('#reviewList'); box.replaceChildren();
   for (const r of list) {
-    const badge = r.status === 'running' ? el('span', { class: 'rv-badge' }, 'Evaluando...')
+    const badge = r.status === 'running' ? el('span', { class: 'rv-badge' }, 'Evaluando…')
       : r.status === 'failed' ? el('span', { class: 'rv-badge reject' }, 'Fallida')
       : el('span', { class: 'rv-badge ' + r.verdict }, RV_VERDICT[r.verdict]);
     box.append(el('div', { class: 'rv-item', onclick: () => showReview(r.id).catch(failReview) }, badge, r.title,
@@ -1004,26 +1207,26 @@ async function renderReviews() {
     rvTimer = setTimeout(async () => { if (!me) return; await renderReviews().catch(() => {}); if (rvOpen) await showReview(rvOpen).catch(() => {}); }, 2500);
   }
 }
-function failReview(e) { $('#reviewError').textContent = e.message; }
+function failReview(e) { $('#reviewError').textContent = e.message; toast(e.message, 'bad'); }
 
 async function showReview(id) {
   rvOpen = id;
   const r = await api('reviews/' + id);
-  const box = $('#reviewDetail'); box.replaceChildren();
+  const box = $('#reviewDetail'); box.replaceChildren(); openDrawer('reviewDrawer');
   const project = projects.find((p) => p.id === r.project_id);
   box.append(el('h3', { style: 'margin:0 0 6px' }, r.title),
     el('div', { style: 'color:var(--muted)' }, 'Lanzada por ' + r.created_by + (project ? ' · proyecto ' + project.name : '')));
-  if (r.status === 'running') box.append(el('p', {}, 'Los especialistas estan revisando el diseno...'));
+  if (r.status === 'running') box.append(el('p', {}, 'Los especialistas están revisando el diseño…'));
   if (r.status === 'failed') box.append(el('p', { class: 'err' }, r.summary));
   if (r.verdict) {
     box.append(el('div', { class: 'row' }, el('span', { class: 'rv-badge ' + r.verdict }, RV_VERDICT[r.verdict]),
       r.overall_score == null ? '' : el('b', {}, r.overall_score + '/100'),
       el('a', { href: '/api/reviews/' + r.id + '/report.md', target: '_blank', rel: 'noopener' }, 'Informe en Markdown')));
   }
-  if (r.incomplete) box.append(el('p', { class: 'err' }, 'Alguna dimension no se pudo evaluar; el veredicto es provisional.'));
+  if (r.incomplete) box.append(el('p', { class: 'err' }, 'Alguna dimensión no se pudo evaluar; el veredicto es provisional.'));
   if (r.summary && r.status === 'completed') {
     box.append(el('p', {}, r.summary));
-    if (r.summary_source === 'fallback') box.append(el('p', { style: 'color:var(--muted)' }, 'Resumen automatico: el IT Manager no pudo redactarlo (' + r.summary_error + ').'));
+    if (r.summary_source === 'fallback') box.append(el('p', { style: 'color:var(--muted)' }, 'Resumen automático: el IT Manager no pudo redactarlo (' + r.summary_error + ').'));
   }
   const scores = el('div', { class: 'rv-scores' });
   for (const d of r.dimensions) {
@@ -1035,9 +1238,9 @@ async function showReview(id) {
   if (r.cost) {
     const c = r.cost;
     box.append(el('h3', {}, 'Coste estimado'),
-      el('p', {}, rvMoney(c.monthly_low, c.currency) + ' - ' + rvMoney(c.monthly_high, c.currency) + ' al mes (confianza ' + c.confidence + ')' +
+      el('p', {}, rvMoney(c.monthly_low, c.currency) + ' - ' + rvMoney(c.monthly_high, c.currency) + ' al mes (confianza ' + ({ low: 'baja', medium: 'media', high: 'alta' }[c.confidence] || c.confidence) + ')' +
         (r.budget_monthly != null ? ' · presupuesto ' + rvMoney(r.budget_monthly, r.currency) : '')));
-    for (const [title, items] of [['Supuestos', c.assumptions], ['Lo que mas pesa', c.drivers], ['Posibles ahorros', c.savings]]) {
+    for (const [title, items] of [['Supuestos', c.assumptions], ['Lo que más pesa', c.drivers], ['Posibles ahorros', c.savings]]) {
       if (items.length) box.append(el('strong', {}, title), el('ul', { style: 'margin:4px 0;padding-left:18px' }, ...items.map((i) => el('li', {}, i))));
     }
   }
@@ -1049,7 +1252,7 @@ async function showReview(id) {
     box.append(el('div', { class: 'rv-finding' },
       el('span', { class: 'rv-badge ' + f.severity }, RV_SEV[f.severity]), ' ', el('b', {}, f.title), ' ',
       el('span', { class: 'rv-tag' }, RV_DIM[f.dimension]), ' ', f.source !== 'agent' ? el('span', { class: 'rv-tag' }, RV_SOURCE[f.source]) : '',
-      f.detail ? el('p', {}, f.detail) : '', f.recommendation ? el('p', { class: 'rec' }, 'Recomendacion: ' + f.recommendation) : ''));
+      f.detail ? el('p', {}, f.detail) : '', f.recommendation ? el('p', { class: 'rec' }, 'Recomendación: ' + f.recommendation) : ''));
   }
 }
 
@@ -1065,6 +1268,140 @@ $('#newReview').addEventListener('submit', async (e) => {
     await renderReviews(); await showReview(r.id);
   } catch (err) { failReview(err); }
 });
+
+// ---- Estructura del panel: vistas, cajones laterales, avisos e inicio
+function toast(msg, kind = '') {
+  const t = $('#toast'); t.textContent = msg; t.className = 'show ' + kind;
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => { t.className = ''; }, kind === 'bad' ? 6000 : 3000);
+}
+function openDrawer(id) {
+  document.querySelectorAll('.drawer').forEach((d) => d.classList.toggle('open', d.id === id));
+  document.getElementById('scrim').classList.add('open');
+}
+function closeDrawers() {
+  document.querySelectorAll('.drawer.open').forEach((d) => d.classList.remove('open'));
+  document.getElementById('scrim').classList.remove('open');
+  openId = null; rvOpen = null;
+}
+document.getElementById('scrim').addEventListener('click', closeDrawers);
+document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeDrawers));
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !document.querySelector('dialog[open]')) closeDrawers(); });
+document.querySelectorAll('.usermenu').forEach((m) => m.querySelector('.menu').addEventListener('click', () => { m.open = false; }));
+
+const ADMIN_VIEWS = new Set(['usuarios', 'credenciales', 'entorno']);
+let currentView = 'inicio';
+function go(view) { if (location.hash === '#/' + view) route(); else location.hash = '#/' + view; }
+function route() {
+  const names = [...document.querySelectorAll('.view')].map((v) => v.dataset.view);
+  let name = (location.hash.match(/^#\/([\w-]+)/) || [])[1] || 'inicio';
+  if (!names.includes(name) || (ADMIN_VIEWS.has(name) && (!me || me.role !== 'admin'))) name = 'inicio';
+  currentView = name;
+  document.querySelectorAll('.view').forEach((v) => { v.hidden = v.dataset.view !== name; });
+  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === name));
+  syncNav();
+  if (name === 'inicio') renderHome().catch(() => {});
+  if (name === 'disenos') renderReviews().catch(failReview);
+  window.scrollTo(0, 0);
+}
+window.addEventListener('hashchange', route);
+
+// Contador de aprobaciones y visibilidad de "Maquinas virtuales", siguiendo lo que pintan sus funciones.
+function syncNav() {
+  const n = $('#approvals').children.length;
+  $('#navApprovals').textContent = n ? String(n) : '';
+  const vmOn = $('#vmBox').style.display !== 'none';
+  $('#navVms').hidden = !vmOn;
+  $('#vmEmpty').hidden = vmOn;
+}
+new MutationObserver(syncNav).observe(document.getElementById('approvals'), { childList: true });
+new MutationObserver(syncNav).observe(document.getElementById('vmBox'), { attributes: true, attributeFilter: ['style'] });
+
+// load() la llaman muchas acciones y los avisos en vivo: tras cada carga se refresca el inicio si esta a la vista.
+const loadBase = load;
+load = async function () {
+  const r = await loadBase();
+  if (currentView === 'inicio') renderHome().catch(() => {});
+  return r;
+};
+
+const AUDIT_LABEL = { pending: 'Sin auditar', in_progress: 'En curso', completed: 'Auditado', waived: 'Eximido' };
+async function renderHome() {
+  if (!me) return;
+  const box = $('#home'); const admin = me.role === 'admin';
+  const [approvals, audit, reviews] = await Promise.all([
+    projectId ? api('approvals?status=pending&project_id=' + projectId).catch(() => []) : [],
+    projectId ? api('projects/' + projectId + '/audit').catch(() => null) : null,
+    api('reviews').catch(() => []),
+  ]);
+  const project = projects.find((p) => p.id === projectId);
+  const count = (st) => tickets.filter((t) => st.includes(t.status)).length;
+  const nodes = [];
+
+  nodes.push(el('div', { class: 'hello' }, el('h1', {}, 'Hola, ' + me.username),
+    el('p', { class: 'muted', style: 'margin:0;max-width:720px' }, 'Teamit es tu equipo de IT formado por agentes de IA. Tú encargas el trabajo y decides; ellos investigan, proponen y solo cambian algo cuando lo apruebas.' + (project ? ' Estás en el proyecto «' + project.name + '».' : ''))));
+
+  if (project && audit && audit.project.audit_status === 'pending') {
+    nodes.push(el('div', { class: 'banner' }, el('b', {}, 'Este proyecto está sin auditar. '),
+      'Los agentes no trabajarán en tickets normales hasta completar la auditoría inicial (o eximirla con un motivo). ',
+      el('a', { href: '#/auditoria' }, 'Ir a la auditoría →')));
+  }
+
+  const action = (title, text, onclick, primary = false) => el('button', { class: 'action' + (primary ? ' primary' : ''), onclick }, el('b', {}, title), el('span', {}, text));
+  const actions = el('div', { class: 'actions' });
+  if (project) {
+    actions.append(action('Encargar un trabajo', 'Crea un ticket y asígnalo a un agente del equipo.', () => { go('tickets'); setTimeout(() => document.querySelector('#newTicket [name=title]').focus(), 50); }, true));
+  } else if (admin) {
+    actions.append(action('Crear tu primer proyecto', 'Todo el trabajo va dentro de un proyecto (un cliente, una sede, un sistema).', () => $('#newProject').click(), true));
+  }
+  actions.append(action('Evaluar un diseño', 'Seguridad, coste y arquitectura de una propuesta, con veredicto.', () => { go('disenos'); $('#reviewFormBox').open = true; setTimeout(() => document.querySelector('#newReview [name=title]').focus(), 50); }));
+  if (project) actions.append(action('Revisar aprobaciones' + (approvals.length ? ' (' + approvals.length + ')' : ''), approvals.length ? 'Hay acciones esperando tu decisión.' : 'Nada pendiente ahora mismo.', () => go('aprobaciones')));
+  nodes.push(actions);
+
+  if (project) {
+    const tile = (n, label, view, cls = '') => el('div', { class: 'tile ' + (n ? cls : ''), onclick: () => go(view) }, el('b', {}, String(n)), el('span', {}, label));
+    nodes.push(el('h2', {}, 'Estado del proyecto'));
+    nodes.push(el('div', { class: 'tiles' },
+      tile(count(['todo', 'in_progress']), 'En marcha', 'tickets'),
+      tile(count(['review']), 'Esperan tu revisión', 'tickets', 'warn'),
+      tile(count(['blocked']), 'Bloqueados', 'tickets', 'alert'),
+      tile(approvals.length, 'Aprobaciones pendientes', 'aprobaciones', 'warn'),
+      el('div', { class: 'tile', onclick: () => go('auditoria') }, el('b', { style: 'font-size:16px;padding:6px 0' }, audit ? AUDIT_LABEL[audit.project.audit_status] : '—'), el('span', {}, 'Auditoría'))));
+
+    const attention = tickets.filter((t) => t.status === 'review' || t.status === 'blocked').slice(0, 6);
+    const att = el('section', {}, el('h2', {}, 'Necesita tu atención'));
+    if (!attention.length) att.append(el('p', { class: 'empty', style: 'padding:6px 0;text-align:left' }, tickets.length ? 'Nada pendiente de ti. Los tickets que los agentes terminen aparecerán aquí para que los apruebes.' : 'Todavía no hay tickets en este proyecto.'));
+    for (const t of attention) {
+      att.append(el('div', { class: 'list-item', onclick: () => openTicket(t.id) },
+        el('span', { class: 'rv-badge ' + (t.status === 'blocked' ? 'reject' : 'approve_with_changes') }, STATUS[t.status]),
+        el('span', { class: 'li-title' }, t.title), el('small', {}, agentName(t.assignee_id))));
+    }
+    nodes.push(att);
+  }
+
+  if (reviews.length) {
+    const rv = el('section', {}, el('h2', {}, 'Últimas evaluaciones de diseños'));
+    for (const r of reviews.slice(0, 4)) {
+      rv.append(el('div', { class: 'list-item', onclick: () => { go('disenos'); showReview(r.id).catch(failReview); } },
+        r.status === 'running' ? el('span', { class: 'rv-badge' }, 'Evaluando…') : r.status === 'failed' ? el('span', { class: 'rv-badge reject' }, 'Fallida') : el('span', { class: 'rv-badge ' + r.verdict }, RV_VERDICT[r.verdict]),
+        el('span', { class: 'li-title' }, r.title), el('small', {}, r.overall_score == null ? '' : r.overall_score + '/100')));
+    }
+    nodes.push(rv);
+  }
+
+  if (admin) {
+    const done = { project: projects.length > 0, audit: !!audit && ['completed', 'waived'].includes(audit.project.audit_status), ticket: tickets.length > 0 };
+    if (!done.project || !done.audit || !done.ticket) {
+      const step = (ok, text, view) => el('div', { class: 'step' + (ok ? ' done' : '') }, ok ? text : el('a', { href: '#/' + view }, text));
+      nodes.push(el('section', {}, el('h2', {}, 'Primeros pasos'),
+        el('div', { class: 'steps' },
+          el('div', { class: 'step' + (done.project ? ' done' : '') }, 'Crea un proyecto (menú «⋯» junto al selector de proyecto)'),
+          step(done.audit, 'Audita el proyecto o exímelo con un motivo', 'auditoria'),
+          step(false, 'Da acceso a tu equipo (Usuarios y «Ajustes del proyecto»)', 'usuarios'),
+          step(done.ticket, 'Encarga el primer trabajo a un agente', 'tickets'))));
+    }
+  }
+  box.replaceChildren(...nodes);
+}
 
 (async () => {
   try { const r = await api('auth/me'); await showApp(r.user); await renderUsers(); } catch { showLogin(); }
