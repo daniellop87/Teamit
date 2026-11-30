@@ -78,11 +78,19 @@ export function monthStart(now = Date.now()) {
 /** Gasto del mes: de un agente (incluye a sus subagentes), de un proyecto, o total. */
 export function monthSpend(db, { agentId = null, projectId = null } = {}, now = Date.now()) {
   const since = monthStart(now);
+  // Las evaluaciones de disenos (review_costs) gastan igual que los tickets: cuentan para el mismo presupuesto.
   if (agentId) {
     return Number(
       db
         .prepare(
           `SELECT COALESCE(SUM(cost_usd), 0) AS c FROM runs
+           WHERE started_at >= ? AND (agent_id = ? OR agent_id IN (SELECT id FROM agents WHERE created_by = ?))`,
+        )
+        .get(since, agentId, agentId).c,
+    ) + Number(
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(cost_usd), 0) AS c FROM review_costs
            WHERE started_at >= ? AND (agent_id = ? OR agent_id IN (SELECT id FROM agents WHERE created_by = ?))`,
         )
         .get(since, agentId, agentId).c,
@@ -96,9 +104,17 @@ export function monthSpend(db, { agentId = null, projectId = null } = {}, now = 
            WHERE r.started_at >= ? AND t.project_id = ?`,
         )
         .get(since, projectId).c,
+    ) + Number(
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(c.cost_usd), 0) AS c FROM review_costs c JOIN design_reviews d ON d.id = c.review_id
+           WHERE c.started_at >= ? AND d.project_id = ?`,
+        )
+        .get(since, projectId).c,
     );
   }
-  return Number(db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS c FROM runs WHERE started_at >= ?').get(since).c);
+  return Number(db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS c FROM runs WHERE started_at >= ?').get(since).c)
+    + Number(db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS c FROM review_costs WHERE started_at >= ?').get(since).c);
 }
 
 /**

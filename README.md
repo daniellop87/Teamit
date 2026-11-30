@@ -131,6 +131,27 @@ Los agentes pueden **crear y usar máquinas Linux o Windows en tu Proxmox** cuan
 - Cada ejecución guarda su modo (`plan`/`act`) y la aprobación usada; el registro de actividad anota quién aprobó qué plan.
 - **Cambio importante**: `TEAMIT_PERMISSION_MODE` ya no se usa. Antes un valor distinto de `plan` daba permisos a todos los agentes; ahora solo se actúa con aprobación y en proyectos que lo permitan.
 
+### Evaluación de diseños
+
+Pega cualquier diseño (texto, Markdown, Terraform, diagrama como código…) y cinco especialistas lo revisan en paralelo, en solo lectura:
+
+| Dimensión | Agente | Peso |
+| --- | --- | --- |
+| Seguridad (identidad, cifrado, superficie de ataque, STRIDE, cumplimiento) | Analista de Seguridad | 30 |
+| Arquitectura (requisitos, acoplamiento, escalabilidad, lock-in) | Arquitecto | 25 |
+| Coste y precio (rango mensual con supuestos, TCO, ahorros, presupuesto) | FinOps | 15 |
+| Fiabilidad y continuidad (SPOF, backups, RTO/RPO, monitorización) | Backups y Monitorización | 15 |
+| Infraestructura y redes (SO, dimensionado, red, identidad, IaC) | Sysadmin | 15 |
+
+Arquitecto y FinOps se crean solos al arrancar (cuelgan del IT Manager), igual que el equipo de auditoría.
+
+1. **Escáner de reglas** (sin modelo): servicios de administración abiertos a internet, credenciales por defecto, secretos en claro, protocolos sin cifrar, software sin soporte, puntos únicos de fallo y ausencias (copias, monitorización, identidad, cifrado, costes). Respeta negaciones como "no se expone SSH".
+2. **Agentes especialistas**: cada uno recibe su lista de comprobaciones y los hallazgos automáticos de su dimensión, y devuelve un JSON validado (como mucho 8 hallazgos, sin repetir los de otras dimensiones). El de coste da un rango mensual con supuestos; no consulta precios en vivo. Si un agente falla o no devuelve JSON válido, su dimensión queda "no evaluada".
+3. **Veredicto determinista** (no lo decide ningún modelo): un hallazgo crítico limita su dimensión a 40 puntos y uno alto a 70. **Rechazado** con cualquier crítico o menos de 50 puntos; **Aprobado con cambios** con cualquier alto, menos de 80 o evaluación incompleta; **Aprobado** en el resto. Si el coste supera el presupuesto indicado, se añade un hallazgo.
+4. **Resumen ejecutivo** del IT Manager (si no puede redactarlo, se genera uno automático y se guarda el motivo) e **informe Markdown** sin título repetido ni líneas separadoras, listo para BookStack.
+
+Seguridad y gasto: los agentes van siempre en modo `plan`, sin herramientas y desde una carpeta vacía (`.teamit-review` dentro de `TEAMIT_WORKDIR`), así que no ven el repositorio ni los datos del servidor; con `TEAMIT_SANDBOX` activo corren además en contenedor. El diseño se les entrega como datos dentro de un delimitador aleatorio por prompt. Cada llamada respeta el presupuesto del agente, del proyecto y el global, y su gasto cuenta en esos mismos presupuestos (`review_costs`). Una evaluación la ven los administradores, su autor y los miembros de su proyecto (si se asigna a uno); para el resto no existe (404). Máximo 2 evaluaciones simultáneas; cada una son 6 llamadas al modelo.
+
 ### Permisos por proyecto
 
 Los administradores ven y gestionan todo. Un **miembro** solo ve y trabaja en los proyectos en los que está asignado (rol `member` o `manager`); lo demás responde como si no existiera (404), incluidos tickets, memoria, conectores de proyecto, mejoras, hallazgos, inventario, trabajos, aprobaciones, grafo, estadísticas y los avisos en vivo. Los **conectores compartidos**, los **agentes**, los **expertos** y la **memoria global** son visibles para todos (solo un administrador cambia lo global). El **responsable** (`manager`) además aprueba o rechaza las acciones de los agentes. Un usuario nuevo no ve ningún proyecto hasta que se le asigna uno (desde el editor del proyecto o al crearlo); al actualizar, los miembros que ya existían conservan el acceso a los proyectos que ya existían.
@@ -187,6 +208,8 @@ TEAMIT_RUNTIME=claude npm start
 | `TEAMIT_AUDIT_MAX_AGE_DAYS` | `180` | Días tras los que una auditoría se considera caducada. |
 | `TEAMIT_BUDGET_USD_MONTH` | sin límite | Presupuesto mensual global en USD. |
 | `TEAMIT_RUN_MAX_USD` | `1` | Tope de gasto por ejecución (se reduce si queda menos presupuesto). |
+| `TEAMIT_REVIEW_CALL_MAX_USD` | `1` | Tope de gasto por llamada de la evaluación de diseños (6 llamadas por evaluación). |
+| `TEAMIT_REVIEW_MODEL` | modelo por defecto | Modelo para la evaluación de diseños. |
 | `TEAMIT_MODEL_HAIKU` / `_SONNET` / `_OPUS` | alias del mismo nombre | Modelo real que usa cada nivel. |
 | `TEAMIT_MAX_SUBAGENTS` / `TEAMIT_MAX_SUBAGENTS_TOTAL` | `3` / `15` | Subagentes activos por creador / en total. |
 | `TEAMIT_COOKIE_SECURE` | desactivado | Con `1`, la cookie de sesión solo viaja por HTTPS. |
@@ -280,6 +303,15 @@ Los tickets aceptan `due_at` al crearse y editarse (`null` la quita) y devuelven
 | `GET /api/backup` | Descarga una copia de la base (solo admin). |
 | `GET /api/health` | Comprobación de salud, sin sesión. |
 
+### Evaluación de diseños
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `POST /api/reviews` | Lanza una evaluación (`title`, `content`, opcionales `project_id`, `budget_monthly`, `currency`, `context_notes`). Responde 202 y trabaja en segundo plano. |
+| `GET /api/reviews` | Evaluaciones visibles para quien pregunta. |
+| `GET /api/reviews/:id` | Detalle: dimensiones, hallazgos, coste estimado, veredicto y gasto en modelos. |
+| `GET /api/reviews/:id/report.md` | Informe en Markdown. |
+
 ### Auditoría
 
 | Método y ruta | Descripción |
@@ -313,3 +345,4 @@ SQLite con migraciones SQL versionadas en `migrations/`, escritas en SQL estánd
 ## Siguientes pasos
 
 1. Integraciones: Microsoft 365, BookStack, el conector de Gestión.
+2. Evaluación de diseños: aceptar imágenes y PDF, comparar alternativas, y convertir hallazgos en tickets como ya hace la auditoría.

@@ -23,6 +23,7 @@ import { VaultError } from './vault/vault.js';
 import { ApprovalError } from './approvals.js';
 import { AuditError, assertCanClose, publicProject } from './audit.js';
 import { auditApi } from './api_audit.js';
+import { reviewsApi } from './api_reviews.js';
 import { backupName, backupTo } from './backups.js';
 import { logEvent } from './events.js';
 import { slaHours } from './runner.js';
@@ -303,6 +304,7 @@ export function createApp({
       const helpers = { send, readJson, HttpError, jobs };
       if (await learningApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await auditApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      if (await reviewsApi({ db, runtime, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await vmsApi({ db, vault, vms, req, res, url, user, parts, h: helpers, access })) return undefined;
     }

@@ -43,6 +43,22 @@
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
   .err { color: var(--bad); }
   body.member .admin-only { display: none !important; }
+  .rv-form { display: grid; gap: 8px; margin: 8px 0 14px; }
+  .rv-form .two { display: grid; grid-template-columns: 1fr 90px 1fr; gap: 8px; }
+  @media (max-width: 700px) { .rv-form .two { grid-template-columns: 1fr; } }
+  .rv-form textarea.design { min-height: 180px; font-family: ui-monospace, monospace; font-size: 13px; width: 100%; }
+  .rv-item { display: flex; gap: 8px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 6px; cursor: pointer; }
+  .rv-item:hover { border-color: var(--accent); }
+  .rv-badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; color: #fff; background: var(--muted); white-space: nowrap; }
+  .rv-badge.approve, .rv-badge.low { background: var(--ok); } .rv-badge.low { background: #3b82c4; }
+  .rv-badge.approve_with_changes, .rv-badge.medium { background: var(--warn); }
+  .rv-badge.reject, .rv-badge.critical { background: var(--bad); } .rv-badge.high { background: #e8590c; }
+  .rv-scores { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 10px 0; }
+  .rv-score { background: var(--bg); border-radius: 8px; padding: 8px; }
+  .rv-score b { font-size: 22px; } .rv-score small { display: block; color: var(--muted); }
+  .rv-finding { border-top: 1px solid var(--line); padding: 8px 0; }
+  .rv-finding p { margin: 4px 0; } .rv-finding .rec { color: var(--muted); }
+  .rv-tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 8px; padding: 0 6px; }
 </style>
 </head>
 <body>
@@ -108,6 +124,26 @@
   </div>
   <div style="min-width:0">
     <section id="noProjects" style="display:none"><h2>Sin proyectos</h2><p>No tienes acceso a ningun proyecto todavia. Pide a un administrador que te asigne uno.</p></section>
+    <section id="reviewBox" style="margin-bottom:16px">
+      <h2>Evaluar un diseno</h2>
+      <p style="color:var(--muted);margin-top:0">Pega un diseno (texto, Markdown, Terraform, diagrama como codigo...). Cinco especialistas lo revisan en solo lectura: seguridad, coste, arquitectura, fiabilidad e infraestructura. El veredicto lo calcula el codigo, no un modelo.</p>
+      <details id="reviewFormBox"><summary>Nueva evaluacion</summary>
+        <form class="rv-form" id="newReview">
+          <input name="title" placeholder="Nombre del diseno" required maxlength="200">
+          <textarea name="content" class="design" placeholder="Describe o pega el diseno completo: componentes, flujos de datos, usuarios, requisitos..." required minlength="20" maxlength="100000"></textarea>
+          <div class="two">
+            <input name="budget_monthly" type="number" min="0" step="1" placeholder="Presupuesto mensual (opcional)">
+            <input name="currency" value="EUR" maxlength="3" aria-label="Moneda">
+            <select name="project_id" id="reviewProject" aria-label="Proyecto"></select>
+          </div>
+          <textarea name="context_notes" placeholder="Contexto opcional: sector, normativa aplicable (RGPD, ENS...), criticidad, licencias que ya teneis..." maxlength="5000"></textarea>
+          <button>Evaluar</button>
+        </form>
+      </details>
+      <div class="err" id="reviewError"></div>
+      <div id="reviewList"></div>
+      <div id="reviewDetail" style="margin-top:12px"></div>
+    </section>
     <div id="workArea">
     <section id="approvalsBox" style="display:none;margin-bottom:16px;border-color:var(--warn)">
       <h2>Aprobaciones pendientes</h2>
@@ -895,12 +931,13 @@ function startLive() {
 function stopLive() { if (live) { live.close(); live = null; } }
 
 let me = null;
-function showLogin() { stopLive(); me = null; $('#app').style.display = 'none'; $('#login').style.display = 'block'; document.querySelector('header').style.visibility = 'hidden'; }
+function showLogin() { stopLive(); clearTimeout(rvTimer); rvOpen = null; me = null; $('#app').style.display = 'none'; $('#login').style.display = 'block'; document.querySelector('header').style.visibility = 'hidden'; }
 async function showApp(user) {
   me = user; startLive(); document.body.classList.toggle('member', user.role !== 'admin'); const gopt = document.querySelector('#newMemory [name=scope] option[value=global]'); if (gopt) gopt.hidden = user.role !== 'admin';
   $('#login').style.display = 'none'; $('#app').style.display = ''; document.querySelector('header').style.visibility = '';
   $('#who').textContent = user.username + ' (' + (user.role === 'admin' ? 'admin' : 'miembro') + ')';
   await load();
+  renderReviews().catch(failReview);
 }
 $('#loginForm').addEventListener('submit', async (e) => {
   e.preventDefault(); $('#loginError').textContent = '';
@@ -933,6 +970,100 @@ $('#newUser').addEventListener('submit', async (e) => {
   e.preventDefault(); $('#error').textContent = '';
   const f = new FormData(e.target);
   try { await api('users', { method: 'POST', body: { username: f.get('username'), password: f.get('password'), role: f.get('role') } }); e.target.reset(); await renderUsers(); } catch (err) { fail(err); }
+});
+
+// ---- Evaluacion de disenos
+const RV_VERDICT = { approve: 'Aprobado', approve_with_changes: 'Aprobado con cambios', reject: 'Rechazado' };
+const RV_SEV = { critical: 'Critico', high: 'Alto', medium: 'Medio', low: 'Bajo', info: 'Info' };
+const RV_DIM = { security: 'Seguridad', cost: 'Coste y precio', architecture: 'Arquitectura', reliability: 'Fiabilidad y continuidad', infrastructure: 'Infraestructura y redes' };
+const RV_SOURCE = { heuristic: 'regla automatica', rule: 'regla de presupuesto' };
+let rvTimer = null, rvOpen = null;
+// Barra de puntuacion: aqui mas es mejor (la bar() de gasto pinta en rojo lo alto).
+const rvBar = (score) => el('div', { style: 'background:var(--line);border-radius:4px;height:6px;margin-top:4px' }, el('div', { style: `height:6px;border-radius:4px;width:${score ?? 0}%;background:${score == null ? 'var(--muted)' : score >= 80 ? 'var(--ok)' : score >= 50 ? 'var(--warn)' : 'var(--bad)'}` }));
+const rvMoney = (n, cur) => { try { return new Intl.NumberFormat('es-ES', { style: 'currency', currency: cur, maximumFractionDigits: 0 }).format(n); } catch { return n + ' ' + cur; } };
+
+async function renderReviews() {
+  if (!me) return;
+  const sel = $('#reviewProject');
+  if (!sel.dataset.filled || sel.dataset.count !== String(projects.length)) {
+    sel.replaceChildren(el('option', { value: '' }, 'Sin proyecto (solo yo y los administradores)'),
+      ...projects.map((p) => el('option', { value: p.id }, p.name)));
+    sel.dataset.filled = '1'; sel.dataset.count = String(projects.length);
+  }
+  const list = await api('reviews');
+  const box = $('#reviewList'); box.replaceChildren();
+  for (const r of list) {
+    const badge = r.status === 'running' ? el('span', { class: 'rv-badge' }, 'Evaluando...')
+      : r.status === 'failed' ? el('span', { class: 'rv-badge reject' }, 'Fallida')
+      : el('span', { class: 'rv-badge ' + r.verdict }, RV_VERDICT[r.verdict]);
+    box.append(el('div', { class: 'rv-item', onclick: () => showReview(r.id).catch(failReview) }, badge, r.title,
+      el('small', { style: 'margin-left:auto;color:var(--muted)' }, (r.overall_score == null ? '' : r.overall_score + '/100 · ') + r.created_by)));
+  }
+  clearTimeout(rvTimer);
+  if (list.some((r) => r.status === 'running')) {
+    rvTimer = setTimeout(async () => { if (!me) return; await renderReviews().catch(() => {}); if (rvOpen) await showReview(rvOpen).catch(() => {}); }, 2500);
+  }
+}
+function failReview(e) { $('#reviewError').textContent = e.message; }
+
+async function showReview(id) {
+  rvOpen = id;
+  const r = await api('reviews/' + id);
+  const box = $('#reviewDetail'); box.replaceChildren();
+  const project = projects.find((p) => p.id === r.project_id);
+  box.append(el('h3', { style: 'margin:0 0 6px' }, r.title),
+    el('div', { style: 'color:var(--muted)' }, 'Lanzada por ' + r.created_by + (project ? ' · proyecto ' + project.name : '')));
+  if (r.status === 'running') box.append(el('p', {}, 'Los especialistas estan revisando el diseno...'));
+  if (r.status === 'failed') box.append(el('p', { class: 'err' }, r.summary));
+  if (r.verdict) {
+    box.append(el('div', { class: 'row' }, el('span', { class: 'rv-badge ' + r.verdict }, RV_VERDICT[r.verdict]),
+      r.overall_score == null ? '' : el('b', {}, r.overall_score + '/100'),
+      el('a', { href: '/api/reviews/' + r.id + '/report.md', target: '_blank', rel: 'noopener' }, 'Informe en Markdown')));
+  }
+  if (r.incomplete) box.append(el('p', { class: 'err' }, 'Alguna dimension no se pudo evaluar; el veredicto es provisional.'));
+  if (r.summary && r.status === 'completed') {
+    box.append(el('p', {}, r.summary));
+    if (r.summary_source === 'fallback') box.append(el('p', { style: 'color:var(--muted)' }, 'Resumen automatico: el IT Manager no pudo redactarlo (' + r.summary_error + ').'));
+  }
+  const scores = el('div', { class: 'rv-scores' });
+  for (const d of r.dimensions) {
+    scores.append(el('div', { class: 'rv-score' }, RV_DIM[d.dimension], el('br'),
+      el('b', {}, d.status === 'running' ? '...' : d.score ?? 'n/d'),
+      el('small', {}, d.status === 'failed' ? 'No evaluada: ' + d.error : d.agent_id), rvBar(d.score)));
+  }
+  box.append(scores);
+  if (r.cost) {
+    const c = r.cost;
+    box.append(el('h3', {}, 'Coste estimado'),
+      el('p', {}, rvMoney(c.monthly_low, c.currency) + ' - ' + rvMoney(c.monthly_high, c.currency) + ' al mes (confianza ' + c.confidence + ')' +
+        (r.budget_monthly != null ? ' · presupuesto ' + rvMoney(r.budget_monthly, r.currency) : '')));
+    for (const [title, items] of [['Supuestos', c.assumptions], ['Lo que mas pesa', c.drivers], ['Posibles ahorros', c.savings]]) {
+      if (items.length) box.append(el('strong', {}, title), el('ul', { style: 'margin:4px 0;padding-left:18px' }, ...items.map((i) => el('li', {}, i))));
+    }
+  }
+  if (r.model_spend && r.model_spend.cost_usd > 0) {
+    box.append(el('p', { style: 'color:var(--muted)' }, 'Gasto en modelos: ' + r.model_spend.cost_usd.toFixed(2) + ' USD (' + r.model_spend.input_tokens + ' tokens de entrada, ' + r.model_spend.output_tokens + ' de salida). Cuenta para el presupuesto de los agentes.'));
+  }
+  if (r.findings.length) box.append(el('h3', {}, 'Hallazgos (' + r.findings.length + ')'));
+  for (const f of r.findings) {
+    box.append(el('div', { class: 'rv-finding' },
+      el('span', { class: 'rv-badge ' + f.severity }, RV_SEV[f.severity]), ' ', el('b', {}, f.title), ' ',
+      el('span', { class: 'rv-tag' }, RV_DIM[f.dimension]), ' ', f.source !== 'agent' ? el('span', { class: 'rv-tag' }, RV_SOURCE[f.source]) : '',
+      f.detail ? el('p', {}, f.detail) : '', f.recommendation ? el('p', { class: 'rec' }, 'Recomendacion: ' + f.recommendation) : ''));
+  }
+}
+
+$('#newReview').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('#reviewError').textContent = '';
+  const f = new FormData(e.target);
+  const body = { title: f.get('title'), content: f.get('content'), currency: f.get('currency') || 'EUR', context_notes: f.get('context_notes') };
+  if (f.get('budget_monthly')) body.budget_monthly = Number(f.get('budget_monthly'));
+  if (f.get('project_id')) body.project_id = f.get('project_id');
+  try {
+    const r = await api('reviews', { method: 'POST', body });
+    e.target.reset(); e.target.currency.value = 'EUR'; $('#reviewFormBox').open = false;
+    await renderReviews(); await showReview(r.id);
+  } catch (err) { failReview(err); }
 });
 
 (async () => {
