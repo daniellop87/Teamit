@@ -180,6 +180,39 @@ Para usar agentes reales con Claude Code:
 TEAMIT_RUNTIME=claude npm start
 ```
 
+### Instalación en Windows con arranque automático
+
+Para que Teamit funcione siempre en un equipo Windows, arranque solo al encender y se reinicie si se cae, abre PowerShell **como administrador** en la carpeta del repositorio y ejecuta:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install\windows\instalar-teamit.ps1
+```
+
+El instalador:
+
+1. Comprueba Node (22.13 o superior) y Git, y los instala con `winget` si faltan.
+2. Usa la carpeta del repositorio desde el que lo ejecutas (o la que indiques con `-Carpeta`). Si no hay cambios locales, la actualiza antes.
+3. Te pide la contraseña del administrador (mínimo 12 caracteres) y crea el usuario. La contraseña no se guarda en ningún fichero. Si ya existe una base de datos, conserva los usuarios y no pregunta nada.
+4. Crea la tarea programada **Teamit**, que arranca al encender el equipo, sin esperar a que inicies sesión, y se reinicia sola hasta 5 veces si el servidor falla.
+5. Lo arranca, comprueba que contesta, crea el acceso directo **Teamit** en el escritorio y abre el navegador.
+
+Teamit sigue escuchando solo en `127.0.0.1`: no se abre ningún puerto en el cortafuegos. La tarea corre con **tu usuario de Windows**, sin privilegios de administrador, y no con la cuenta `SYSTEM`: así los agentes no tienen control sobre todo el equipo, y Claude Code encuentra tu sesión iniciada.
+
+| Opción | Qué hace |
+| --- | --- |
+| `-Runtime claude` | Usa agentes reales de Claude Code (por defecto `mock`, que no gasta nada). |
+| `-SoloAlIniciarSesion` | Arranca al iniciar sesión en Windows en vez de al encender el equipo. Úsala si los agentes reales no encuentran tu sesión de Claude Code al arrancar. |
+| `-Puerto 3000` | Puerto del panel. |
+| `-Carpeta C:\Teamit` | Dónde instalar (se clona si no existe). |
+| `-CarpetaAgentes` | Carpeta vacía desde la que trabajan los agentes (por defecto `data\trabajo`). |
+
+Los ajustes quedan en `data\servicio.json` y el registro en `data\logs\teamit.log`.
+
+```powershell
+.\install\windows\actualizar-teamit.ps1      # trae la última versión y reinicia (conserva los datos)
+.\install\windows\desinstalar-teamit.ps1     # quita el arranque automático (conserva los datos; -BorrarDatos los borra)
+```
+
 ### Variables de entorno
 
 | Variable | Por defecto | Qué hace |
