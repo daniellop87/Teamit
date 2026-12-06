@@ -193,8 +193,8 @@ El instalador:
 1. Comprueba Node (22.13 o superior) y Git, y los instala con `winget` si faltan.
 2. Usa la carpeta del repositorio desde el que lo ejecutas (o la que indiques con `-Carpeta`). Si no hay cambios locales, la actualiza antes.
 3. Te pide la contraseña del administrador (mínimo 12 caracteres) y crea el usuario. La contraseña no se guarda en ningún fichero. Si ya existe una base de datos, conserva los usuarios y no pregunta nada.
-4. Crea la tarea programada **Teamit**, que arranca al encender el equipo, sin esperar a que inicies sesión, y se reinicia sola hasta 5 veces si el servidor falla.
-5. Lo arranca, comprueba que contesta, crea el acceso directo **Teamit** en el escritorio y abre el navegador.
+4. Crea la tarea programada **Teamit**, que arranca al encender el equipo, sin esperar a que inicies sesión, y se reinicia sola hasta 5 veces si el servidor falla. Si Windows no deja arrancarla sin sesión con tu cuenta (es lo que pasa con las cuentas de Microsoft Entra, `AzureAD\...`), el instalador lo detecta y la deja para que arranque **al iniciar sesión en Windows**.
+5. Lo arranca, comprueba que contesta, crea el acceso directo **Teamit** en el escritorio y abre el navegador. Si no contesta, muestra el estado de la tarea y las últimas líneas del registro.
 
 Teamit sigue escuchando solo en `127.0.0.1`: no se abre ningún puerto en el cortafuegos. La tarea corre con **tu usuario de Windows**, sin privilegios de administrador, y no con la cuenta `SYSTEM`: así los agentes no tienen control sobre todo el equipo, y Claude Code encuentra tu sesión iniciada.
 

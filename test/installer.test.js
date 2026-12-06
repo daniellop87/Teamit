@@ -38,7 +38,7 @@ test('los ficheros que se cargan existen y cada script usa solo funciones que al
       assert.ok(existsSync(join(dir, m[1])), `${f} carga ${m[1]}, que no existe`);
     }
     if (f === 'comun.ps1') continue;
-    const used = [...text(f).matchAll(/\b(Test-Administrador|Update-RutaDesdeRegistro|Test-NodeValido|Install-ConWinget|Invoke-Comprobado|Stop-Teamit|Wait-Teamit|Get-ConfiguracionTeamit)\b/g)].map((m) => m[1]);
+    const used = [...text(f).matchAll(/\b(Test-Administrador|Update-RutaDesdeRegistro|Test-NodeValido|Install-ConWinget|Invoke-Comprobado|Stop-Teamit|Wait-Teamit|Get-ConfiguracionTeamit|Show-DiagnosticoTeamit)\b/g)].map((m) => m[1]);
     for (const u of used) assert.ok(defined.has(u), `${f} usa ${u}, que comun.ps1 no define`);
     assert.match(text(f), /comun\.ps1/, `${f} no carga comun.ps1`);
   }
@@ -63,9 +63,23 @@ test('lo que escribe el instalador es lo que lee el lanzador, y apunta a ordenes
 test('la tarea arranca con el equipo, sin pedir contrasena y sin abrir la red', () => {
   const t = text('instalar-teamit.ps1');
   assert.match(t, /New-ScheduledTaskTrigger -AtStartup/);
-  assert.match(t, /-LogonType S4U/);
+  assert.match(t, /-LogonType \$Tipo/);
   assert.match(t, /-RunLevel Limited/, 'sin privilegios de administrador');
   assert.match(t, /-RestartCount/);
   assert.doesNotMatch(t, /New-NetFirewallRule/, 'no abre puertos');
+  assert.doesNotMatch(t, /-Password|-User 'SYSTEM'|NT AUTHORITY/i, 'ni guarda contrasenas ni usa la cuenta SYSTEM');
   assert.match(text('iniciar-teamit.ps1'), /\$env:HOST = '127\.0\.0\.1'/, 'solo escucha en este equipo');
+});
+
+test('si Windows no deja arrancar sin sesion (cuentas AzureAD), el instalador cambia solo a arrancar al iniciar sesion', () => {
+  const t = text('instalar-teamit.ps1');
+  // se parte de S4U salvo en cuentas AzureAD, y si S4U no contesta se vuelve a registrar como Interactive
+  assert.match(t, /\$tipoTarea = 'S4U'/);
+  assert.match(t, /\$env:USERDOMAIN -eq 'AzureAD'/);
+  assert.match(t, /if \(\(-not \$funciona\) -and \(\$tipoTarea -eq 'S4U'\)\)/);
+  assert.match(t, /Register-TareaTeamit -Tipo \$tipoTarea/);
+  assert.match(t, /\$tipoTarea = 'Interactive'/);
+  // y si nada funciona, enseña el motivo en vez de un mensaje generico
+  assert.match(t, /Show-DiagnosticoTeamit -Carpeta \$Carpeta/);
+  assert.match(text('actualizar-teamit.ps1'), /Show-DiagnosticoTeamit/);
 });

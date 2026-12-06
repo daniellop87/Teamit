@@ -87,3 +87,24 @@ function Get-ConfiguracionTeamit {
     if (-not (Test-Path $ruta)) { throw "No encuentro $ruta. ¿Está instalado Teamit en $Carpeta?" }
     return (Get-Content $ruta -Raw | ConvertFrom-Json)
 }
+
+# Cuando Teamit no arranca: dice en qué estado está la tarea y enseña el final del registro.
+function Show-DiagnosticoTeamit {
+    param([Parameter(Mandatory = $true)][string]$Carpeta)
+    $tarea = Get-ScheduledTask -TaskName $script:NombreTarea -ErrorAction SilentlyContinue
+    if ($tarea) {
+        $info = Get-ScheduledTaskInfo -TaskName $script:NombreTarea
+        Write-Host ("Tarea '{0}': estado {1}, último resultado {2}, última ejecución {3}" -f $script:NombreTarea, $tarea.State, $info.LastTaskResult, $info.LastRunTime)
+    }
+    else {
+        Write-Host "La tarea '$($script:NombreTarea)' no existe."
+    }
+    $registro = Join-Path $Carpeta 'data\logs\teamit.log'
+    if (Test-Path $registro) {
+        Write-Host '--- últimas líneas de data\logs\teamit.log ---'
+        Get-Content $registro -Tail 20
+    }
+    else {
+        Write-Host 'No existe el registro: el lanzador no llegó a ejecutarse.'
+    }
+}
