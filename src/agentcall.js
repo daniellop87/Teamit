@@ -1,0 +1,35 @@
+import { mkdirSync } from 'node:fs';
+import { projectWorkdir } from './runner.js';
+import { budgetStatus } from './router.js';
+
+/** Carpeta (vacía) desde la que trabajan los agentes que solo conversan o evalúan: no ven el repositorio ni los datos del servidor. */
+export const AGENT_SANDBOX_DIR = '.teamit-review';
+
+/**
+ * Llama a un agente que solo piensa y responde (sin herramientas, siempre en modo de solo lectura),
+ * respetando el presupuesto del agente, del proyecto y el global.
+ * Acepta runtimes que devuelven texto o { text, input_tokens, output_tokens, cost_usd }.
+ * `record` recibe el gasto de la llamada para que quien la hace lo guarde donde corresponda.
+ */
+export async function callAgent({ db, runtime, agent, projectId = null, text, runId, maxUsd = 1, model = null, record = null, env = process.env }) {
+  const budget = budgetStatus(db, agent, projectId, env);
+  if (budget.limited && budget.remaining <= 0) throw new Error(`Presupuesto agotado (${budget.scope})`);
+  mkdirSync(projectWorkdir({ workdir: AGENT_SANDBOX_DIR }), { recursive: true });
+  const startedAt = Date.now();
+  const out = await runtime(text, agent, {
+    permissionMode: 'plan',
+    tools: [],
+    project: { workdir: AGENT_SANDBOX_DIR },
+    runId,
+    maxBudgetUsd: budget.limited ? Math.min(maxUsd, budget.remaining) : maxUsd,
+    ...(model ? { model } : {}),
+  });
+  const result = typeof out === 'string' ? { text: out } : (out ?? {});
+  record?.({
+    input_tokens: Math.round(Number(result.input_tokens ?? 0)),
+    output_tokens: Math.round(Number(result.output_tokens ?? 0)),
+    cost_usd: Number(result.cost_usd ?? 0),
+    started_at: startedAt,
+  });
+  return String(result.text ?? '');
+}

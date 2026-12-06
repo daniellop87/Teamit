@@ -1,7 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
-import { RunError, projectWorkdir } from '../runner.js';
-import { budgetStatus } from '../router.js';
+import { RunError } from '../runner.js';
+import { callAgent, AGENT_SANDBOX_DIR } from '../agentcall.js';
 import { logEvent } from '../events.js';
 import { prompt as agentPrompt } from '../seed.js';
 import { setDeclaredSkills } from '../skills.js';
@@ -323,35 +322,21 @@ function fallbackSummary(review, c) {
 const SEVERITY_ORDER = Object.fromEntries(SEVERITIES.map((s, i) => [s, i]));
 
 /** Carpeta de trabajo (vacia) de los agentes de revision: no ven el repositorio ni los datos del servidor. */
-export const REVIEW_WORKDIR = '.teamit-review';
+export const REVIEW_WORKDIR = AGENT_SANDBOX_DIR;
 
-/**
- * Llama a un agente respetando el presupuesto (agente, proyecto y global) y registra el gasto.
- * Acepta runtimes que devuelven texto o { text, input_tokens, output_tokens, cost_usd }.
- */
-async function callAgent({ db, runtime, env, review, agent, text, kind, dimension }) {
-  const budget = budgetStatus(db, agent, review.project_id, env);
-  if (budget.limited && budget.remaining <= 0) throw new Error(`Presupuesto agotado (${budget.scope})`);
-  const cap = Number(env.TEAMIT_REVIEW_CALL_MAX_USD ?? 1);
-  const startedAt = Date.now();
-  const out = await runtime(text, agent, {
-    permissionMode: 'plan', // solo lectura, siempre
-    tools: [],
-    project: { workdir: REVIEW_WORKDIR },
+/** Llama a un agente de la evaluación y registra su gasto en review_costs (cuenta para el presupuesto). */
+function callReviewAgent({ db, runtime, env, review, agent, text, kind, dimension }) {
+  return callAgent({
+    db, runtime, env, agent, text,
+    projectId: review.project_id,
     runId: `review-${review.id}-${dimension ?? kind}`,
-    maxBudgetUsd: budget.limited ? Math.min(cap, budget.remaining) : cap,
-    ...(env.TEAMIT_REVIEW_MODEL ? { model: env.TEAMIT_REVIEW_MODEL } : {}),
+    maxUsd: Number(env.TEAMIT_REVIEW_CALL_MAX_USD ?? 1),
+    model: env.TEAMIT_REVIEW_MODEL ?? null,
+    record: (u) => db.prepare(
+      `INSERT INTO review_costs (id, review_id, agent_id, kind, input_tokens, output_tokens, cost_usd, started_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(randomUUID(), review.id, agent.id, kind, u.input_tokens, u.output_tokens, u.cost_usd, u.started_at),
   });
-  const result = typeof out === 'string' ? { text: out } : (out ?? {});
-  db.prepare(
-    `INSERT INTO review_costs (id, review_id, agent_id, kind, input_tokens, output_tokens, cost_usd, started_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    randomUUID(), review.id, agent.id, kind,
-    Math.round(Number(result.input_tokens ?? 0)), Math.round(Number(result.output_tokens ?? 0)),
-    Number(result.cost_usd ?? 0), startedAt,
-  );
-  return String(result.text ?? '');
 }
 
 /** Ejecuta la evaluacion completa. Nunca lanza: ante un error inesperado la marca como fallida. */
@@ -359,7 +344,6 @@ export async function runReview(db, runtime, reviewId, env = process.env) {
   try {
     const review = db.prepare('SELECT * FROM design_reviews WHERE id = ?').get(reviewId);
     if (!review) return;
-    mkdirSync(projectWorkdir({ workdir: REVIEW_WORKDIR }), { recursive: true });
     const heuristics = scanDesign(review.content);
     const dimensions = {};
 
@@ -369,7 +353,7 @@ export async function runReview(db, runtime, reviewId, env = process.env) {
         let raw = '';
         try {
           if (!agent) throw new Error(`El agente ${DIMENSIONS[key].agent_id} no existe o esta retirado`);
-          raw = await callAgent({
+          raw = await callReviewAgent({
             db, runtime, env, review, agent, kind: 'dimension', dimension: key,
             text: buildDimensionPrompt(key, review, heuristics),
           });
@@ -396,7 +380,7 @@ export async function runReview(db, runtime, reviewId, env = process.env) {
     try {
       const manager = db.prepare("SELECT * FROM agents WHERE id = 'it-manager' AND retired_at IS NULL").get();
       if (!manager) throw new Error('No hay IT Manager para redactar el resumen');
-      const text = await callAgent({
+      const text = await callReviewAgent({
         db, runtime, env, review, agent: manager, kind: 'summary',
         text: buildSummaryPrompt(review, c, c.findings, cost),
       });

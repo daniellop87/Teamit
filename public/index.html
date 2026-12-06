@@ -63,7 +63,7 @@
   .sidenav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
   .count { background: var(--accent); color: #fff; border-radius: 10px; font-size: 11px; padding: 0 7px; font-weight: 600; }
   .count:empty { display: none; }
-  .content { padding: 28px 32px 60px; max-width: 1180px; width: 100%; min-width: 0; }
+  .content { padding: 28px 32px 60px; max-width: 1180px; width: 100%; min-width: 0; overflow-x: clip; }
   .view[hidden] { display: none !important; }
   .view-head { margin-bottom: 18px; }
   .view-head p { margin: 0; color: var(--muted); max-width: 720px; }
@@ -71,7 +71,7 @@
   section + section, .view > * + section { margin-top: 16px; }
   .notice { border-color: var(--warn); background: var(--panel); margin-bottom: 16px; }
   @media (max-width: 900px) {
-    .shell { grid-template-columns: 1fr; }
+    .shell { grid-template-columns: minmax(0, 1fr); }
     .sidenav { position: sticky; top: 53px; z-index: 10; height: auto; display: flex; gap: 4px; overflow-x: auto; padding: 8px; border-right: 0; border-bottom: 1px solid var(--line); }
     .navgroup { display: flex; margin: 0; } .navgroup > span { display: none; }
     .sidenav a { white-space: nowrap; }
@@ -213,6 +213,85 @@
   .rv-finding { border-top: 1px solid var(--line); padding: 10px 0; }
   .rv-finding p { margin: 4px 0; } .rv-finding .rec { color: var(--muted); }
   .rv-tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 8px; padding: 0 6px; }
+  /* Menu: el chat es la accion principal; lo demas, agrupado */
+  .navhero { display: flex !important; justify-content: flex-start !important; gap: 10px; align-items: center; padding: 10px !important; margin-bottom: 14px; border: 1px solid var(--line); background: var(--panel); border-radius: 12px !important; box-shadow: var(--shadow); }
+  .navhero:hover, .navhero.active { border-color: var(--accent); background: var(--accent-soft) !important; }
+  .navhero-ico { width: 34px; height: 34px; border-radius: 10px; background: var(--accent); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 13px; flex: none; }
+  .navhero b { display: block; font-weight: 650; line-height: 1.2; } .navhero small { color: var(--muted); font-size: 12px; }
+  .navmore { margin: 0 0 18px; }
+  .navmore > summary { cursor: pointer; padding: 7px 10px; font-size: 14px; color: var(--text); list-style: none; border-radius: 8px; }
+  .navmore > summary::-webkit-details-marker { display: none; }
+  .navmore > summary::before { content: '▸ '; } .navmore[open] > summary::before { content: '▾ '; }
+  .navmore > summary:hover { background: var(--soft); }
+  .navmore .navgroup { margin: 4px 0 0; }
+  @media (max-width: 900px) {
+    .navhero small, .navhero-ico { display: none; } .navhero { margin: 0; padding: 7px 12px !important; border-radius: 8px !important; white-space: nowrap; }
+    .navmore > summary { display: none; } .navmore { display: flex; margin: 0; } .navmore .navgroup { margin: 0; display: flex; }
+  }
+
+  /* Chat con el IT Manager */
+  .chat-shell { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 16px; height: calc(100vh - 53px - 56px); min-height: 460px; }
+  .chat-list { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; display: flex; flex-direction: column; gap: 8px; min-height: 0; box-shadow: var(--shadow); }
+  .chat-list-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .chat-list-head b { font-size: 13px; }
+  #chatConvList { overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; align-content: start; min-height: 0; }
+  .conv { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
+  .conv:hover { background: var(--soft); } .conv.active { background: var(--accent-soft); }
+  .conv .conv-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .conv small { color: var(--muted); display: block; font-size: 11px; }
+  .conv .x { opacity: 0; padding: 0 6px; font-size: 16px; line-height: 1.2; }
+  .conv:hover .x { opacity: 1; }
+  .chat-main { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); display: flex; flex-direction: column; min-height: 0; box-shadow: var(--shadow); }
+  .chat-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+  .chat-head .who { flex: 1; min-width: 0; } .chat-head b { display: block; font-size: 15px; } .chat-head small { color: var(--muted); }
+  .chip-info { background: var(--soft); border-radius: 999px; padding: 3px 12px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  #chatToggle { display: none; }
+  .chat-demo { background: var(--accent-soft); color: var(--text); padding: 8px 18px; font-size: 13px; border-bottom: 1px solid var(--line); }
+  #chatMessages { flex: 1; overflow-y: auto; padding: 20px 18px; display: flex; flex-direction: column; gap: 16px; min-height: 0; }
+  .msg { display: flex; gap: 10px; max-width: 100%; } .msg.user { justify-content: flex-end; }
+  .msg .avatar { width: 32px; height: 32px; border-radius: 10px; font-size: 12px; margin-top: 2px; }
+  .msg-col { min-width: 0; max-width: min(760px, 100%); display: grid; gap: 8px; }
+  .bubble { padding: 10px 14px; border-radius: 14px; overflow-wrap: anywhere; }
+  .msg.user .bubble { background: var(--accent); color: #fff; border-bottom-right-radius: 4px; white-space: pre-wrap; max-width: min(620px, 100%); }
+  .msg.bot .bubble { background: var(--soft); border-top-left-radius: 4px; }
+  .msg.bot .bubble.bad { background: color-mix(in srgb, var(--bad) 12%, var(--panel)); border: 1px solid var(--bad); }
+  .md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
+  .md p { margin: 0 0 8px; } .md h3, .md h4, .md h5 { margin: 14px 0 6px; line-height: 1.3; } .md h3 { font-size: 17px; } .md h4 { font-size: 15px; } .md h5 { font-size: 14px; }
+  .md ul, .md ol { margin: 0 0 8px; padding-left: 22px; } .md li { margin: 2px 0; }
+  .md pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-x: auto; margin: 0 0 8px; } .md pre code { background: none; padding: 0; }
+  .md blockquote { margin: 0 0 8px; padding: 2px 12px; border-left: 3px solid var(--line); color: var(--muted); }
+  .md table { border-collapse: collapse; margin: 0 0 8px; display: block; overflow-x: auto; }
+  .md th, .md td { border: 1px solid var(--line); padding: 5px 10px; text-align: left; } .md th { background: var(--panel); }
+  .msg-tools { display: flex; gap: 4px; } .msg-tools button { padding: 2px 8px; font-size: 12px; color: var(--muted); }
+  .typing { display: inline-flex; gap: 5px; align-items: center; color: var(--muted); }
+  .typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); animation: blink 1.2s infinite; } .typing i:nth-child(2) { animation-delay: .2s; } .typing i:nth-child(3) { animation-delay: .4s; }
+  @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+  .action-card { border: 1px solid var(--accent); background: var(--panel); border-radius: 12px; padding: 12px 14px; display: grid; gap: 8px; }
+  .action-card.applied { border-color: var(--ok); } .action-card.dismissed { border-color: var(--line); color: var(--muted); }
+  .action-card h4 { margin: 0; font-size: 14px; } .action-card .ac-list { margin: 0; padding-left: 20px; } .action-card .ac-list small { color: var(--muted); }
+  .action-card .ac-buttons { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .ok-text { color: var(--ok); font-weight: 600; }
+  .welcome { margin: auto; min-width: 0; width: 100%; text-align: center; max-width: 720px; display: grid; gap: 14px; justify-items: center; padding: 10px 0 20px; }
+  .welcome .avatar.big { margin: 0 auto; }
+  .welcome h1 { margin: 0; font-size: 24px; } .welcome p { margin: 0; color: var(--muted); }
+  .suggestions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; width: 100%; margin-top: 6px; }
+  .suggestion { text-align: left; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 4px; font-weight: 400; }
+  .suggestion:hover { border-color: var(--accent); background: var(--accent-soft); filter: none; }
+  .suggestion b { font-size: 14px; } .suggestion span { color: var(--muted); font-size: 13px; }
+  .chat-composer { display: flex; gap: 10px; align-items: flex-end; padding: 12px 14px; border-top: 1px solid var(--line); }
+  #chatInput { flex: 1; resize: none; min-height: 44px; max-height: 200px; border-radius: 12px; padding: 11px 14px; }
+  .chat-composer button { height: 44px; border-radius: 12px; padding: 0 20px; }
+  .chat-hint { padding: 0 18px 10px; color: var(--muted); font-size: 12px; }
+  @media (max-width: 900px) {
+    .chat-shell { grid-template-columns: minmax(0, 1fr); height: calc(100vh - 53px - 70px - 36px); }
+    .chat-head { gap: 8px; } .chat-head .who { flex: 1; } .chat-head .who small, .chip-info { display: none; } .chat-head .avatar { width: 28px; height: 28px; font-size: 11px; }
+    .chat-demo { padding: 6px 12px; font-size: 12px; } #chatToggle { padding: 6px 10px; font-size: 13px; }
+    .welcome { justify-items: stretch; } .welcome h1 { font-size: 21px; }
+    .chat-hint { display: none; } .chat-composer button { padding: 0 14px; }
+    .chat-list { display: none; position: fixed; inset: 110px 12px 12px 12px; z-index: 30; box-shadow: 0 12px 40px rgba(0,0,0,.25); } .chat-list.show { display: flex; }
+    #chatToggle { display: inline-block; } .suggestions { grid-template-columns: 1fr; }
+    .chat-head { padding: 10px 12px; } #chatMessages { padding: 14px 12px; }
+  }
 </style>
 </head>
 <body>
@@ -247,22 +326,23 @@
 </div>
 <main id="app" class="shell" style="display:none">
   <nav class="sidenav" aria-label="Secciones">
-    <div class="navgroup"><span>Trabajo</span>
-      <a href="#/inicio" data-nav="inicio">Inicio</a>
+    <a href="#/inicio" data-nav="inicio" class="navhero"><span class="navhero-ico">IM</span><span><b>Hablar con el IT Manager</b><small>Pide un diseño o un plan</small></span></a>
+    <div class="navgroup"><span>Tu trabajo</span>
       <a href="#/tickets" data-nav="tickets">Tickets</a>
       <a href="#/disenos" data-nav="disenos">Evaluar diseños</a>
       <a href="#/aprobaciones" data-nav="aprobaciones">Aprobaciones <b class="count" id="navApprovals"></b></a>
+      <a href="#/resumen" data-nav="resumen">Resumen</a>
     </div>
-    <div class="navgroup"><span>Proyecto</span>
-      <a href="#/auditoria" data-nav="auditoria">Auditoría</a>
-      <a href="#/maquinas" data-nav="maquinas" id="navVms">Máquinas virtuales</a>
-      <a href="#/memoria" data-nav="memoria">Memoria del equipo</a>
-      <a href="#/actividad" data-nav="actividad">Actividad y gasto</a>
-    </div>
-    <div class="navgroup"><span>Equipo</span>
-      <a href="#/equipo" data-nav="equipo">Agentes</a>
-      <a href="#/integraciones" data-nav="integraciones">Integraciones</a>
-    </div>
+    <details class="navmore" id="navMore"><summary>Más herramientas</summary>
+      <div class="navgroup">
+        <a href="#/auditoria" data-nav="auditoria">Auditoría</a>
+        <a href="#/maquinas" data-nav="maquinas" id="navVms">Máquinas virtuales</a>
+        <a href="#/memoria" data-nav="memoria">Memoria del equipo</a>
+        <a href="#/actividad" data-nav="actividad">Actividad y gasto</a>
+        <a href="#/equipo" data-nav="equipo">Agentes</a>
+        <a href="#/integraciones" data-nav="integraciones">Integraciones</a>
+      </div>
+    </details>
     <div class="navgroup admin-only"><span>Administración</span>
       <a href="#/usuarios" data-nav="usuarios">Usuarios</a>
       <a href="#/credenciales" data-nav="credenciales">Credenciales</a>
@@ -274,7 +354,33 @@
     <section id="noProjects" class="notice" style="display:none"><h2>Todavía no tienes ningún proyecto</h2><p style="margin:0" class="muted">Los tickets, la auditoría y la memoria van siempre dentro de un proyecto. Pide a un administrador que te asigne uno. Mientras tanto, ya puedes <a href="#/disenos">evaluar un diseño</a>.</p></section>
 
     <!-- Inicio -->
-    <div class="view" data-view="inicio"><div id="home"></div></div>
+    <!-- Inicio: chat con el IT Manager -->
+    <div class="view" data-view="inicio">
+      <div class="chat-shell">
+        <aside class="chat-list" id="chatList" aria-label="Conversaciones">
+          <div class="chat-list-head"><b>Conversaciones</b><button class="secondary" id="chatNew" type="button">+ Nueva</button></div>
+          <div id="chatConvList"></div>
+        </aside>
+        <section class="chat-main">
+          <div class="chat-head">
+            <span class="avatar d-direccion">IM</span>
+            <div class="who"><b>IT Manager</b><small>Cuéntame lo que necesitas, con tus palabras.</small></div>
+            <span class="chip-info" id="chatProject"></span>
+            <button class="secondary" id="chatToggle" type="button">Conversaciones</button>
+          </div>
+          <div class="chat-demo" id="chatDemo" hidden><b>Modo demostración:</b> respuestas de ejemplo. Para que el IT Manager razone de verdad, arranca Teamit con agentes reales.</div>
+          <div id="chatMessages" role="log" aria-live="polite"></div>
+          <form class="chat-composer" id="chatForm">
+            <textarea id="chatInput" rows="1" maxlength="8000" placeholder="Escribe lo que necesitas, p. ej. «Quiero montar un servidor de ficheros»" aria-label="Mensaje para el IT Manager"></textarea>
+            <button id="chatSend">Enviar</button>
+          </form>
+          <div class="chat-hint">Intro para enviar, Mayús + Intro para una línea nueva. El IT Manager propone y tú decides: no se crea nada hasta que lo apruebas.</div>
+        </section>
+      </div>
+    </div>
+
+    <!-- Resumen del proyecto (el panel de antes) -->
+    <div class="view" data-view="resumen" hidden><div id="home"></div></div>
 
     <!-- Evaluar disenos (no depende de tener proyecto) -->
     <div class="view" data-view="disenos" hidden>
@@ -1235,7 +1341,7 @@ function startLive() {
 function stopLive() { if (live) { live.close(); live = null; } }
 
 let me = null;
-function showLogin() { stopLive(); clearTimeout(rvTimer); closeDrawers(); me = null; $('#app').style.display = 'none'; $('#login').style.display = 'block'; document.querySelector('header').style.visibility = 'hidden'; }
+function showLogin() { stopLive(); clearTimeout(rvTimer); clearTimeout(chat.timer); chat.conv = null; chat.messages = []; chat.actions = []; chat.list = []; closeDrawers(); me = null; $('#app').style.display = 'none'; $('#login').style.display = 'block'; document.querySelector('header').style.visibility = 'hidden'; }
 async function showApp(user) {
   me = user; startLive(); document.body.classList.toggle('member', user.role !== 'admin'); const gopt = document.querySelector('#newMemory [name=scope] option[value=global]'); if (gopt) gopt.hidden = user.role !== 'admin';
   $('#login').style.display = 'none'; $('#app').style.display = ''; document.querySelector('header').style.visibility = '';
@@ -1402,7 +1508,10 @@ function route() {
   document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === name));
   const act = document.querySelector('[data-nav].active'); if (act && window.innerWidth <= 900) act.scrollIntoView({ block: 'nearest', inline: 'center' });
   syncNav();
-  if (name === 'inicio') renderHome().catch(() => {});
+  const more = document.getElementById('navMore');
+  if (more && (window.innerWidth <= 900 || more.querySelector('[data-nav].active'))) more.open = true;
+  if (name === 'inicio') enterChat().catch((e) => toast(e.message, 'bad'));
+  if (name === 'resumen') renderHome().catch(() => {});
   if (name === 'disenos') renderReviews().catch(failReview);
   window.scrollTo(0, 0);
 }
@@ -1423,7 +1532,7 @@ new MutationObserver(syncNav).observe(document.getElementById('vmBox'), { attrib
 const loadBase = load;
 load = async function () {
   const r = await loadBase();
-  if (currentView === 'inicio') renderHome().catch(() => {});
+  if (currentView === 'resumen') renderHome().catch(() => {});
   return r;
 };
 
@@ -1452,7 +1561,8 @@ async function renderHome() {
   const action = (title, text, onclick, primary = false) => el('button', { class: 'action' + (primary ? ' primary' : ''), onclick }, el('b', {}, title), el('span', {}, text));
   const actions = el('div', { class: 'actions' });
   if (project) {
-    actions.append(action('Encargar un trabajo', 'Crea un ticket y asígnalo a un agente del equipo.', () => { go('tickets'); setTimeout(() => document.querySelector('#newTicket [name=title]').focus(), 50); }, true));
+    actions.append(action('Hablar con el IT Manager', 'Cuéntale lo que necesitas: te propone un diseño o un plan de trabajo.', () => go('inicio'), true));
+    actions.append(action('Encargar un trabajo', 'Crea un ticket y asígnalo a un agente del equipo.', () => { go('tickets'); setTimeout(() => document.querySelector('#newTicket [name=title]').focus(), 50); }));
   } else if (admin) {
     actions.append(action('Crear tu primer proyecto', 'Todo el trabajo va dentro de un proyecto (un cliente, una sede, un sistema).', () => $('#newProject').click(), true));
   }
@@ -1505,6 +1615,212 @@ async function renderHome() {
   }
   box.replaceChildren(...nodes);
 }
+
+// ---- Chat con el IT Manager
+const chat = { conv: null, messages: [], actions: [], list: [], info: null, timer: null, busy: false, fails: 0 };
+const SUGGESTIONS = [
+  { title: 'Planificar un proyecto', hint: 'Lo divide en tareas y reparte cada una al agente adecuado.', text: 'Quiero planificar un proyecto: ' },
+  { title: 'Diseñar una solución', hint: 'Te propone una arquitectura con seguridad, copias y coste.', text: 'Quiero diseñar una solución para ' },
+  { title: 'Evaluar un diseño que ya tengo', hint: 'Seguridad, coste, arquitectura, fiabilidad e infraestructura.', text: 'Tengo un diseño y quiero que lo evalúen los especialistas. Aquí está:\n\n' },
+  { title: 'Resolver un problema', hint: 'Lo analiza y propone los pasos para resolverlo.', text: 'Tengo este problema: ' },
+];
+
+// Markdown mínimo y seguro: todo se construye como nodos de texto, nunca como HTML.
+function mdInline(text) {
+  const frag = document.createDocumentFragment();
+  const re = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|\*[^*\s][^*\n]*\*)/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) frag.append(text.slice(last, m.index));
+    const t = m[0];
+    if (t.startsWith('**')) frag.append(el('strong', {}, t.slice(2, -2)));
+    else if (t.startsWith('`')) frag.append(el('code', {}, t.slice(1, -1)));
+    else if (t.startsWith('[')) { const mm = /^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/.exec(t); frag.append(el('a', { href: mm[2], target: '_blank', rel: 'noopener noreferrer' }, mm[1])); }
+    else frag.append(el('em', {}, t.slice(1, -1)));
+    last = m.index + t.length;
+  }
+  if (last < text.length) frag.append(text.slice(last));
+  return frag;
+}
+function mdNodes(text) {
+  const root = document.createDocumentFragment();
+  const lines = String(text).replace(/\r\n/g, '\n').split('\n');
+  const isSep = (l) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l) && l.includes('-');
+  const cells = (l) => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+  const block = (l) => /^(#{1,4}\s|```|\s*[-*•]\s+|\s*\d+[.)]\s+|>|\s*\|)/.test(l);
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim() || /^\s*-{3,}\s*$/.test(line)) { i++; continue; }
+    if (/^```/.test(line)) {
+      const buf = []; i++;
+      while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]);
+      i++; root.append(el('pre', {}, el('code', {}, buf.join('\n')))); continue;
+    }
+    const h = /^(#{1,4})\s+(.*)$/.exec(line);
+    if (h) { const tag = h[1].length === 1 ? 'h3' : h[1].length === 2 ? 'h4' : 'h5'; root.append(el(tag, {}, mdInline(h[2]))); i++; continue; }
+    if (line.includes('|') && i + 1 < lines.length && isSep(lines[i + 1])) {
+      const head = cells(line); i += 2;
+      const body = [];
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) body.push(cells(lines[i++]));
+      root.append(el('table', {}, el('thead', {}, el('tr', {}, ...head.map((c) => el('th', {}, mdInline(c))))),
+        el('tbody', {}, ...body.map((r) => el('tr', {}, ...r.map((c) => el('td', {}, mdInline(c))))))));
+      continue;
+    }
+    const ul = /^\s*[-*•]\s+/, ol = /^\s*\d+[.)]\s+/;
+    if (ul.test(line) || ol.test(line)) {
+      const re = ul.test(line) ? ul : ol; const items = [];
+      while (i < lines.length && re.test(lines[i])) items.push(lines[i++].replace(re, ''));
+      root.append(el(re === ul ? 'ul' : 'ol', {}, ...items.map((t) => el('li', {}, mdInline(t))))); continue;
+    }
+    if (/^>/.test(line)) {
+      const buf = [];
+      while (i < lines.length && /^>/.test(lines[i])) buf.push(lines[i++].replace(/^>\s?/, ''));
+      root.append(el('blockquote', {}, mdInline(buf.join(' ')))); continue;
+    }
+    const buf = [];
+    while (i < lines.length && lines[i].trim() && !(buf.length && block(lines[i]))) buf.push(lines[i++]);
+    const p = el('p', {});
+    buf.forEach((l, k) => { if (k) p.append(el('br')); p.append(mdInline(l)); });
+    root.append(p);
+  }
+  return root;
+}
+
+const thinking = () => !!(chat.conv && chat.conv.status === 'thinking');
+function slug(t) { return String(t).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'respuesta'; }
+async function copyText(text) { try { await navigator.clipboard.writeText(text); toast('Copiado'); } catch { toast('No se pudo copiar', 'bad'); } }
+function downloadMd(text, name) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+  const a = el('a', { href: url, download: name + '.md' }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function actionCard(a) {
+  const cls = 'action-card ' + a.status;
+  const buttons = el('div', { class: 'ac-buttons' });
+  const body = [];
+  if (a.kind === 'create_tickets') {
+    body.push(el('h4', {}, 'Crear ' + a.payload.tickets.length + (a.payload.tickets.length === 1 ? ' tarea' : ' tareas') + ': ' + a.title),
+      el('ul', { class: 'ac-list' }, ...a.payload.tickets.map((t) => el('li', {}, t.title, el('small', {}, ' · ' + (t.assignee_id ? agentName(t.assignee_id) : 'sin asignar') + ' · ' + PRIO[t.priority])))));
+    if (a.status === 'proposed') buttons.append(el('button', { onclick: () => runChatAction(a, 'apply') }, 'Crear estas tareas'));
+    if (a.status === 'applied') buttons.append(el('span', { class: 'ok-text' }, '✓ ' + a.result.ticket_ids.length + ' tareas creadas'), el('button', { class: 'secondary', onclick: () => go('tickets') }, 'Ver en Tickets'));
+  } else {
+    body.push(el('h4', {}, a.title), el('details', {}, el('summary', {}, 'Ver el diseño que se enviará'), el('div', { class: 'md', style: 'margin-top:6px' }, mdNodes(a.payload.content))));
+    if (a.payload.budget_monthly != null) body.push(el('small', { style: 'color:var(--muted)' }, 'Presupuesto mensual indicado: ' + a.payload.budget_monthly));
+    if (a.status === 'proposed') buttons.append(el('button', { onclick: () => runChatAction(a, 'apply') }, 'Evaluar con los especialistas'));
+    if (a.status === 'applied') buttons.append(el('span', { class: 'ok-text' }, '✓ Evaluación en marcha'), el('button', { class: 'secondary', onclick: () => { go('disenos'); showReview(a.result.review_id).catch(failReview); } }, 'Ver resultado'));
+  }
+  if (a.status === 'proposed') buttons.append(el('button', { class: 'secondary', onclick: () => runChatAction(a, 'dismiss') }, 'Descartar'));
+  if (a.status === 'dismissed') buttons.append(el('span', {}, 'Descartado'));
+  return el('div', { class: cls }, ...body, buttons);
+}
+
+function botBubble(m) {
+  const col = el('div', { class: 'msg-col' });
+  col.append(el('div', { class: 'bubble md' + (m.is_error ? ' bad' : '') }, mdNodes(m.body)));
+  for (const a of chat.actions.filter((x) => x.message_id === m.id)) col.append(actionCard(a));
+  const tools = el('div', { class: 'msg-tools' });
+  if (m.is_error) tools.append(el('button', { class: 'ghost', onclick: retryLast }, 'Reintentar'));
+  else tools.append(el('button', { class: 'ghost', onclick: () => copyText(m.body) }, 'Copiar'), el('button', { class: 'ghost', onclick: () => downloadMd(m.body, slug((chat.conv || {}).title || 'respuesta')) }, 'Descargar .md'));
+  col.append(tools);
+  return el('div', { class: 'msg bot' }, el('span', { class: 'avatar d-direccion' }, 'IM'), col);
+}
+
+function welcome() {
+  const project = projects.find((p) => p.id === projectId);
+  return el('div', { class: 'welcome' },
+    el('span', { class: 'avatar big d-direccion' }, 'IM'),
+    el('h1', {}, '¿En qué te ayudo?'),
+    el('p', {}, 'Soy tu IT Manager. Cuéntame lo que necesitas con tus palabras: puedo diseñar una solución, planificar un proyecto y repartir el trabajo entre el equipo.' + (project ? ' Trabajamos en el proyecto «' + project.name + '».' : '')),
+    el('div', { class: 'suggestions' }, ...SUGGESTIONS.map((x) => el('button', { type: 'button', class: 'suggestion', onclick: () => { const i = $('#chatInput'); i.value = x.text; autogrow(); i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, el('b', {}, x.title), el('span', {}, x.hint)))));
+}
+
+function renderChat() {
+  const box = $('#chatMessages'); box.replaceChildren();
+  if (!chat.messages.length) box.append(welcome());
+  for (const m of chat.messages) {
+    if (m.role === 'user') box.append(el('div', { class: 'msg user' }, el('div', { class: 'msg-col' }, el('div', { class: 'bubble' }, m.body))));
+    else box.append(botBubble(m));
+  }
+  if (thinking()) box.append(el('div', { class: 'msg bot' }, el('span', { class: 'avatar d-direccion' }, 'IM'),
+    el('div', { class: 'msg-col' }, el('div', { class: 'bubble' }, el('span', { class: 'typing' }, el('i'), el('i'), el('i'), ' El IT Manager está pensando…')))));
+  box.scrollTop = box.scrollHeight;
+  $('#chatInput').disabled = thinking(); $('#chatSend').disabled = thinking();
+  const pid = chat.conv ? chat.conv.project_id : (projects.some((p) => p.id === projectId) ? projectId : null);
+  const proj = projects.find((p) => p.id === pid);
+  $('#chatProject').textContent = 'Proyecto: ' + (proj ? proj.name : 'General');
+  const list = $('#chatConvList'); list.replaceChildren();
+  if (!chat.list.length) list.append(el('small', { class: 'muted', style: 'padding:8px' }, 'Aún no hay conversaciones.'));
+  for (const c of chat.list) {
+    list.append(el('div', { class: 'conv' + (chat.conv && chat.conv.id === c.id ? ' active' : ''), onclick: () => { $('#chatList').classList.remove('show'); openConversation(c.id).catch((e) => toast(e.message, 'bad')); } },
+      el('div', { class: 'conv-t' }, c.title, el('small', {}, new Date(c.updated_at).toLocaleDateString([], { day: 'numeric', month: 'short' }) + (c.status === 'thinking' ? ' · respondiendo…' : ''))),
+      el('button', { class: 'ghost x', title: 'Borrar la conversación', 'aria-label': 'Borrar la conversación', onclick: (e) => { e.stopPropagation(); deleteConversation(c); } }, '×')));
+  }
+}
+
+function applyChatData(d) { chat.conv = d.conversation; chat.messages = d.messages; chat.actions = d.actions; renderChat(); }
+async function refreshChatList() { chat.list = await api('chat'); }
+async function openConversation(id) {
+  clearTimeout(chat.timer);
+  applyChatData(await api('chat/' + id)); await refreshChatList(); renderChat();
+  if (thinking()) pollChat();
+}
+function newChat() { clearTimeout(chat.timer); chat.conv = null; chat.messages = []; chat.actions = []; $('#chatList').classList.remove('show'); renderChat(); $('#chatInput').focus(); }
+async function deleteConversation(c) {
+  if (!confirm('¿Borrar la conversación «' + c.title + '»? No se puede deshacer.')) return;
+  try { await api('chat/' + c.id, { method: 'DELETE' }); if (chat.conv && chat.conv.id === c.id) newChat(); await refreshChatList(); renderChat(); } catch (e) { toast(e.message, 'bad'); }
+}
+function pollChat() {
+  clearTimeout(chat.timer);
+  chat.timer = setTimeout(async () => {
+    if (!me || !chat.conv) return;
+    try {
+      const d = await api('chat/' + chat.conv.id); chat.fails = 0; applyChatData(d);
+      if (thinking()) pollChat(); else { await refreshChatList(); renderChat(); if (currentView === 'inicio') $('#chatInput').focus(); }
+    } catch { if (++chat.fails < 5) pollChat(); }
+  }, 1500);
+}
+async function enterChat() {
+  if (!chat.info) chat.info = await api('chat/info').catch(() => ({ demo: false, manager: null }));
+  $('#chatDemo').hidden = !chat.info.demo;
+  $('#chatInput').placeholder = window.innerWidth <= 900 ? 'Escribe lo que necesitas…' : 'Escribe lo que necesitas, p. ej. «Quiero montar un servidor de ficheros»';
+  await refreshChatList().catch(() => {});
+  renderChat();
+  if (thinking()) pollChat();
+  setTimeout(() => { const i = $('#chatInput'); if (i && !i.disabled && currentView === 'inicio') i.focus(); }, 60);
+}
+async function sendChat(text) {
+  text = text.trim(); if (!text || chat.busy || thinking()) return;
+  chat.busy = true;
+  try {
+    if (!chat.conv) {
+      const body = {}; if (projects.some((p) => p.id === projectId)) body.project_id = projectId;
+      chat.conv = (await api('chat', { method: 'POST', body })).conversation;
+    }
+    chat.messages.push({ id: 'pendiente', role: 'user', body: text }); chat.conv.status = 'thinking'; renderChat();
+    $('#chatInput').value = ''; autogrow();
+    applyChatData(await api('chat/' + chat.conv.id + '/messages', { method: 'POST', body: { body: text } }));
+    chat.fails = 0; pollChat(); refreshChatList().then(renderChat).catch(() => {});
+  } catch (e) {
+    toast(e.message, 'bad');
+    if (chat.conv) { $('#chatInput').value = text; applyChatData(await api('chat/' + chat.conv.id).catch(() => ({ conversation: chat.conv, messages: chat.messages.filter((m) => m.id !== 'pendiente'), actions: chat.actions }))); }
+  } finally { chat.busy = false; }
+}
+function retryLast() { const last = [...chat.messages].reverse().find((m) => m.role === 'user'); if (last) sendChat(last.body); }
+async function runChatAction(a, verb) {
+  try {
+    const r = await api('chat/actions/' + a.id + '/' + verb, { method: 'POST' });
+    const k = chat.actions.findIndex((x) => x.id === a.id); if (k >= 0) chat.actions[k] = r;
+    renderChat();
+    if (verb === 'apply') { toast(a.kind === 'create_tickets' ? 'Tareas creadas' : 'Evaluación en marcha'); load().catch(() => {}); renderReviews().catch(() => {}); }
+  } catch (e) { toast(e.message, 'bad'); }
+}
+function autogrow() { const i = $('#chatInput'); i.style.height = 'auto'; i.style.height = Math.min(i.scrollHeight, 200) + 'px'; }
+$('#chatForm').addEventListener('submit', (e) => { e.preventDefault(); sendChat($('#chatInput').value); });
+$('#chatInput').addEventListener('input', autogrow);
+$('#chatInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat($('#chatInput').value); } });
+$('#chatNew').addEventListener('click', newChat);
+$('#chatToggle').addEventListener('click', () => $('#chatList').classList.toggle('show'));
 
 (async () => {
   try { const r = await api('auth/me'); await showApp(r.user); await renderUsers(); } catch { showLogin(); }

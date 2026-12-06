@@ -10,6 +10,7 @@ import { createNotifier, DEFAULT_NOTIFY_EVENTS } from './notify.js';
 import { ensureBootstrapAdmin } from './auth.js';
 import { ensureAuditTeam } from './audit.js';
 import { ensureReviewTeam, recoverOrphanReviews } from './review/engine.js';
+import { recoverOrphanChats } from './chat.js';
 import { actionMode } from './approvals.js';
 import { openVault } from './vault/vault.js';
 import { createVmService } from './vms.js';
@@ -28,6 +29,8 @@ await ensureBootstrapAdmin(db);
 // Evaluaciones de disenos que quedaron a medias por un apagado: se cierran como fallidas.
 const orphanReviews = recoverOrphanReviews(db);
 if (orphanReviews) console.log(`Evaluaciones de disenos interrumpidas por el ultimo apagado: ${orphanReviews}.`);
+const orphanChats = recoverOrphanChats(db);
+if (orphanChats) console.log(`Conversaciones con el IT Manager interrumpidas por el ultimo apagado: ${orphanChats}.`);
 
 // Si el servidor se cayo a mitad de una ejecucion, se cierran las que quedaron colgadas (y su ticket queda Bloqueado).
 const recovered = recoverOrphans(db);

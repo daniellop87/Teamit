@@ -30,6 +30,31 @@ const activeRuns = new Set();
 const controllers = new Map(); // runId -> { controller, ticketId }
 const runTimeoutMs = () => Number(process.env.TEAMIT_RUN_TIMEOUT_MIN ?? 10) * 60_000;
 
+/**
+ * Respuesta de demostración del IT Manager (modo mock): enseña el flujo completo del chat sin gastar nada.
+ * Según lo que escriba la persona, pregunta, propone un plan de tickets o propone evaluar un diseño.
+ */
+function mockChatReply(prompt) {
+  const last = [...prompt.matchAll(/Persona \(último mensaje, respóndelo\): ([\s\S]*?)\n<\/chat_/g)].pop();
+  const text = (last ? last[1] : '').toLowerCase();
+  const demo = '**Modo demostración:** esta respuesta es un ejemplo. Para que el IT Manager razone de verdad, arranca Teamit con agentes reales.\n\n';
+  const acciones = (list) => '\n\n```acciones\n' + JSON.stringify(list) + '\n```';
+  if (/dise[ñn]|arquitectura|evalu/.test(text)) {
+    const content = 'Servidor de ficheros para 30 personas. Un servidor Windows Server 2022 con almacenamiento RAID 1, acceso por VPN con MFA y cifrado TLS. Copias de seguridad 3-2-1 con pruebas de restauración mensuales, RTO 4 horas y RPO 1 hora. Monitorización con alertas por correo. Presupuesto aproximado de 150 euros al mes.';
+    return demo + '## Borrador de diseño\n\n- **Objetivo:** compartir ficheros de forma segura entre 30 personas.\n- **Componentes:** servidor de ficheros, VPN con MFA, copias 3-2-1.\n- **Riesgos:** punto único de fallo en el servidor.\n\n¿Quieres que los cinco especialistas lo revisen?'
+      + acciones([{ type: 'start_review', title: 'Servidor de ficheros', content, budget_monthly: 150 }]);
+  }
+  if (/proyecto|planific|plan\b|migr|mont|implant|despleg/.test(text)) {
+    return demo + '## Plan de trabajo\n\n1. **Análisis:** inventario y requisitos.\n2. **Seguridad:** identidad, cifrado y accesos.\n3. **Continuidad:** copias y plan de recuperación.\n\nTe propongo crear estas tareas para el equipo.'
+      + acciones([{ type: 'create_tickets', title: 'Plan de trabajo (demostración)', tickets: [
+        { title: 'Inventariar sistemas y requisitos', description: 'Listar servidores, usuarios y aplicaciones actuales.', assignee_id: 'sysadmin', priority: 'medium' },
+        { title: 'Revisar identidad y accesos', description: 'MFA, cuentas privilegiadas y permisos.', assignee_id: 'seguridad', priority: 'high' },
+        { title: 'Definir copias de seguridad y recuperación', description: 'Regla 3-2-1, RTO y RPO.', assignee_id: 'backups-monitor', priority: 'medium' },
+      ] }]);
+  }
+  return demo + 'Para ayudarte necesito saber:\n\n1. ¿Qué quieres conseguir exactamente?\n2. ¿Cuántas personas lo van a usar?\n3. ¿Tienes un presupuesto o una fecha límite?\n\nPuedes probar a escribir «quiero planificar un proyecto» o «quiero diseñar una solución».';
+}
+
 /** Runtime de pruebas: no llama a ningun modelo ni gasta tokens. */
 export async function mockRuntime(prompt, agent, _ctx) {
   // Evaluacion de disenos: devuelve el JSON que espera cada dimension (y un resumen de texto para el IT Manager).
@@ -51,6 +76,7 @@ export async function mockRuntime(prompt, agent, _ctx) {
     return JSON.stringify(out);
   }
   if (String(prompt).startsWith('[[SUMMARY]]')) return '[mock] Resumen ejecutivo simulado de la evaluacion.';
+  if (String(prompt).startsWith('[[CHAT]]')) return mockChatReply(String(prompt));
   return `[mock] ${agent.name} ha revisado el ticket. Configura TEAMIT_RUNTIME=claude para usar agentes reales.`;
 }
 

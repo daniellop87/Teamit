@@ -131,6 +131,21 @@ Los agentes pueden **crear y usar máquinas Linux o Windows en tu Proxmox** cuan
 - Cada ejecución guarda su modo (`plan`/`act`) y la aprobación usada; el registro de actividad anota quién aprobó qué plan.
 - **Cambio importante**: `TEAMIT_PERMISSION_MODE` ya no se usa. Antes un valor distinto de `plan` daba permisos a todos los agentes; ahora solo se actúa con aprobación y en proyectos que lo permitan.
 
+### Chat con el IT Manager
+
+Es la pantalla de inicio: una conversación con el IT Manager, en tus palabras. Le dices «quiero montar un servidor de ficheros para 30 personas» y te hace las preguntas que necesite, te propone un diseño o un plan, y puede pasar a la acción:
+
+- **Crear el plan de trabajo:** propone una lista de tareas, cada una para el agente adecuado del equipo. Si aceptas, se crean como tickets en el proyecto.
+- **Evaluar un diseño:** manda el diseño a los cinco especialistas (ver «Evaluación de diseños»).
+
+**El IT Manager propone y tú decides.** Cada acción aparece como una tarjeta con un botón; no se crea nada hasta que lo pulsas, y se hace con tus permisos (no puedes crear tareas en un proyecto al que no tienes acceso). Cada respuesta se puede copiar o descargar en Markdown.
+
+- Las conversaciones son **privadas**: solo las ve quien las crea (ni siquiera los administradores).
+- Cada conversación trabaja sobre el proyecto que tenías elegido al empezarla.
+- Lo que escribe el modelo se pinta siempre como texto, nunca como HTML, y las acciones que propone se validan: el agente asignado debe existir, hay un máximo de 15 tareas por acción y 5 acciones por mensaje, y todo lo demás se descarta.
+- El IT Manager corre en solo lectura, sin herramientas y desde una carpeta vacía; respeta los presupuestos del agente, del proyecto y el global, y su gasto cuenta en ellos.
+- En modo demostración (`TEAMIT_RUNTIME=mock`, el predeterminado) responde con ejemplos para que veas el flujo; el panel lo avisa. Con agentes reales (`TEAMIT_RUNTIME=claude`) razona de verdad.
+
 ### Evaluación de diseños
 
 Pega cualquier diseño (texto, Markdown, Terraform, diagrama como código…) y cinco especialistas lo revisan en paralelo, en solo lectura:
@@ -243,6 +258,8 @@ Los ajustes quedan en `data\servicio.json` y el registro en `data\logs\teamit.lo
 | `TEAMIT_RUN_MAX_USD` | `1` | Tope de gasto por ejecución (se reduce si queda menos presupuesto). |
 | `TEAMIT_REVIEW_CALL_MAX_USD` | `1` | Tope de gasto por llamada de la evaluación de diseños (6 llamadas por evaluación). |
 | `TEAMIT_REVIEW_MODEL` | modelo por defecto | Modelo para la evaluación de diseños. |
+| `TEAMIT_CHAT_CALL_MAX_USD` | `1` | Tope de gasto por respuesta del IT Manager en el chat. |
+| `TEAMIT_CHAT_MODEL` | modelo por defecto | Modelo del chat con el IT Manager. |
 | `TEAMIT_MODEL_HAIKU` / `_SONNET` / `_OPUS` | alias del mismo nombre | Modelo real que usa cada nivel. |
 | `TEAMIT_MAX_SUBAGENTS` / `TEAMIT_MAX_SUBAGENTS_TOTAL` | `3` / `15` | Subagentes activos por creador / en total. |
 | `TEAMIT_COOKIE_SECURE` | desactivado | Con `1`, la cookie de sesión solo viaja por HTTPS. |
@@ -335,6 +352,19 @@ Los tickets aceptan `due_at` al crearse y editarse (`null` la quita) y devuelven
 | `GET /api/stream` | Flujo de eventos (SSE) para que los paneles se actualicen solos. |
 | `GET /api/backup` | Descarga una copia de la base (solo admin). |
 | `GET /api/health` | Comprobación de salud, sin sesión. |
+
+### Chat con el IT Manager
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET /api/chat/info` | Con quién se habla y si los agentes son de demostración. |
+| `GET /api/chat` | Tus conversaciones. |
+| `POST /api/chat` | Crea una conversación (opcional `project_id`). |
+| `GET /api/chat/:id` | Mensajes y acciones propuestas. Solo la ve quien la creó (404 para el resto). |
+| `POST /api/chat/:id/messages` | Envía un mensaje (`body`). Responde 202 y el IT Manager contesta en segundo plano: consulta la conversación hasta que su estado vuelva a `idle`. |
+| `POST /api/chat/actions/:id/apply` | Aprueba una acción propuesta (se hace con tus permisos y solo una vez). |
+| `POST /api/chat/actions/:id/dismiss` | Descarta una acción propuesta. |
+| `DELETE /api/chat/:id` | Borra una conversación. |
 
 ### Evaluación de diseños
 
