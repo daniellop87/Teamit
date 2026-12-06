@@ -2,12 +2,13 @@ import {
   ChatError, applyAction, canUseConversation, createConversation, deleteConversation, dismissAction,
   getConversation, listConversations, sendMessage, MANAGER_ID,
 } from './chat.js';
+import { mcpCatalog } from './mcp/registry.js';
 
 /**
  * Rutas del chat con el IT Manager. Cada conversación es privada de quien la crea (los demás reciben 404).
  * Devuelve true si atendió la petición.
  */
-export async function chatApi({ db, runtime, settings, req, res, user, parts, env, h, access }) {
+export async function chatApi({ db, runtime, vault, settings, req, res, url, user, parts, env, h, access }) {
   const [resource, id, sub, subId] = parts;
   if (resource !== 'chat') return false;
 
@@ -20,7 +21,10 @@ export async function chatApi({ db, runtime, settings, req, res, user, parts, en
   // Datos para pintar el chat: con quién se habla y si los agentes son reales o de demostración.
   if (id === 'info' && req.method === 'GET') {
     const manager = db.prepare('SELECT id, name, title FROM agents WHERE id = ? AND retired_at IS NULL').get(MANAGER_ID);
-    h.send(res, 200, { manager: manager ?? null, demo: (settings?.runtime ?? 'mock') === 'mock' });
+    // A qué sistemas puede consultar el IT Manager en el proyecto indicado (solo si la persona tiene acceso a él).
+    const pid = url.searchParams.get('project_id') || 'general';
+    const connectors = access.can(pid) ? mcpCatalog(db, pid).map((c) => ({ slug: c.slug, name: c.name })) : [];
+    h.send(res, 200, { manager: manager ?? null, demo: (settings?.runtime ?? 'mock') === 'mock', connectors });
     return true;
   }
 
@@ -41,7 +45,7 @@ export async function chatApi({ db, runtime, settings, req, res, user, parts, en
   // Aprobar o descartar lo que propone el IT Manager
   if (id === 'actions' && sub && req.method === 'POST' && (subId === 'apply' || subId === 'dismiss')) {
     const action = subId === 'apply'
-      ? applyAction(db, runtime, sub, user, access, env)
+      ? await applyAction(db, runtime, sub, user, access, env, vault)
       : dismissAction(db, sub, user);
     h.send(res, 200, action);
     return true;
@@ -55,7 +59,7 @@ export async function chatApi({ db, runtime, settings, req, res, user, parts, en
   if (id && id !== 'actions' && sub === 'messages' && req.method === 'POST') {
     own(id);
     const body = await h.readJson(req);
-    sendMessage(db, runtime, id, body.body, env);
+    sendMessage(db, runtime, id, body.body, env, vault);
     h.send(res, 202, getConversation(db, id));
     return true;
   }

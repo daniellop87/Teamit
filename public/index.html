@@ -292,6 +292,27 @@
     #chatToggle { display: inline-block; } .suggestions { grid-template-columns: 1fr; }
     .chat-head { padding: 10px 12px; } #chatMessages { padding: 14px 12px; }
   }
+  /* Herramientas de Claude Desktop (MCP) */
+  .mcp-card { border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-top: 12px; display: grid; gap: 10px; background: var(--panel); }
+  .mcp-card.off { background: var(--soft); }
+  .mcp-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; } .mcp-head b { font-size: 15px; } .mcp-head .grow { flex: 1; }
+  .status { font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: var(--soft); color: var(--muted); }
+  .status.ok { background: color-mix(in srgb, var(--ok) 15%, var(--panel)); color: var(--ok); }
+  .status.warn { background: color-mix(in srgb, var(--warn) 18%, var(--panel)); color: var(--warn); }
+  .status.bad { background: color-mix(in srgb, var(--bad) 14%, var(--panel)); color: var(--bad); }
+  .mcp-cmd { font-family: ui-monospace, monospace; font-size: 12px; background: var(--soft); border-radius: 8px; padding: 8px 10px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
+  .mcp-tool { display: grid; grid-template-columns: minmax(0, 1fr) 210px; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+  .mcp-tool small { color: var(--muted); display: block; }
+  .mcp-tool .tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+  .tag { font-size: 11px; border-radius: 999px; padding: 0 8px; background: var(--soft); color: var(--muted); border: 1px solid var(--line); }
+  .tag.ro { color: var(--ok); } .tag.rw { color: var(--warn); } .tag.del { color: var(--bad); }
+  .cand { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--line); } .cand:first-child { border-top: 0; }
+  .cand label { display: block; flex: 1; min-width: 0; } .cand input { margin-top: 4px; }
+  .secret-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; } .secret-row input { flex: 1; min-width: 160px; }
+  .tool-calls { margin-top: 2px; color: var(--muted); font-size: 13px; } .tool-calls summary { cursor: pointer; }
+  .tool-calls li { margin: 4px 0; } .tool-calls code { font-size: 12px; }
+  .cn-ok { color: var(--ok); } .cn-bad { color: var(--bad); }
+  @media (max-width: 700px) { .mcp-tool { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -365,6 +386,7 @@
           <div class="chat-head">
             <span class="avatar d-direccion">IM</span>
             <div class="who"><b>IT Manager</b><small>Cuéntame lo que necesitas, con tus palabras.</small></div>
+            <span class="chip-info" id="chatConnectors" hidden></span>
             <span class="chip-info" id="chatProject"></span>
             <button class="secondary" id="chatToggle" type="button">Conversaciones</button>
           </div>
@@ -545,6 +567,14 @@
       <!-- Integraciones -->
       <div class="view" data-view="integraciones" hidden>
         <div class="view-head"><h1>Integraciones</h1><p>Herramientas a las que se conectan los agentes (Microsoft 365, BookStack…). Las compartidas las ven todos los proyectos; las de proyecto, solo el proyecto elegido.</p></div>
+        <section class="admin-only" id="mcpBox">
+          <h2>Herramientas de Claude Desktop</h2>
+          <p class="muted" style="margin-top:0">Conecta al IT Manager con tus sistemas (Microsoft 365, CMDB, BookStack, Gestión…) usando las extensiones que ya tienes en Claude Desktop. <b>Consultar es automático; cambiar algo lo aprueba siempre una persona.</b> Cada herramienta se ejecuta en este equipo, con tu usuario: revisa lo que arranca antes de activarla.</p>
+          <div class="row" style="margin-top:0"><button id="mcpScan">Buscar en Claude Desktop</button><button class="secondary" id="mcpAdd">Añadir a mano</button></div>
+          <div class="err" id="mcpError"></div>
+          <div id="mcpCandidates"></div>
+          <div id="mcpList"></div>
+        </section>
         <section>
           <h2>Conectores</h2>
           <div id="connectors"></div>
@@ -1513,6 +1543,7 @@ function route() {
   if (name === 'inicio') enterChat().catch((e) => toast(e.message, 'bad'));
   if (name === 'resumen') renderHome().catch(() => {});
   if (name === 'disenos') renderReviews().catch(failReview);
+  if (name === 'integraciones') renderMcp().catch(() => {});
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', route);
@@ -1616,8 +1647,134 @@ async function renderHome() {
   box.replaceChildren(...nodes);
 }
 
+// ---- Herramientas de Claude Desktop (MCP): importar, revisar y activar
+const POLICY_LABEL = { off: 'No usar', allow: 'Consultar (automático)', approve: 'Pedir aprobación' };
+const mcpFail = (e) => { $('#mcpError').textContent = e.message; toast(e.message, 'bad'); };
+function mcpStatus(c) {
+  if (c.enabled && c.pinned) return ['Activo', 'ok'];
+  if (c.enabled && !c.pinned) return ['Cambió: hay que revisarlo otra vez', 'bad'];
+  if (c.pinned) return ['Revisado, sin activar', 'warn'];
+  return ['Sin revisar', 'warn'];
+}
+async function renderMcp() {
+  if (!me || me.role !== 'admin') return;
+  $('#mcpError').textContent = '';
+  let st;
+  try { st = await api('mcp'); } catch (e) { mcpFail(e); return; }
+  const box = $('#mcpList'); box.replaceChildren();
+  if (!st.enabled) box.append(el('div', { class: 'banner' }, 'Las herramientas MCP están desactivadas en este servidor (TEAMIT_MCP_DISABLED=1).'));
+  if (!st.vault) box.append(el('div', { class: 'banner' }, 'El Vault no está activo: las credenciales de las herramientas no se pueden guardar.'));
+  if (!st.connectors.length) box.append(el('p', { class: 'muted' }, 'Todavía no hay ninguna herramienta conectada. Pulsa «Buscar en Claude Desktop» para importar las que ya tienes.'));
+  for (const c of st.connectors) box.append(mcpCard(c));
+}
+function mcpCard(c) {
+  const [label, kind] = mcpStatus(c);
+  const run = async (btn, fn, busy) => { btn.disabled = true; const t = btn.textContent; btn.textContent = busy; try { await fn(); } catch (e) { mcpFail(e); } finally { btn.disabled = false; btn.textContent = t; await renderMcp(); } };
+  const discover = el('button', { class: 'secondary' }, c.tools.length ? 'Volver a listar herramientas' : '1. Listar herramientas');
+  discover.addEventListener('click', () => run(discover, async () => { const r = await api('mcp/' + c.id + '/discover', { method: 'POST' }); toast(r.changed.length ? 'Cambiaron ' + r.changed.length + ' herramientas: revísalas' : 'Herramientas actualizadas'); }, 'Consultando…'));
+  const toggle = el('button', { class: c.enabled ? 'secondary' : '' }, c.enabled ? 'Desactivar' : '3. Activar');
+  toggle.disabled = !c.enabled && !c.pinned;
+  toggle.addEventListener('click', () => run(toggle, () => api('mcp/' + c.id + '/enable', { method: 'POST', body: { enabled: !c.enabled } }), '…'));
+  const del = el('button', { class: 'ghost', title: 'Quitar esta herramienta' }, 'Quitar');
+  del.addEventListener('click', async () => { if (!confirm('¿Quitar «' + c.name + '»? Sus credenciales del Vault no se borran.')) return; try { await api('connectors/' + c.id, { method: 'DELETE' }); await renderMcp(); } catch (e) { mcpFail(e); } });
+
+  const nodes = [
+    el('div', { class: 'mcp-head' }, el('b', {}, c.name), el('span', { class: 'tag' }, c.slug), el('span', { class: 'status ' + kind }, label), el('span', { class: 'grow' }),
+      el('span', { class: 'tag' }, c.scope === 'shared' ? 'Todos los proyectos' : 'Solo un proyecto'), toggle, del),
+  ];
+  if (c.description) nodes.push(el('div', { class: 'muted' }, c.description));
+  nodes.push(el('details', {}, el('summary', {}, 'Qué ejecuta en este equipo'),
+    el('div', { class: 'mcp-cmd', style: 'margin-top:6px' }, [c.command, ...c.args].join(' ')),
+    Object.keys(c.env).length ? el('div', { class: 'muted', style: 'margin-top:6px' }, 'Variables: ' + Object.entries(c.env).map(([k, v]) => k + '=' + v).join(', ')) : ''));
+
+  const missing = c.needs.filter((n) => !n.stored);
+  if (c.needs.length) {
+    const rows = c.needs.map((n) => {
+      if (n.stored) return el('div', { class: 'secret-row' }, el('span', { class: 'cn-ok' }, '✓'), el('span', {}, n.label + ' guardada en el Vault'));
+      const input = el('input', { type: 'password', placeholder: 'Valor de ' + n.label, autocomplete: 'off' });
+      const save = el('button', { class: 'secondary' }, 'Guardar en el Vault');
+      save.addEventListener('click', () => run(save, async () => { await api('mcp/' + c.id + '/secrets', { method: 'POST', body: { env: n.env, value: input.value } }); toast('Guardada en el Vault'); }, 'Guardando…'));
+      return el('div', { class: 'secret-row' }, el('span', {}, n.label + ':'), input, save);
+    });
+    nodes.push(el('div', {}, el('strong', {}, 'Credenciales'), ...(missing.length ? [el('div', { class: 'muted' }, 'Se guardan cifradas en el Vault; Teamit nunca las muestra.')] : []), ...rows));
+  }
+
+  nodes.push(el('div', { class: 'row', style: 'margin:0' }, discover,
+    c.last_discovery ? el('small', { class: 'muted' }, c.last_discovery.ok ? c.last_discovery.tools + ' herramientas · ' + new Date(c.last_discovery.at).toLocaleString() : 'Falló: ' + c.last_discovery.error) : el('small', { class: 'muted' }, 'Arranca la herramienta en este equipo para ver qué ofrece.')));
+  if (c.last_discovery && !c.last_discovery.ok) nodes.push(el('div', { class: 'err' }, c.last_discovery.error));
+
+  if (c.tools.length) {
+    nodes.push(el('div', {}, el('strong', {}, '2. Elige qué puede hacer el IT Manager con cada herramienta'),
+      el('div', { class: 'muted' }, '«Consultar» solo para las que leen. Las que cambian algo se proponen y las aprueba una persona responsable.')));
+    for (const t of c.tools) {
+      const sel = el('select', { ariaLabel: 'Qué puede hacer con ' + t.name }, ...Object.entries(POLICY_LABEL).map(([k, v]) => el('option', { value: k, selected: k === t.policy }, v)));
+      sel.addEventListener('change', async () => {
+        const send = (confirm) => api('mcp/' + c.id + '/tools/' + encodeURIComponent(t.name), { method: 'PUT', body: { policy: sel.value, confirm } });
+        try {
+          try { await send(false); } catch (e) {
+            if (!/confirm/.test(e.message) || !confirm('«' + t.name + '» no declara ser de solo lectura.\n\n¿Estás seguro de que solo consulta y no cambia nada?')) throw e;
+            await send(true);
+          }
+          await renderMcp();
+        } catch (e) { mcpFail(e); await renderMcp(); }
+      });
+      nodes.push(el('div', { class: 'mcp-tool' },
+        el('div', {}, el('b', {}, t.name), el('small', {}, t.description || '(sin descripción)'),
+          el('div', { class: 'tags' }, t.read_only ? el('span', { class: 'tag ro' }, 'solo lectura') : el('span', { class: 'tag rw' }, 'puede cambiar cosas'), t.destructive ? el('span', { class: 'tag del' }, 'destructiva') : '')), sel));
+    }
+  }
+  return el('div', { class: 'mcp-card' + (c.enabled && c.pinned ? '' : ' off') }, ...nodes);
+}
+$('#mcpScan').addEventListener('click', async () => {
+  const box = $('#mcpCandidates'); box.replaceChildren(); $('#mcpError').textContent = '';
+  let r;
+  try { r = await api('mcp/desktop'); } catch (e) { mcpFail(e); return; }
+  if (!r.found) { box.append(el('div', { class: 'banner' }, 'No encuentro Claude Desktop en este equipo (busqué en ' + r.dir + '). Si lo tienes en otra carpeta, arranca Teamit con TEAMIT_CLAUDE_DESKTOP_DIR, o usa «Añadir a mano».')); return; }
+  if (!r.candidates.length) { box.append(el('div', { class: 'banner' }, 'Claude Desktop no tiene extensiones ni servidores instalados.')); return; }
+  const boxes = [];
+  const rows = r.candidates.map((c) => {
+    const cb = el('input', { type: 'checkbox', disabled: !c.importable || c.already_imported, checked: c.importable && !c.already_imported });
+    boxes.push([cb, c]);
+    const lines = [el('b', {}, c.display_name), ' ', el('span', { class: 'tag' }, c.source === 'desktop-extension' ? 'extensión' : 'configuración'), c.already_imported ? el('span', { class: 'status ok', style: 'margin-left:6px' }, 'ya importada') : '', !c.enabled_in_desktop ? el('span', { class: 'status warn', style: 'margin-left:6px' }, 'desactivada en Claude Desktop') : ''];
+    return el('div', { class: 'cand' }, cb, el('label', {}, ...lines,
+      c.description ? el('div', { class: 'muted' }, c.description) : '',
+      c.command ? el('div', { class: 'mcp-cmd', style: 'margin-top:4px' }, [c.command, ...c.args].join(' ')) : '',
+      c.needs.length ? el('div', { class: 'muted' }, 'Credenciales: ' + c.needs.map((n) => n.label + (n.found ? ' (se guardará en el Vault)' : ' (habrá que introducirla)')).join(', ')) : '',
+      ...c.warnings.map((w) => el('div', { class: 'cn-bad' }, w))));
+  });
+  const scope = el('select', {}, el('option', { value: 'shared' }, 'Para todos los proyectos'), el('option', { value: 'project' }, 'Solo para el proyecto actual'));
+  const go1 = el('button', {}, 'Importar las marcadas');
+  go1.addEventListener('click', async () => {
+    const keys = boxes.filter(([cb]) => cb.checked && !cb.disabled).map(([, c]) => c.key);
+    if (!keys.length) { toast('Marca alguna', 'bad'); return; }
+    go1.disabled = true;
+    try {
+      const res = await api('mcp/import', { method: 'POST', body: { keys, scope: scope.value, ...(scope.value === 'project' ? { project_id: projectId } : {}) } });
+      const ok = res.results.filter((x) => x.ok).length;
+      toast(ok + ' importadas' + (ok < res.results.length ? ', ' + (res.results.length - ok) + ' con problemas' : '') + '. Ahora revísalas abajo.');
+      box.replaceChildren(); await renderMcp();
+    } catch (e) { mcpFail(e); go1.disabled = false; }
+  });
+  box.append(el('div', { class: 'mcp-card' }, el('b', {}, 'Encontrado en Claude Desktop (' + r.dir + ')'), ...rows, ...r.warnings.map((w) => el('div', { class: 'muted' }, w)),
+    el('div', { class: 'row', style: 'margin:0' }, scope, go1, el('small', { class: 'muted' }, 'Se importan sin activar: tú las revisas y las activas.'))));
+});
+$('#mcpAdd').addEventListener('click', () => openEditor({
+  title: 'Añadir una herramienta a mano',
+  fields: [{ name: 'name', label: 'Nombre (p. ej. CMDB)' }, { name: 'description', label: 'Para qué sirve', type: 'textarea' },
+    { name: 'command', label: 'Comando que la arranca (p. ej. node o npx)', hint: 'Teamit lo ejecuta en este equipo: revisa que sea de confianza.' },
+    { name: 'args', label: 'Argumentos (uno por línea)', type: 'textarea' },
+    { name: 'env', label: 'Variables NO secretas (CLAVE=valor, una por línea)', type: 'textarea', hint: 'Las credenciales se guardan después en el Vault.' }],
+  values: {},
+  onSave: async (b) => {
+    const env = {};
+    for (const line of String(b.env || '').split('\n').map((x) => x.trim()).filter(Boolean)) { const i = line.indexOf('='); if (i < 1) throw new Error('Cada variable debe ser CLAVE=valor'); env[line.slice(0, i).trim()] = line.slice(i + 1); }
+    await api('mcp/connectors', { method: 'POST', body: { name: b.name, description: b.description, command: b.command, args: String(b.args || '').split('\n').map((x) => x.trim()).filter(Boolean), env, scope: 'shared' } });
+    await renderMcp();
+  },
+}));
+
 // ---- Chat con el IT Manager
-const chat = { conv: null, messages: [], actions: [], list: [], info: null, timer: null, busy: false, fails: 0 };
+const chat = { conv: null, messages: [], actions: [], tool_calls: [], list: [], info: null, timer: null, busy: false, fails: 0, running: new Set() };
 const SUGGESTIONS = [
   { title: 'Planificar un proyecto', hint: 'Lo divide en tareas y reparte cada una al agente adecuado.', text: 'Quiero planificar un proyecto: ' },
   { title: 'Diseñar una solución', hint: 'Te propone una arquitectura con seguridad, copias y coste.', text: 'Quiero diseñar una solución para ' },
@@ -1704,19 +1861,38 @@ function actionCard(a) {
       el('ul', { class: 'ac-list' }, ...a.payload.tickets.map((t) => el('li', {}, t.title, el('small', {}, ' · ' + (t.assignee_id ? agentName(t.assignee_id) : 'sin asignar') + ' · ' + PRIO[t.priority])))));
     if (a.status === 'proposed') buttons.append(el('button', { onclick: () => runChatAction(a, 'apply') }, 'Crear estas tareas'));
     if (a.status === 'applied') buttons.append(el('span', { class: 'ok-text' }, '✓ ' + a.result.ticket_ids.length + ' tareas creadas'), el('button', { class: 'secondary', onclick: () => go('tickets') }, 'Ver en Tickets'));
+  } else if (a.kind === 'connector_call') {
+    const args = Object.entries(a.payload.arguments || {});
+    const busy = chat.running.has(a.id) || a.status === 'running';
+    body.push(el('h4', {}, a.title),
+      el('div', { class: 'muted' }, 'Sistema: ' + a.payload.connector_name + ' · Herramienta: ' + a.payload.tool),
+      args.length ? el('ul', { class: 'ac-list' }, ...args.map(([k, v]) => el('li', {}, k + ': ', el('code', {}, typeof v === 'string' ? v : JSON.stringify(v))))) : el('small', { style: 'color:var(--muted)' }, 'Sin argumentos'));
+    if (a.status === 'proposed') body.push(el('small', { style: 'color:var(--muted)' }, 'Cambia algo en un sistema real. Lo aprueba un administrador o un responsable del proyecto.'));
+    if (a.status === 'proposed' || busy) buttons.append(el('button', { disabled: busy, onclick: () => runChatAction(a, 'apply') }, busy ? 'Haciéndolo…' : 'Hacer este cambio'));
+    if (a.status === 'applied') {
+      buttons.append(el('span', { class: 'ok-text' }, '✓ Hecho'));
+      if (a.result && a.result.output) body.push(el('details', {}, el('summary', {}, 'Ver lo que respondió el sistema'), el('pre', { style: 'white-space:pre-wrap;margin:6px 0 0' }, a.result.output)));
+    }
+    if (a.status === 'failed') body.push(el('div', { class: 'cn-bad' }, 'No se pudo hacer: ' + (a.error || 'error desconocido')));
   } else {
     body.push(el('h4', {}, a.title), el('details', {}, el('summary', {}, 'Ver el diseño que se enviará'), el('div', { class: 'md', style: 'margin-top:6px' }, mdNodes(a.payload.content))));
     if (a.payload.budget_monthly != null) body.push(el('small', { style: 'color:var(--muted)' }, 'Presupuesto mensual indicado: ' + a.payload.budget_monthly));
     if (a.status === 'proposed') buttons.append(el('button', { onclick: () => runChatAction(a, 'apply') }, 'Evaluar con los especialistas'));
     if (a.status === 'applied') buttons.append(el('span', { class: 'ok-text' }, '✓ Evaluación en marcha'), el('button', { class: 'secondary', onclick: () => { go('disenos'); showReview(a.result.review_id).catch(failReview); } }, 'Ver resultado'));
   }
-  if (a.status === 'proposed') buttons.append(el('button', { class: 'secondary', onclick: () => runChatAction(a, 'dismiss') }, 'Descartar'));
+  if (a.status === 'proposed' && !chat.running.has(a.id)) buttons.append(el('button', { class: 'secondary', onclick: () => runChatAction(a, 'dismiss') }, 'Descartar'));
   if (a.status === 'dismissed') buttons.append(el('span', {}, 'Descartado'));
   return el('div', { class: cls }, ...body, buttons);
 }
 
 function botBubble(m) {
   const col = el('div', { class: 'msg-col' });
+  const calls = chat.tool_calls.filter((t) => t.message_id === m.id);
+  if (calls.length) {
+    col.append(el('details', { class: 'tool-calls' }, el('summary', {}, 'Consultó ' + new Set(calls.map((t) => t.connector_name)).size + (new Set(calls.map((t) => t.connector_name)).size === 1 ? ' sistema' : ' sistemas') + ' (' + calls.length + (calls.length === 1 ? ' consulta' : ' consultas') + ')'),
+      el('ul', {}, ...calls.map((t) => el('li', {}, el('b', {}, t.connector_name + ' › ' + t.tool), ' ', el('span', { class: t.status === 'ok' ? 'cn-ok' : 'cn-bad' }, t.status === 'ok' ? 'correcta' : t.status === 'denied' ? 'no permitida' : 'con error'),
+        t.status === 'ok' ? el('div', {}, el('code', {}, t.result_preview.slice(0, 160) + (t.result_preview.length > 160 ? '…' : ''))) : el('div', {}, t.error))))));
+  }
   col.append(el('div', { class: 'bubble md' + (m.is_error ? ' bad' : '') }, mdNodes(m.body)));
   for (const a of chat.actions.filter((x) => x.message_id === m.id)) col.append(actionCard(a));
   const tools = el('div', { class: 'msg-tools' });
@@ -1732,6 +1908,7 @@ function welcome() {
     el('span', { class: 'avatar big d-direccion' }, 'IM'),
     el('h1', {}, '¿En qué te ayudo?'),
     el('p', {}, 'Soy tu IT Manager. Cuéntame lo que necesitas con tus palabras: puedo diseñar una solución, planificar un proyecto y repartir el trabajo entre el equipo.' + (project ? ' Trabajamos en el proyecto «' + project.name + '».' : '')),
+    ((chat.info && chat.info.connectors) || []).length ? el('p', {}, 'Puedo consultar tus sistemas: ' + chat.info.connectors.map((c) => c.name).join(', ') + '.') : (me && me.role === 'admin' ? el('p', {}, 'Para que consulte tus sistemas (Microsoft 365, CMDB, BookStack…), conéctalos en ', el('a', { href: '#/integraciones' }, 'Más herramientas → Integraciones'), '.') : ''),
     el('div', { class: 'suggestions' }, ...SUGGESTIONS.map((x) => el('button', { type: 'button', class: 'suggestion', onclick: () => { const i = $('#chatInput'); i.value = x.text; autogrow(); i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, el('b', {}, x.title), el('span', {}, x.hint)))));
 }
 
@@ -1749,6 +1926,8 @@ function renderChat() {
   const pid = chat.conv ? chat.conv.project_id : (projects.some((p) => p.id === projectId) ? projectId : null);
   const proj = projects.find((p) => p.id === pid);
   $('#chatProject').textContent = 'Proyecto: ' + (proj ? proj.name : 'General');
+  const conns = (chat.info && chat.info.connectors) || [];
+  $('#chatConnectors').hidden = !conns.length; $('#chatConnectors').textContent = 'Conectado a: ' + conns.map((c) => c.name).join(', ');
   const list = $('#chatConvList'); list.replaceChildren();
   if (!chat.list.length) list.append(el('small', { class: 'muted', style: 'padding:8px' }, 'Aún no hay conversaciones.'));
   for (const c of chat.list) {
@@ -1758,14 +1937,14 @@ function renderChat() {
   }
 }
 
-function applyChatData(d) { chat.conv = d.conversation; chat.messages = d.messages; chat.actions = d.actions; renderChat(); }
+function applyChatData(d) { chat.conv = d.conversation; chat.messages = d.messages; chat.actions = d.actions; chat.tool_calls = d.tool_calls || []; renderChat(); }
 async function refreshChatList() { chat.list = await api('chat'); }
 async function openConversation(id) {
   clearTimeout(chat.timer);
   applyChatData(await api('chat/' + id)); await refreshChatList(); renderChat();
   if (thinking()) pollChat();
 }
-function newChat() { clearTimeout(chat.timer); chat.conv = null; chat.messages = []; chat.actions = []; $('#chatList').classList.remove('show'); renderChat(); $('#chatInput').focus(); }
+function newChat() { clearTimeout(chat.timer); chat.conv = null; chat.messages = []; chat.actions = []; chat.tool_calls = []; $('#chatList').classList.remove('show'); renderChat(); $('#chatInput').focus(); }
 async function deleteConversation(c) {
   if (!confirm('¿Borrar la conversación «' + c.title + '»? No se puede deshacer.')) return;
   try { await api('chat/' + c.id, { method: 'DELETE' }); if (chat.conv && chat.conv.id === c.id) newChat(); await refreshChatList(); renderChat(); } catch (e) { toast(e.message, 'bad'); }
@@ -1781,7 +1960,7 @@ function pollChat() {
   }, 1500);
 }
 async function enterChat() {
-  if (!chat.info) chat.info = await api('chat/info').catch(() => ({ demo: false, manager: null }));
+  chat.info = await api('chat/info' + (projects.some((p) => p.id === projectId) ? '?project_id=' + encodeURIComponent(projectId) : '')).catch(() => ({ demo: false, manager: null, connectors: [] }));
   $('#chatDemo').hidden = !chat.info.demo;
   $('#chatInput').placeholder = window.innerWidth <= 900 ? 'Escribe lo que necesitas…' : 'Escribe lo que necesitas, p. ej. «Quiero montar un servidor de ficheros»';
   await refreshChatList().catch(() => {});
@@ -1808,12 +1987,14 @@ async function sendChat(text) {
 }
 function retryLast() { const last = [...chat.messages].reverse().find((m) => m.role === 'user'); if (last) sendChat(last.body); }
 async function runChatAction(a, verb) {
+  if (verb === 'apply') { chat.running.add(a.id); renderChat(); }
   try {
     const r = await api('chat/actions/' + a.id + '/' + verb, { method: 'POST' });
     const k = chat.actions.findIndex((x) => x.id === a.id); if (k >= 0) chat.actions[k] = r;
     renderChat();
-    if (verb === 'apply') { toast(a.kind === 'create_tickets' ? 'Tareas creadas' : 'Evaluación en marcha'); load().catch(() => {}); renderReviews().catch(() => {}); }
+    if (verb === 'apply') { toast(a.kind === 'create_tickets' ? 'Tareas creadas' : a.kind === 'connector_call' ? (r.status === 'applied' ? 'Cambio hecho' : 'No se pudo hacer el cambio') : 'Evaluación en marcha', r.status === 'failed' ? 'bad' : ''); load().catch(() => {}); renderReviews().catch(() => {}); }
   } catch (e) { toast(e.message, 'bad'); }
+  finally { chat.running.delete(a.id); renderChat(); }
 }
 function autogrow() { const i = $('#chatInput'); i.style.height = 'auto'; i.style.height = Math.min(i.scrollHeight, 200) + 'px'; }
 $('#chatForm').addEventListener('submit', (e) => { e.preventDefault(); sendChat($('#chatInput').value); });

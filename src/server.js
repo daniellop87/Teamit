@@ -25,6 +25,7 @@ import { AuditError, assertCanClose, publicProject } from './audit.js';
 import { auditApi } from './api_audit.js';
 import { reviewsApi } from './api_reviews.js';
 import { chatApi } from './api_chat.js';
+import { mcpApi } from './api_mcp.js';
 import { backupName, backupTo } from './backups.js';
 import { logEvent } from './events.js';
 import { slaHours } from './runner.js';
@@ -306,7 +307,8 @@ export function createApp({
       if (await learningApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await auditApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await reviewsApi({ db, runtime, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
-      if (await chatApi({ db, runtime, settings, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      if (await mcpApi({ db, vault, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      if (await chatApi({ db, runtime, vault, settings, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await vmsApi({ db, vault, vms, req, res, url, user, parts, h: helpers, access })) return undefined;
     }
