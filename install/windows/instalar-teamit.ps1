@@ -7,7 +7,8 @@
     - Usa la carpeta donde está este repositorio (o la que indiques con -Carpeta).
     - Crea el usuario administrador (la contraseña se te pide aquí y no se guarda en ningún fichero).
     - Crea la tarea programada "Teamit": arranca al encender el equipo, sin esperar a que inicies sesión,
-      y se reinicia sola si el servidor se cae.
+      y se reinicia sola si el servidor se cae. Si Windows no lo permite con tu cuenta (por ejemplo, una cuenta
+      de Microsoft Entra), arranca al iniciar sesión.
     - Lo arranca, lo comprueba y abre el navegador.
 
     Teamit solo escucha en este equipo (127.0.0.1): no se abre ningún puerto hacia la red.
@@ -31,7 +32,7 @@ param(
     [string]$Usuario = 'admin',
     [string]$Repositorio = 'https://github.com/daniellop87/Teamit',
     [string]$Rama = 'main',
-    # Arranca al iniciar sesión en Windows en vez de al encender el equipo.
+    # Arranca al iniciar sesión en Windows en vez de al encender el equipo (se usa solo si tu cuenta no permite lo segundo).
     [switch]$SoloAlIniciarSesion,
     # No abre el navegador al terminar.
     [switch]$SinNavegador
@@ -147,14 +148,26 @@ $lanzador = Join-Path $Carpeta 'install\windows\iniciar-teamit.ps1'
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $argumentosTarea = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $lanzador + '"'
 $accion = New-ScheduledTaskAction -Execute $powershell -Argument $argumentosTarea -WorkingDirectory $Carpeta
-$disparadores = @()
-if (-not $SoloAlIniciarSesion) { $disparadores += New-ScheduledTaskTrigger -AtStartup }
-$disparadores += New-ScheduledTaskTrigger -AtLogOn -User $usuarioWindows
 $opciones = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
     -MultipleInstances IgnoreNew -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
-$principal = New-ScheduledTaskPrincipal -UserId $usuarioWindows -LogonType S4U -RunLevel Limited
-Register-ScheduledTask -TaskName $script:NombreTarea -Action $accion -Trigger $disparadores -Settings $opciones -Principal $principal `
-    -Description 'Teamit: equipo de IT de agentes de IA. Arranca el servidor en 127.0.0.1.' -Force | Out-Null
+
+# Tipo 'S4U': arranca al encender el equipo, sin sesión iniciada y sin guardar tu contraseña.
+# Tipo 'Interactive': arranca cuando inicias sesión en Windows.
+function Register-TareaTeamit {
+    param([string]$Tipo)
+    $disparadores = @()
+    if (($Tipo -eq 'S4U') -and (-not $SoloAlIniciarSesion)) { $disparadores += New-ScheduledTaskTrigger -AtStartup }
+    $disparadores += New-ScheduledTaskTrigger -AtLogOn -User $usuarioWindows
+    $principal = New-ScheduledTaskPrincipal -UserId $usuarioWindows -LogonType $Tipo -RunLevel Limited
+    Register-ScheduledTask -TaskName $script:NombreTarea -Action $accion -Trigger $disparadores -Settings $opciones -Principal $principal `
+        -Description 'Teamit: equipo de IT de agentes de IA. Arranca el servidor en 127.0.0.1.' -Force | Out-Null
+}
+
+# Con una cuenta de Microsoft Entra (AzureAD\...), Windows registra la tarea sin sesión iniciada pero no llega a arrancarla:
+# en ese caso se usa directamente el arranque al iniciar sesión.
+$tipoTarea = 'S4U'
+if (($env:USERDOMAIN -eq 'AzureAD') -or $SoloAlIniciarSesion) { $tipoTarea = 'Interactive' }
+Register-TareaTeamit -Tipo $tipoTarea
 Write-Host ("Tarea programada '{0}' creada (usuario {1})." -f $script:NombreTarea, $usuarioWindows)
 
 # 7. Acceso directo en el escritorio
@@ -165,17 +178,35 @@ Set-Content -Path $atajo -Value ("[InternetShortcut]`r`nURL=http://127.0.0.1:{0}
 # 8. Arrancar y comprobar
 Write-Host 'Arrancando Teamit...'
 Start-ScheduledTask -TaskName $script:NombreTarea
-if (Wait-Teamit -Puerto $Puerto -Segundos 90) {
+$segundos = 90
+if ($tipoTarea -eq 'S4U') { $segundos = 25 }
+$funciona = Wait-Teamit -Puerto $Puerto -Segundos $segundos
+
+if ((-not $funciona) -and ($tipoTarea -eq 'S4U')) {
+    $resultado = (Get-ScheduledTaskInfo -TaskName $script:NombreTarea).LastTaskResult
+    Write-Warning ("Windows no ha podido arrancar la tarea sin sesión iniciada (código {0}). Paso a arrancarla al iniciar sesión." -f $resultado)
+    Stop-Teamit -Carpeta $Carpeta
+    $tipoTarea = 'Interactive'
+    Register-TareaTeamit -Tipo $tipoTarea
+    Start-ScheduledTask -TaskName $script:NombreTarea
+    $funciona = Wait-Teamit -Puerto $Puerto -Segundos 90
+}
+
+if ($funciona) {
+    $cuando = 'al iniciar sesión en Windows'
+    if ($tipoTarea -eq 'S4U') { $cuando = 'al encender el equipo, sin esperar a iniciar sesión' }
     Write-Host ''
     Write-Host 'Teamit está funcionando.' -ForegroundColor Green
     Write-Host ("  Dirección:     http://127.0.0.1:{0}/  (también en el escritorio: Teamit)" -f $Puerto)
     Write-Host ("  Usuario:       {0}" -f $Usuario)
+    Write-Host ("  Arranca:       {0}" -f $cuando)
     Write-Host ("  Agentes:       {0}" -f $(if ($Runtime -eq 'claude') { 'reales (Claude Code)' } else { 'simulados (no gasta nada). Para usar los reales, vuelve a ejecutar con -Runtime claude' }))
     Write-Host ("  Registro:      {0}" -f (Join-Path $Carpeta 'data\logs\teamit.log'))
-    Write-Host '  Arranca solo con el equipo. Para actualizarlo: install\windows\actualizar-teamit.ps1'
+    Write-Host '  Para actualizarlo: install\windows\actualizar-teamit.ps1'
     if (-not $SinNavegador) { Start-Process ("http://127.0.0.1:{0}/" -f $Puerto) }
 }
 else {
-    Write-Warning ("No ha contestado en 90 segundos. Mira el registro: {0}" -f (Join-Path $Carpeta 'data\logs\teamit.log'))
+    Write-Warning 'Teamit no ha contestado. Esto es lo que dice Windows y el registro:'
+    Show-DiagnosticoTeamit -Carpeta $Carpeta
     exit 1
 }

@@ -131,6 +131,39 @@ Los agentes pueden **crear y usar máquinas Linux o Windows en tu Proxmox** cuan
 - Cada ejecución guarda su modo (`plan`/`act`) y la aprobación usada; el registro de actividad anota quién aprobó qué plan.
 - **Cambio importante**: `TEAMIT_PERMISSION_MODE` ya no se usa. Antes un valor distinto de `plan` daba permisos a todos los agentes; ahora solo se actúa con aprobación y en proyectos que lo permitan.
 
+### Chat con el IT Manager
+
+Es la pantalla de inicio: una conversación con el IT Manager, en tus palabras. Le dices «quiero montar un servidor de ficheros para 30 personas» y te hace las preguntas que necesite, te propone un diseño o un plan, y puede pasar a la acción:
+
+- **Crear el plan de trabajo:** propone una lista de tareas, cada una para el agente adecuado del equipo. Si aceptas, se crean como tickets en el proyecto.
+- **Evaluar un diseño:** manda el diseño a los cinco especialistas (ver «Evaluación de diseños»).
+
+**El IT Manager propone y tú decides.** Cada acción aparece como una tarjeta con un botón; no se crea nada hasta que lo pulsas, y se hace con tus permisos (no puedes crear tareas en un proyecto al que no tienes acceso). Cada respuesta se puede copiar o descargar en Markdown.
+
+- Las conversaciones son **privadas**: solo las ve quien las crea (ni siquiera los administradores).
+- Cada conversación trabaja sobre el proyecto que tenías elegido al empezarla.
+- Lo que escribe el modelo se pinta siempre como texto, nunca como HTML, y las acciones que propone se validan: el agente asignado debe existir, hay un máximo de 15 tareas por acción y 5 acciones por mensaje, y todo lo demás se descarta.
+- El IT Manager corre en solo lectura, sin herramientas y desde una carpeta vacía; respeta los presupuestos del agente, del proyecto y el global, y su gasto cuenta en ellos.
+- En modo demostración (`TEAMIT_RUNTIME=mock`, el predeterminado) responde con ejemplos para que veas el flujo; el panel lo avisa. Con agentes reales (`TEAMIT_RUNTIME=claude`) razona de verdad.
+
+### Herramientas de Claude Desktop (MCP)
+
+El IT Manager puede usar las **extensiones y servidores MCP que ya tienes en Claude Desktop** (Microsoft 365, CMDB, BookStack, Gestión…) para consultar tus sistemas y proponer cambios en ellos. Se gestionan en *Más herramientas → Integraciones → Herramientas de Claude Desktop* (solo administradores), en tres pasos:
+
+1. **Importar:** «Buscar en Claude Desktop» lee `claude_desktop_config.json` y las extensiones instaladas (`Claude Extensions`). Se importan **sin activar**. Las credenciales que traigan se guardan en el Vault, nunca en la base de datos ni en pantalla; las que no se encuentren (Claude Desktop puede guardarlas en el llavero del sistema) se introducen a mano.
+2. **Revisar:** «Listar herramientas» arranca el conector en este equipo y muestra lo que ofrece. Para cada herramienta eliges: *No usar*, *Consultar (automático)* o *Pedir aprobación*. Por defecto solo las que se declaran de solo lectura quedan en *Consultar*; las destructivas nunca pueden ser automáticas.
+3. **Activar.**
+
+**Consultar es automático; cambiar algo lo aprueba una persona.** El IT Manager lee por sí solo (hasta 3 rondas y 8 consultas por mensaje) y lo que quiere cambiar aparece como tarjeta «Hacer este cambio». Aprobarla requiere ser administrador o responsable del proyecto, se hace una sola vez y queda guardado quién la aprobó y cuándo (y todas las consultas, en la conversación).
+
+Seguridad:
+
+- Un conector es un programa que se ejecuta en este equipo con tu usuario: solo los administradores los registran, y se ve el comando exacto antes de activarlo.
+- El comando queda **fijado por huella**: si cambia (comando, argumentos, variables), no se ejecuta hasta revisarlo otra vez. Si una herramienta cambia de descripción o de parámetros, vuelve a *No usar*.
+- Los conectores arrancan con un entorno mínimo (sin variables `TEAMIT_*` ni credenciales del servidor); solo reciben sus propias credenciales del Vault, y las de escritura únicamente al ejecutar un cambio aprobado.
+- Se rechazan las peticiones de los conectores al cliente (`sampling`, `roots`); las respuestas se recortan (12 000 caracteres por resultado) y el modelo las recibe marcadas como datos no fiables, nunca como instrucciones.
+- Interruptor de emergencia: `TEAMIT_MCP_DISABLED=1` desactiva todos los conectores.
+
 ### Evaluación de diseños
 
 Pega cualquier diseño (texto, Markdown, Terraform, diagrama como código…) y cinco especialistas lo revisan en paralelo, en solo lectura:
@@ -193,8 +226,8 @@ El instalador:
 1. Comprueba Node (22.13 o superior) y Git, y los instala con `winget` si faltan.
 2. Usa la carpeta del repositorio desde el que lo ejecutas (o la que indiques con `-Carpeta`). Si no hay cambios locales, la actualiza antes.
 3. Te pide la contraseña del administrador (mínimo 12 caracteres) y crea el usuario. La contraseña no se guarda en ningún fichero. Si ya existe una base de datos, conserva los usuarios y no pregunta nada.
-4. Crea la tarea programada **Teamit**, que arranca al encender el equipo, sin esperar a que inicies sesión, y se reinicia sola hasta 5 veces si el servidor falla.
-5. Lo arranca, comprueba que contesta, crea el acceso directo **Teamit** en el escritorio y abre el navegador.
+4. Crea la tarea programada **Teamit**, que arranca al encender el equipo, sin esperar a que inicies sesión, y se reinicia sola hasta 5 veces si el servidor falla. Si Windows no deja arrancarla sin sesión con tu cuenta (es lo que pasa con las cuentas de Microsoft Entra, `AzureAD\...`), el instalador lo detecta y la deja para que arranque **al iniciar sesión en Windows**.
+5. Lo arranca, comprueba que contesta, crea el acceso directo **Teamit** en el escritorio y abre el navegador. Si no contesta, muestra el estado de la tarea y las últimas líneas del registro.
 
 Teamit sigue escuchando solo en `127.0.0.1`: no se abre ningún puerto en el cortafuegos. La tarea corre con **tu usuario de Windows**, sin privilegios de administrador, y no con la cuenta `SYSTEM`: así los agentes no tienen control sobre todo el equipo, y Claude Code encuentra tu sesión iniciada.
 
@@ -243,6 +276,10 @@ Los ajustes quedan en `data\servicio.json` y el registro en `data\logs\teamit.lo
 | `TEAMIT_RUN_MAX_USD` | `1` | Tope de gasto por ejecución (se reduce si queda menos presupuesto). |
 | `TEAMIT_REVIEW_CALL_MAX_USD` | `1` | Tope de gasto por llamada de la evaluación de diseños (6 llamadas por evaluación). |
 | `TEAMIT_REVIEW_MODEL` | modelo por defecto | Modelo para la evaluación de diseños. |
+| `TEAMIT_CHAT_CALL_MAX_USD` | `1` | Tope de gasto por respuesta del IT Manager en el chat. |
+| `TEAMIT_CHAT_MODEL` | modelo por defecto | Modelo del chat con el IT Manager. |
+| `TEAMIT_MCP_DISABLED` | _(vacío)_ | `1` desactiva todos los conectores MCP (interruptor de emergencia). |
+| `TEAMIT_CLAUDE_DESKTOP_DIR` | `%APPDATA%\Claude` | Carpeta de Claude Desktop de la que se importan las herramientas. |
 | `TEAMIT_MODEL_HAIKU` / `_SONNET` / `_OPUS` | alias del mismo nombre | Modelo real que usa cada nivel. |
 | `TEAMIT_MAX_SUBAGENTS` / `TEAMIT_MAX_SUBAGENTS_TOTAL` | `3` / `15` | Subagentes activos por creador / en total. |
 | `TEAMIT_COOKIE_SECURE` | desactivado | Con `1`, la cookie de sesión solo viaja por HTTPS. |
@@ -335,6 +372,32 @@ Los tickets aceptan `due_at` al crearse y editarse (`null` la quita) y devuelven
 | `GET /api/stream` | Flujo de eventos (SSE) para que los paneles se actualicen solos. |
 | `GET /api/backup` | Descarga una copia de la base (solo admin). |
 | `GET /api/health` | Comprobación de salud, sin sesión. |
+
+### Chat con el IT Manager
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET /api/chat/info` | Con quién se habla, si los agentes son de demostración y a qué sistemas puede consultar en el proyecto (`?project_id=`). |
+| `GET /api/chat` | Tus conversaciones. |
+| `POST /api/chat` | Crea una conversación (opcional `project_id`). |
+| `GET /api/chat/:id` | Mensajes, acciones propuestas y consultas hechas a los conectores. Solo la ve quien la creó (404 para el resto). |
+| `POST /api/chat/:id/messages` | Envía un mensaje (`body`). Responde 202 y el IT Manager contesta en segundo plano: consulta la conversación hasta que su estado vuelva a `idle`. |
+| `POST /api/chat/actions/:id/apply` | Aprueba una acción propuesta (se hace con tus permisos y solo una vez). |
+| `POST /api/chat/actions/:id/dismiss` | Descarta una acción propuesta. |
+| `DELETE /api/chat/:id` | Borra una conversación. |
+
+### Herramientas MCP (solo administradores)
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET /api/mcp` | Conectores MCP registrados, con sus herramientas y política. |
+| `GET /api/mcp/desktop` | Lo que hay instalado en Claude Desktop (sin datos sensibles). |
+| `POST /api/mcp/import` | Importa candidatos (`keys`, `scope`, `project_id`); quedan sin activar. |
+| `POST /api/mcp/connectors` | Registra un conector a mano (`name`, `command`, `args`, `env`). |
+| `POST /api/mcp/:id/discover` | Arranca el conector y lista sus herramientas. |
+| `PUT /api/mcp/:id/tools/:nombre` | Política de una herramienta: `off`, `allow` o `approve` (`confirm` si no declara ser de solo lectura). |
+| `POST /api/mcp/:id/secrets` | Guarda una credencial en el Vault (`env`, `value`). |
+| `POST /api/mcp/:id/enable` | Activa o desactiva (`enabled`); exige que lo revisado coincida con lo guardado. |
 
 ### Evaluación de diseños
 

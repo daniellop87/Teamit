@@ -1,0 +1,76 @@
+import {
+  ChatError, applyAction, canUseConversation, createConversation, deleteConversation, dismissAction,
+  getConversation, listConversations, sendMessage, MANAGER_ID,
+} from './chat.js';
+import { mcpCatalog } from './mcp/registry.js';
+
+/**
+ * Rutas del chat con el IT Manager. Cada conversación es privada de quien la crea (los demás reciben 404).
+ * Devuelve true si atendió la petición.
+ */
+export async function chatApi({ db, runtime, vault, settings, req, res, url, user, parts, env, h, access }) {
+  const [resource, id, sub, subId] = parts;
+  if (resource !== 'chat') return false;
+
+  const own = (conversationId) => {
+    const data = getConversation(db, conversationId);
+    if (!data || !canUseConversation(data.conversation, user)) throw new h.HttpError(404, 'Conversación no encontrada');
+    return data;
+  };
+
+  // Datos para pintar el chat: con quién se habla y si los agentes son reales o de demostración.
+  if (id === 'info' && req.method === 'GET') {
+    const manager = db.prepare('SELECT id, name, title FROM agents WHERE id = ? AND retired_at IS NULL').get(MANAGER_ID);
+    // A qué sistemas puede consultar el IT Manager en el proyecto indicado (solo si la persona tiene acceso a él).
+    const pid = url.searchParams.get('project_id') || 'general';
+    const connectors = access.can(pid) ? mcpCatalog(db, pid).map((c) => ({ slug: c.slug, name: c.name })) : [];
+    h.send(res, 200, { manager: manager ?? null, demo: (settings?.runtime ?? 'mock') === 'mock', connectors });
+    return true;
+  }
+
+  if (!id && req.method === 'GET') {
+    h.send(res, 200, listConversations(db, user.username));
+    return true;
+  }
+
+  if (!id && req.method === 'POST') {
+    const body = await h.readJson(req);
+    const projectId = body.project_id ? String(body.project_id) : null;
+    if (projectId && !access.can(projectId)) throw new h.HttpError(404, 'Proyecto no encontrado');
+    const conversationId = createConversation(db, { projectId, createdBy: user.username });
+    h.send(res, 201, getConversation(db, conversationId));
+    return true;
+  }
+
+  // Aprobar o descartar lo que propone el IT Manager
+  if (id === 'actions' && sub && req.method === 'POST' && (subId === 'apply' || subId === 'dismiss')) {
+    const action = subId === 'apply'
+      ? await applyAction(db, runtime, sub, user, access, env, vault)
+      : dismissAction(db, sub, user);
+    h.send(res, 200, action);
+    return true;
+  }
+
+  if (id && id !== 'actions' && !sub && req.method === 'GET') {
+    h.send(res, 200, own(id));
+    return true;
+  }
+
+  if (id && id !== 'actions' && sub === 'messages' && req.method === 'POST') {
+    own(id);
+    const body = await h.readJson(req);
+    sendMessage(db, runtime, id, body.body, env, vault);
+    h.send(res, 202, getConversation(db, id));
+    return true;
+  }
+
+  if (id && id !== 'actions' && !sub && req.method === 'DELETE') {
+    own(id);
+    if (getConversation(db, id).conversation.status === 'thinking') throw new ChatError('El IT Manager está respondiendo; espera a que termine', 409);
+    deleteConversation(db, id);
+    h.send(res, 200, { deleted: id });
+    return true;
+  }
+
+  return false;
+}

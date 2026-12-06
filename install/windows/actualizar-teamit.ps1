@@ -39,6 +39,7 @@ if (Wait-Teamit -Puerto $cfg.puerto -Segundos 90) {
     Write-Host ("Teamit actualizado y funcionando en http://127.0.0.1:{0}/" -f $cfg.puerto) -ForegroundColor Green
 }
 else {
-    Write-Warning ("No ha contestado en 90 segundos. Mira el registro: {0}" -f (Join-Path $Carpeta 'data\logs\teamit.log'))
+    Write-Warning 'Teamit no ha contestado. Esto es lo que dice Windows y el registro:'
+    Show-DiagnosticoTeamit -Carpeta $Carpeta
     exit 1
 }

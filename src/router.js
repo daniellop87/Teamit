@@ -94,6 +94,13 @@ export function monthSpend(db, { agentId = null, projectId = null } = {}, now = 
            WHERE started_at >= ? AND (agent_id = ? OR agent_id IN (SELECT id FROM agents WHERE created_by = ?))`,
         )
         .get(since, agentId, agentId).c,
+    ) + Number(
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(cost_usd), 0) AS c FROM chat_costs
+           WHERE started_at >= ? AND (agent_id = ? OR agent_id IN (SELECT id FROM agents WHERE created_by = ?))`,
+        )
+        .get(since, agentId, agentId).c,
     );
   }
   if (projectId) {
@@ -111,10 +118,18 @@ export function monthSpend(db, { agentId = null, projectId = null } = {}, now = 
            WHERE c.started_at >= ? AND d.project_id = ?`,
         )
         .get(since, projectId).c,
+    ) + Number(
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(c.cost_usd), 0) AS c FROM chat_costs c JOIN chat_conversations v ON v.id = c.conversation_id
+           WHERE c.started_at >= ? AND v.project_id = ?`,
+        )
+        .get(since, projectId).c,
     );
   }
   return Number(db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS c FROM runs WHERE started_at >= ?').get(since).c)
-    + Number(db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS c FROM review_costs WHERE started_at >= ?').get(since).c);
+    + Number(db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS c FROM review_costs WHERE started_at >= ?').get(since).c)
+    + Number(db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS c FROM chat_costs WHERE started_at >= ?').get(since).c);
 }
 
 /**
