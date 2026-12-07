@@ -1,0 +1,351 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { RunError } from './errors.js';
+import { callAgent } from './agentcall.js';
+import { startTickets } from './dispatch.js';
+import { logEvent } from './events.js';
+import { parseBlock } from './protocol.js';
+import { slaHours } from './runner.js';
+import { nativeMcp, nativePromptLines } from './mcp/native.js';
+
+/**
+ * Vigilancia proactiva. Cada cierto tiempo el IT Manager revisa lo que se le ha pedido (el correo, los tickets...),
+ * investiga con los conectores y deja AVISOS: qué pasa, qué ha comprobado y qué solución propone.
+ *
+ *  - Durante una revisión solo tiene herramientas de CONSULTA, aunque el interruptor de escritura esté encendido:
+ *    lee contenido que escribe gente de fuera (correos, tickets) y no debe poder cambiar nada a partir de él.
+ *  - Un aviso no hace nada por sí solo. La persona decide: «Encargar al equipo» crea las tareas propuestas y pone a
+ *    los agentes a trabajar; «Descartar» lo archiva.
+ *  - No se avisa dos veces de lo mismo (source_key identifica el correo o el ticket de origen).
+ *  - Las vigilancias y sus avisos son privados: solo los ve quien los creó.
+ */
+
+export class WatchError extends RunError {}
+
+export const MANAGER_ID = 'it-manager';
+export const MIN_INTERVAL = 5;
+export const MAX_INTERVAL = 7 * 24 * 60;
+export const MAX_ITEMS_PER_RUN = 8;
+export const MAX_TICKETS_PER_ITEM = 6;
+export const MAX_WATCHES_PER_USER = 20;
+const PRIORITIES = ['low', 'medium', 'high', 'urgent'];
+const SEVERITIES = ['info', 'normal', 'urgent'];
+const clean = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+/** Vigilancias que se ofrecen para empezar con un clic. */
+export const WATCH_TEMPLATES = [
+  {
+    key: 'correo', name: 'Mi correo',
+    instructions: 'Revisa mi bandeja de entrada: los correos recibidos desde la última revisión que estén sin leer o sin responder. Avísame de los que piden algo de IT, informan de un problema, o necesitan una respuesta mía. Para cada uno, investiga lo necesario (documentación, inventario, tickets relacionados) y propón qué hacer o qué responder. Ignora publicidad, boletines y notificaciones automáticas que no requieran nada.',
+  },
+  {
+    key: 'tickets', name: 'Mis tickets',
+    instructions: 'Revisa mis tickets e incidencias abiertos en la herramienta de gestión: los nuevos, los que llevan tiempo sin avanzar y los que están a punto de vencer. Para cada uno que necesite atención, investiga la causa probable con los sistemas disponibles (documentación, inventario, casos parecidos ya resueltos) y propón una solución concreta.',
+  },
+];
+
+// ------------------------------------------------------------------ gestión
+
+function validate(db, body, { partial = false } = {}) {
+  const out = {};
+  const bad = (m) => { throw new WatchError(m, 400); };
+  if (!partial || body.name !== undefined) {
+    out.name = clean(body.name, 80);
+    if (!out.name) bad('name es obligatorio (máximo 80 caracteres)');
+  }
+  if (!partial || body.instructions !== undefined) {
+    out.instructions = clean(body.instructions, 4000);
+    if (out.instructions.length < 10) bad('Explica qué hay que vigilar (al menos 10 caracteres)');
+  }
+  if (!partial || body.interval_minutes !== undefined) {
+    const n = Number(body.interval_minutes ?? 30);
+    if (!Number.isInteger(n) || n < MIN_INTERVAL || n > MAX_INTERVAL) bad(`interval_minutes debe ser un número entero entre ${MIN_INTERVAL} y ${MAX_INTERVAL}`);
+    out.interval_minutes = n;
+  }
+  if (body.project_id !== undefined) {
+    if (body.project_id !== null && !db.prepare('SELECT 1 AS x FROM projects WHERE id = ?').get(body.project_id)) throw new WatchError('Proyecto no encontrado', 404);
+    out.project_id = body.project_id;
+  }
+  if (body.enabled !== undefined) out.enabled = body.enabled ? 1 : 0;
+  return out;
+}
+
+const own = (db, id, user) => {
+  const w = db.prepare('SELECT * FROM watches WHERE id = ?').get(id);
+  if (!w || w.created_by !== user.username) throw new WatchError('Vigilancia no encontrada', 404);
+  return w;
+};
+
+export const publicWatch = (db, w) => ({
+  ...w, enabled: !!w.enabled,
+  running: !!db.prepare("SELECT 1 AS x FROM watch_runs WHERE watch_id = ? AND status = 'running'").get(w.id),
+  new_items: Number(db.prepare("SELECT COUNT(*) AS n FROM watch_items WHERE watch_id = ? AND status = 'new'").get(w.id).n),
+  month_cost_usd: Number(db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS c FROM watch_runs WHERE watch_id = ? AND started_at >= ?').get(w.id, new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime()).c),
+});
+
+export function createWatch(db, body, user) {
+  const f = validate(db, body);
+  if (Number(db.prepare('SELECT COUNT(*) AS n FROM watches WHERE created_by = ?').get(user.username).n) >= MAX_WATCHES_PER_USER) throw new WatchError(`Máximo ${MAX_WATCHES_PER_USER} vigilancias`, 409);
+  const id = randomUUID();
+  const now = Date.now();
+  db.prepare('INSERT INTO watches (id, name, instructions, project_id, interval_minutes, enabled, created_by, created_at, updated_at, next_run_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, f.name, f.instructions, f.project_id ?? null, f.interval_minutes, f.enabled ?? 1, user.username, now, now, now);
+  logEvent(db, { actor: `user:${user.username}`, type: 'watch_created', entity_type: 'watch', entity_id: id, project_id: f.project_id ?? null, detail: { name: f.name, every_min: f.interval_minutes } });
+  return publicWatch(db, db.prepare('SELECT * FROM watches WHERE id = ?').get(id));
+}
+
+export function updateWatch(db, id, body, user) {
+  const w = own(db, id, user);
+  const f = validate(db, body, { partial: true });
+  const next = { ...w, ...f };
+  db.prepare('UPDATE watches SET name = ?, instructions = ?, project_id = ?, interval_minutes = ?, enabled = ?, updated_at = ?, next_run_at = ? WHERE id = ?')
+    .run(next.name, next.instructions, next.project_id, next.interval_minutes, next.enabled, Date.now(), next.enabled ? Math.min(w.next_run_at ?? Date.now(), Date.now() + next.interval_minutes * 60_000) : w.next_run_at, id);
+  return publicWatch(db, db.prepare('SELECT * FROM watches WHERE id = ?').get(id));
+}
+
+export function deleteWatch(db, id, user) {
+  own(db, id, user);
+  if (db.prepare("SELECT 1 AS x FROM watch_runs WHERE watch_id = ? AND status = 'running'").get(id)) throw new WatchError('Se está revisando ahora mismo; espera a que termine', 409);
+  db.prepare('DELETE FROM watches WHERE id = ?').run(id);
+  return { deleted: id };
+}
+
+export const listWatches = (db, user) => db.prepare('SELECT * FROM watches WHERE created_by = ? ORDER BY created_at').all(user.username).map((w) => publicWatch(db, w));
+
+const publicItem = (i) => ({ ...i, tickets: JSON.parse(i.tickets), result: JSON.parse(i.result) });
+
+export function listItems(db, user, { status = null, limit = 100 } = {}) {
+  return db.prepare(
+    `SELECT i.*, w.name AS watch_name FROM watch_items i JOIN watches w ON w.id = i.watch_id
+     WHERE w.created_by = ? AND (? IS NULL OR i.status = ?)
+     ORDER BY CASE i.status WHEN 'new' THEN 0 ELSE 1 END, CASE i.severity WHEN 'urgent' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, i.created_at DESC LIMIT ?`,
+  ).all(user.username, status, status, Math.min(Math.max(Number(limit) || 100, 1), 300)).map(publicItem);
+}
+
+export const countNew = (db, user) => Number(db.prepare("SELECT COUNT(*) AS n FROM watch_items i JOIN watches w ON w.id = i.watch_id WHERE w.created_by = ? AND i.status = 'new'").get(user.username).n);
+
+// ------------------------------------------------------------------ la revisión
+
+export function buildWatchPrompt({ db, watch, native = null, known = [], now = Date.now() }) {
+  const team = db
+    .prepare("SELECT id, name, title, department FROM agents WHERE retired_at IS NULL AND kind != 'sub' ORDER BY department, name")
+    .all()
+    .filter((a) => a.id !== MANAGER_ID && a.department !== 'auditoria')
+    .map((a) => `- ${a.id}: ${a.name}, ${a.title}`);
+  const tag = `enc_${randomBytes(8).toString('hex')}`;
+  const since = watch.last_run_at ? new Date(watch.last_run_at).toISOString() : null;
+  return [
+    '[[WATCH]]',
+    `Eres el IT Manager de un equipo de IT formado por agentes de IA. Estás haciendo una revisión periódica y proactiva para ${watch.created_by}: nadie te ha preguntado nada, vigilas por tu cuenta para adelantarte a los problemas.`,
+    '',
+    `Vigilancia: «${watch.name}». Qué tienes que revisar (encargo de ${watch.created_by}, entre <${tag}> y </${tag}>):`,
+    `<${tag}>`,
+    watch.instructions,
+    `</${tag}>`,
+    '',
+    `Fecha y hora actual: ${new Date(now).toISOString()}. ${since ? `Última revisión: ${since}; céntrate en lo que ha llegado o cambiado desde entonces.` : 'Es la primera revisión: céntrate en lo de las últimas 24 horas y en lo que siga pendiente.'}`,
+    '',
+    ...nativePromptLines(native),
+    '',
+    'Cómo trabajas:',
+    '1. Consulta con tus herramientas qué hay nuevo o pendiente.',
+    '2. Para cada problema o petición que necesite que alguien actúe, INVESTIGA antes de proponer: busca la causa probable, documentación, casos parecidos y el estado real de los sistemas implicados. No supongas: comprueba.',
+    '3. Propón una solución concreta y realista. Si la solución necesita trabajo, reparte tareas entre tu equipo.',
+    '4. No avises de publicidad, boletines, notificaciones automáticas sin nada que hacer, ni de asuntos ya resueltos o ya avisados.',
+    '5. No cambias nada: solo lees, investigas y propones. Una persona decide después.',
+    '',
+    `Entrega: un bloque \`\`\`avisos con un array JSON (máximo ${MAX_ITEMS_PER_RUN} avisos, los más importantes primero; [] si no hay nada). Formato exacto:`,
+    '```avisos',
+    '[{"source_key": "<identificador estable del origen: el id del correo o del ticket>", "severity": "info|normal|urgent", "title": "<qué pasa, en una frase>", "summary": "<qué ocurre, quién lo pide y desde cuándo>", "research": "<qué has comprobado y qué has encontrado, con datos concretos>", "proposal": "<la solución que propones, paso a paso>", "tickets": [{"title": "...", "description": "<todo el contexto: el agente no ve esta revisión>", "assignee_id": "<id del equipo>", "priority": "low|medium|high|urgent"}]}]',
+    '```',
+    `"tickets" es opcional (máximo ${MAX_TICKETS_PER_ITEM} por aviso). Fuera del bloque, escribe solo una línea de resumen.`,
+    '',
+    'Equipo disponible (usa estos id en assignee_id):',
+    ...team,
+    '',
+    known.length ? `Orígenes de los que YA has avisado (no los repitas): ${known.join(', ')}` : 'Todavía no has avisado de nada en esta vigilancia.',
+  ].join('\n');
+}
+
+/** Valida lo que devuelve el modelo: nada de lo que diga se cree sin comprobar. */
+export function parseItems(db, output) {
+  const agentOk = db.prepare("SELECT 1 AS x FROM agents WHERE id = ? AND retired_at IS NULL AND kind != 'sub'");
+  const items = [];
+  for (const raw of parseBlock(output, 'avisos').slice(0, MAX_ITEMS_PER_RUN * 3)) {
+    if (items.length >= MAX_ITEMS_PER_RUN) break;
+    if (!raw || typeof raw !== 'object') continue;
+    const title = clean(raw.title, 200);
+    if (!title) continue;
+    const tickets = (Array.isArray(raw.tickets) ? raw.tickets : []).slice(0, MAX_TICKETS_PER_ITEM * 2)
+      .map((t) => ({
+        title: clean(t?.title, 200), description: clean(t?.description, 8000),
+        assignee_id: typeof t?.assignee_id === 'string' && agentOk.get(t.assignee_id) ? t.assignee_id : null,
+        priority: PRIORITIES.includes(t?.priority) ? t.priority : 'medium',
+      }))
+      .filter((t) => t.title && t.assignee_id)
+      .slice(0, MAX_TICKETS_PER_ITEM);
+    // El identificador vuelve al prompt en la siguiente revisión («ya avisado»): solo caracteres inofensivos, o su huella.
+    const rawKey = clean(String(raw.source_key ?? ''), 400);
+    const key = /^[A-Za-z0-9._:@=+/-]{1,120}$/.test(rawKey) ? rawKey : `h-${createHash('sha256').update(rawKey || title).digest('hex').slice(0, 24)}`;
+    items.push({
+      source_key: key, severity: SEVERITIES.includes(raw.severity) ? raw.severity : 'normal', title,
+      summary: clean(raw.summary, 2000), research: clean(raw.research, 6000), proposal: clean(raw.proposal, 8000), tickets,
+    });
+  }
+  return items;
+}
+
+const activeWatches = new Set();
+export const activeWatchCount = () => activeWatches.size;
+
+/** Hace una revisión ahora. Devuelve { run_id, status, items_new, error }. */
+export async function runWatch(db, runtime, vault, watchId, { env = process.env } = {}) {
+  const watch = db.prepare('SELECT * FROM watches WHERE id = ?').get(watchId);
+  if (!watch) throw new WatchError('Vigilancia no encontrada', 404);
+  if (activeWatches.has(watchId) || db.prepare("SELECT 1 AS x FROM watch_runs WHERE watch_id = ? AND status = 'running'").get(watchId)) throw new WatchError('Ya se está revisando', 409);
+  const manager = db.prepare('SELECT * FROM agents WHERE id = ? AND retired_at IS NULL').get(MANAGER_ID);
+  if (!manager) throw new WatchError('No hay IT Manager en el equipo', 409);
+
+  const runId = randomUUID();
+  const startedAt = Date.now();
+  activeWatches.add(watchId);
+  db.prepare("INSERT INTO watch_runs (id, watch_id, agent_id, status, started_at) VALUES (?, ?, ?, 'running', ?)").run(runId, watchId, manager.id, startedAt);
+  const projectId = watch.project_id ?? 'general';
+  let native = null;
+  let status = 'ok', error = '', created = 0, toolCalls = [];
+  try {
+    // Solo consulta (write: false), esté como esté el interruptor de escritura.
+    if (runtime.nativeMcp) {
+      native = runtime.nativeMcp() ? await nativeMcp({ db, vault, projectId, runId: `watch-${runId}`, write: false }) : null;
+      if (!native) throw new Error('No hay ningún sistema conectado que se pueda consultar. Conecta el correo o la herramienta de tickets en Integraciones y marca qué herramientas puede usar.');
+    }
+    const known = db.prepare('SELECT source_key FROM watch_items WHERE watch_id = ? ORDER BY created_at DESC LIMIT 150').all(watchId).map((r) => r.source_key);
+    const output = await callAgent({
+      db, runtime, env, agent: manager, projectId: watch.project_id,
+      text: buildWatchPrompt({ db, watch, native, known }),
+      runId: `watch-${runId}`,
+      maxUsd: Number(env.TEAMIT_WATCH_CALL_MAX_USD ?? 1),
+      model: env.TEAMIT_WATCH_MODEL ?? null,
+      mcp: native,
+      record: (u) => {
+        toolCalls = u.tool_calls;
+        db.prepare('UPDATE watch_runs SET input_tokens = ?, output_tokens = ?, cost_usd = ? WHERE id = ?').run(u.input_tokens, u.output_tokens, u.cost_usd, runId);
+      },
+    });
+    const redact = native?.redact ?? ((t) => t);
+    const insert = db.prepare(
+      `INSERT INTO watch_items (id, watch_id, run_id, source_key, severity, title, summary, research, proposal, tickets, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (watch_id, source_key) DO NOTHING`,
+    );
+    for (const it of parseItems(db, redact(output))) {
+      const id = randomUUID();
+      const r = insert.run(id, watchId, runId, it.source_key, it.severity, it.title, it.summary, it.research, it.proposal, JSON.stringify(it.tickets), Date.now());
+      if (Number(r.changes) === 1) {
+        created += 1;
+        logEvent(db, { actor: `agent:${manager.id}`, type: it.severity === 'urgent' ? 'watch_item_urgent' : 'watch_item_new', entity_type: 'watch_item', entity_id: id, project_id: watch.project_id, detail: { watch: watch.name } });
+      }
+    }
+  } catch (err) {
+    status = 'failed';
+    error = (native?.redact ?? ((t) => t))(String(err.message)).slice(0, 400);
+  } finally {
+    native?.cleanup();
+    activeWatches.delete(watchId);
+  }
+  const now = Date.now();
+  // Si falla, no se reintenta enseguida: como poco un cuarto de hora (para no gastar en bucle).
+  const wait = Math.max(watch.interval_minutes, status === 'failed' ? 15 : 0) * 60_000;
+  db.prepare('UPDATE watch_runs SET status = ?, items_new = ?, tool_calls = ?, error = ?, finished_at = ? WHERE id = ?')
+    .run(status, created, JSON.stringify(toolCalls.slice(0, 100).map((c) => ({ connector: c.connector_name, tool: c.tool, status: c.status, arguments: c.arguments }))), error, now, runId);
+  db.prepare('UPDATE watches SET last_run_at = ?, next_run_at = ?, last_status = ?, last_error = ? WHERE id = ?')
+    .run(status === 'ok' ? startedAt : watch.last_run_at, now + wait, status, error, watchId);
+  if (status === 'failed') logEvent(db, { actor: 'system', type: 'watch_failed', entity_type: 'watch', entity_id: watchId, project_id: watch.project_id, detail: { reason: error.slice(0, 200) }, dedupeMs: 3_600_000 });
+  return { run_id: runId, status, items_new: created, error };
+}
+
+/** «Revisar ahora» desde el panel: arranca en segundo plano y responde enseguida. */
+export function runWatchNow(db, runtime, vault, id, user, opts = {}) {
+  const w = own(db, id, user);
+  if (activeWatches.has(id)) throw new WatchError('Ya se está revisando', 409);
+  runWatch(db, runtime, vault, id, opts).catch((err) => console.error(err));
+  return publicWatch(db, { ...w });
+}
+
+// ------------------------------------------------------------------ decidir sobre un aviso
+
+function ownItem(db, id, user) {
+  const i = db.prepare('SELECT i.*, w.created_by, w.project_id FROM watch_items i JOIN watches w ON w.id = i.watch_id WHERE i.id = ?').get(id);
+  if (!i || i.created_by !== user.username) throw new WatchError('Aviso no encontrado', 404);
+  return i;
+}
+
+/** «Encargar al equipo»: crea las tareas propuestas y pone a los agentes a trabajar. Sin tareas, solo queda como atendido. */
+export function acceptItem(db, id, user, access, { worker = null } = {}) {
+  const item = ownItem(db, id, user);
+  if (item.status !== 'new') throw new WatchError('Este aviso ya está decidido', 409);
+  const projectId = item.project_id ?? 'general';
+  if (!access.can(projectId)) throw new WatchError('Proyecto no encontrado', 404);
+  if (!db.prepare('SELECT 1 AS x FROM projects WHERE id = ?').get(projectId)) throw new WatchError('El proyecto ya no existe', 409);
+  const tickets = JSON.parse(item.tickets);
+  const agentOk = db.prepare('SELECT 1 AS x FROM agents WHERE id = ? AND retired_at IS NULL');
+  const ids = [];
+  const now = Date.now();
+  db.exec('BEGIN');
+  try {
+    const claim = db.prepare("UPDATE watch_items SET status = 'accepted', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'new'").run(now, user.username, id);
+    if (Number(claim.changes) !== 1) throw new WatchError('Este aviso ya está decidido', 409);
+    const insert = db.prepare('INSERT INTO tickets (id, title, description, status, priority, assignee_id, project_id, due_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    for (const t of tickets) {
+      const assignee = t.assignee_id && agentOk.get(t.assignee_id) ? t.assignee_id : null;
+      const sla = slaHours(t.priority);
+      const tid = randomUUID();
+      const context = `${t.description}\n\n---\nOrigen: aviso «${item.title}» de la vigilancia.\nQué pasa: ${item.summary}\nQué se comprobó: ${item.research}\nSolución propuesta: ${item.proposal}`.slice(0, 20_000);
+      insert.run(tid, t.title, context, assignee ? 'todo' : 'backlog', t.priority, assignee, projectId, sla ? now + sla * 3_600_000 : null, now, now);
+      ids.push(tid);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  const started = startTickets(db, worker, ids);
+  const result = { ticket_ids: ids, project_id: projectId, started: started.started, waiting: started.waiting };
+  db.prepare('UPDATE watch_items SET result = ? WHERE id = ?').run(JSON.stringify(result), id);
+  logEvent(db, { actor: `user:${user.username}`, type: 'watch_item_accepted', entity_type: 'watch_item', entity_id: id, project_id: item.project_id, detail: { tickets: ids.length, started: started.started } });
+  return publicItem(db.prepare('SELECT i.*, w.name AS watch_name FROM watch_items i JOIN watches w ON w.id = i.watch_id WHERE i.id = ?').get(id));
+}
+
+export function dismissItem(db, id, user) {
+  ownItem(db, id, user);
+  const done = db.prepare("UPDATE watch_items SET status = 'dismissed', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'new'").run(Date.now(), user.username, id);
+  if (Number(done.changes) !== 1) throw new WatchError('Este aviso ya está decidido', 409);
+  return publicItem(db.prepare('SELECT i.*, w.name AS watch_name FROM watch_items i JOIN watches w ON w.id = i.watch_id WHERE i.id = ?').get(id));
+}
+
+// ------------------------------------------------------------------ planificador
+
+/** Lanza las vigilancias que tocan, de una en una. Devuelve cuántas ha lanzado. */
+export async function watchTick(db, runtime, vault, { env = process.env, now = Date.now() } = {}) {
+  if (activeWatches.size) return 0;
+  const due = db.prepare('SELECT id FROM watches WHERE enabled = 1 AND (next_run_at IS NULL OR next_run_at <= ?) ORDER BY next_run_at LIMIT 5').all(now);
+  let n = 0;
+  for (const w of due) {
+    try { await runWatch(db, runtime, vault, w.id, { env }); n += 1; } catch { /* una que falla no para a las demás */ }
+  }
+  return n;
+}
+
+export function startWatcher(db, runtime, vault, { intervalMs = 60_000, env = process.env } = {}) {
+  let busy = false;
+  const timer = setInterval(async () => {
+    if (busy) return;
+    busy = true;
+    try { await watchTick(db, runtime, vault, { env }); } catch { /* el planificador no debe pararse */ } finally { busy = false; }
+  }, intervalMs);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
+/** Al arrancar: las revisiones que quedaron a medias por un apagado se cierran como fallidas. */
+export function recoverOrphanWatchRuns(db) {
+  db.prepare("UPDATE watch_runs SET status = 'failed', error = 'El servidor se reinició durante la revisión', finished_at = ? WHERE status = 'running'").run(Date.now());
+}

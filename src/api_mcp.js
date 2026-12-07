@@ -1,7 +1,11 @@
+import { join } from 'node:path';
 import { publicCandidate, scanDesktop } from './mcp/desktop.js';
+import { discoverAccount, scanClaudeCode } from './mcp/claudecode.js';
 import {
-  McpConfigError, discoverTools, getMcp, listMcp, mcpEnabled, publicMcp, registerMcp, setMcpEnabled, setToolPolicy, storeSecrets,
+  McpConfigError, autoWrite, discoverTools, getMcp, listMcp, mcpEnabled, publicMcp, registerMcp, setAutoWrite, setMcpEnabled, setToolPolicy, storeSecrets, syncNative,
 } from './mcp/registry.js';
+import { projectWorkdir } from './runner.js';
+import { AGENT_SANDBOX_DIR } from './agentcall.js';
 
 /**
  * Administración de los conectores MCP (los de Claude Desktop). Solo administradores: registrar uno es poder
@@ -15,17 +19,44 @@ export async function mcpApi({ db, vault, req, res, user, parts, h, access }) {
   const send = (status, body) => h.send(res, status, body);
 
   if (!id && req.method === 'GET') {
-    send(200, { enabled: mcpEnabled(), vault: !!vault, connectors: listMcp(db).map((c) => publicMcp(db, c, vault)) });
+    send(200, { enabled: mcpEnabled(), vault: !!vault, auto_write: autoWrite(db), connectors: listMcp(db).map((c) => publicMcp(db, c, vault)) });
+    return true;
+  }
+
+  // Interruptor: los agentes pueden hacer cambios sin pedir aprobación. Encenderlo exige confirmarlo expresamente.
+  if (id === 'write' && req.method === 'POST') {
+    const b = await h.readJson(req);
+    if (b.on === true && b.confirm !== true) throw new h.HttpError(409, 'Encender los cambios automáticos requiere confirmación (confirm: true)');
+    send(200, { auto_write: setAutoWrite(db, b.on === true, actor) });
+    return true;
+  }
+
+  // Conectores de la cuenta de Claude Code (los de claude.ai y los remotos): se le pregunta a Claude Code qué tiene.
+  if (id === 'claude-code' && req.method === 'POST') {
+    let found;
+    try {
+      found = await discoverAccount({ cwd: join(projectWorkdir({ workdir: AGENT_SANDBOX_DIR }), 'descubrir') });
+    } catch (err) {
+      throw new h.HttpError(502, String(err.message).slice(0, 300));
+    }
+    const usable = found.servers.filter((s) => s.tools.length);
+    const result = syncNative(db, { servers: usable }, actor);
+    send(200, {
+      ...result, version: found.version,
+      ignored: found.servers.filter((s) => !s.tools.length).map((s) => ({ name: s.title, status: s.status })),
+      connectors: listMcp(db).map((c) => publicMcp(db, c, vault)),
+    });
     return true;
   }
 
   // Lo que hay instalado en Claude Desktop (solo se lee; lo sensible no sale del servidor)
   if (id === 'desktop' && req.method === 'GET') {
     const scan = scanDesktop();
+    const code = scanClaudeCode();
     const imported = new Set(listMcp(db).map((c) => JSON.parse(c.config).mcp).map((m) => `${m.source}:${m.source_id}`));
     send(200, {
-      dir: scan.dir, found: scan.found, warnings: scan.warnings,
-      candidates: scan.candidates.map((c) => ({ ...publicCandidate(c), already_imported: imported.has(`${c.source}:${c.id}`) })),
+      dir: scan.dir, found: scan.found || code.found, desktop_found: scan.found, claude_code_found: code.found, warnings: [...scan.warnings, ...code.warnings],
+      candidates: [...scan.candidates, ...code.candidates].map((c) => ({ ...publicCandidate(c), already_imported: imported.has(`${c.source}:${c.id}`) })),
     });
     return true;
   }
@@ -33,7 +64,7 @@ export async function mcpApi({ db, vault, req, res, user, parts, h, access }) {
   if (id === 'import' && req.method === 'POST') {
     const body = await h.readJson(req);
     if (!Array.isArray(body.keys) || !body.keys.length || body.keys.length > 50) throw new h.HttpError(400, 'keys debe ser una lista de 1 a 50 conectores');
-    const scan = scanDesktop();
+    const scan = { candidates: [...scanDesktop().candidates, ...scanClaudeCode().candidates] };
     const results = [];
     for (const key of body.keys) {
       const c = scan.candidates.find((x) => x.key === key);

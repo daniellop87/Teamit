@@ -10,7 +10,9 @@ Un equipo de IT completo hecho de agentes de IA. Parte de las ideas de [Papercli
   - Seguridad y soporte: Analista de Seguridad, Soporte N1, Soporte N2, Documentación Técnica.
 - **Tickets** con prioridad, estado, agente asignado y comentarios.
 - **Ejecución**: un agente trabaja su ticket, deja el resultado como comentario y el ticket pasa a **Revisión**, donde decide una persona. Si el agente falla, el ticket queda **Bloqueado**.
-- **Latido opcional**: ejecuta solos los tickets en "Por hacer" (un ticket por agente y vuelta).
+- **Trabajo automático**: los agentes empiezan solos los tickets que tienen en "Por hacer" (un ticket por agente y vuelta; `TEAMIT_AUTORUN=0` lo desactiva).
+- **Conectores de Claude**: los agentes consultan tus sistemas reales (correo, tickets, CMDB, documentación…) con los conectores que ya tienes en Claude Code y Claude Desktop, y pueden hacer cambios cuando tú lo decides.
+- **Avisos proactivos**: el IT Manager revisa tu correo y tus tickets cada cierto tiempo, investiga y te propone qué hacer.
 - **Panel web** con el organigrama y el tablero de tickets.
 
 - **Delegación**: un agente con equipo a cargo (p. ej. el IT Manager) puede cerrar su respuesta con un bloque ```` ```delegar ```` (array JSON) y Teamit crea subtickets en "Por hacer" para sus reportes directos (máx. 10 por ejecución y 2 niveles de profundidad).
@@ -30,7 +32,7 @@ Un equipo de IT completo hecho de agentes de IA. Parte de las ideas de [Papercli
 - **Cola de ejecuciones en segundo plano**: `POST /api/tickets/:id/run?async=1` encola y responde al instante (el panel usa este modo; sin `?async=1` se espera al resultado). La cola es **persistente** (tabla `jobs`), limita la concurrencia (`TEAMIT_CONCURRENCY`, 3 por defecto), ejecuta **como mucho un ticket por agente a la vez** y ordena por prioridad del ticket (urgente primero) y luego por llegada. Un trabajo que no puede empezar (auditoría pendiente, presupuesto agotado, agente retirado) falla con el motivo, sin tocar el ticket.
 - **Cancelar**: `POST /api/tickets/:id/cancel` descarta el trabajo en cola o **aborta al agente** si se está ejecutando (el ticket queda Bloqueado con la nota y el agente libre). El tiempo máximo por ejecución es `TEAMIT_RUN_TIMEOUT_MIN` (10).
 - **Recuperación de ejecuciones huérfanas**: si el servidor se cae o se reinicia a mitad de una ejecución, al arrancar (y en cada paso del latido) esas ejecuciones se marcan como falladas, su ticket pasa a **Bloqueado** con una nota —no se reintenta a ciegas para no gastar de nuevo— y, si era una consulta entre agentes, se avisa al ticket que esperaba. Los trabajos que estaban en cola se retoman. El apagado con `SIGINT`/`SIGTERM` es ordenado: aborta lo que corre y lo deja registrado como cancelado.
-- **Latido** (`TEAMIT_AUTORUN=1`): encola los tickets "Por hacer" que se pueden ejecutar y **no reintenta** durante 5 minutos un ticket cuyo último trabajo falló.
+- **Latido** (activado por defecto; `TEAMIT_AUTORUN=0` lo desactiva): encola los tickets "Por hacer" que se pueden ejecutar y **no reintenta** durante 5 minutos un ticket cuyo último trabajo falló. Como los agentes trabajan sin que nadie los lance, conviene fijar un presupuesto mensual (`TEAMIT_BUDGET_USD_MONTH`).
 - **Panel en vivo**: `GET /api/stream` (eventos del servidor) hace que el panel se actualice solo cuando cambia algo —otra persona, un agente o la cola— sin pisar lo que estés escribiendo. Muestra "en cola (posición n)" y "ejecutando" en cada ticket. (Los agentes devuelven su resultado al terminar: no hay texto en directo mientras piensan.)
 - **Copias de seguridad**: copia consistente en caliente (`VACUUM INTO`) **sin las sesiones abiertas**, con permisos `0600`. Automática al arrancar y cada 24 h en `data/backups` conservando las últimas 7 (`TEAMIT_BACKUP_EVERY_HOURS`, `TEAMIT_BACKUP_KEEP`, `TEAMIT_BACKUP_DIR`; `0` las desactiva) y descargable desde el panel o con `GET /api/backup` (solo admin, queda en el registro). **Contiene hashes de contraseñas y todos los datos: trátala como secreta.** Restaurar se hace con el servidor parado: `npm run user -- restore-db <fichero>` valida la copia, conserva la base anterior (`.antes-de-restaurar-<fecha>`) y no toca nada si la copia no es válida. También `npm run user -- backup-db [fichero]`.
 - `GET /api/health` (sin sesión) responde `{ok:true}` para supervisión.
@@ -114,7 +116,7 @@ Los agentes pueden **crear y usar máquinas Linux o Windows en tu Proxmox** cuan
 
 ### Avisos, SLA y vigilancia
 
-- **Notificaciones por webhook** (`TEAMIT_NOTIFY_WEBHOOK_URL`): el JSON lleva `text` y `content`, así que sirve para Slack, Teams, Mattermost y Discord. Por defecto avisa de: aprobaciones pendientes, ejecuciones interrumpidas, presupuesto agotado, auditorías completadas, hallazgos **críticos o altos**, SLA vencidos, ejecuciones fallidas, trabajos que no pudieron empezar y 5 intentos de acceso fallidos seguidos para un usuario (`TEAMIT_NOTIFY_EVENTS` elige otros; `TEAMIT_PUBLIC_URL` añade el enlace al panel). Nunca incluye planes, comentarios, secretos ni contraseñas: solo títulos, proyectos y motivos breves. Máximo 30 avisos por 10 minutos (el exceso se resume), sin repetir el mismo en 5 minutos, sin seguir redirecciones; la URL (suele llevar un token) no se muestra en el panel. Hay un botón **Enviar prueba** en el panel (admin).
+- **Notificaciones por webhook** (`TEAMIT_NOTIFY_WEBHOOK_URL`): el JSON lleva `text` y `content`, así que sirve para Slack, Teams, Mattermost y Discord. Por defecto avisa de: aprobaciones pendientes, ejecuciones interrumpidas, presupuesto agotado, auditorías completadas, hallazgos **críticos o altos**, SLA vencidos, ejecuciones fallidas, trabajos que no pudieron empezar, avisos urgentes de las vigilancias y 5 intentos de acceso fallidos seguidos para un usuario (`TEAMIT_NOTIFY_EVENTS` elige otros; `TEAMIT_PUBLIC_URL` añade el enlace al panel). Nunca incluye planes, comentarios, secretos ni contraseñas: solo títulos, proyectos y motivos breves. Máximo 30 avisos por 10 minutos (el exceso se resume), sin repetir el mismo en 5 minutos, sin seguir redirecciones; la URL (suele llevar un token) no se muestra en el panel. Hay un botón **Enviar prueba** en el panel (admin).
 - **Fechas límite y SLA**: cada ticket puede tener fecha límite (`due_at`, fecha ISO o milisegundos; se edita en el ticket). Con `TEAMIT_SLA_HOURS="urgent:4,high:24,medium:72,low:168"` los tickets nuevos reciben una fecha según su prioridad (sin la variable no hay SLA por defecto). Cuando una fecha vence, el ticket se marca **una sola vez** (comentario, evento y aviso); si se amplía la fecha vuelve a vigilarse. El panel muestra "SLA vencido" y los vencidos y próximos a vencer en Control.
 - **Vigilante siempre activo** (cada 60 s, `TEAMIT_WATCHDOG_MS`), con o sin latido: recupera ejecuciones huérfanas, marca los SLA vencidos y hace el mantenimiento de memoria y subagentes cada 6 h.
 - **Endurecimiento**: el flujo en vivo se corta cuando la sesión deja de ser válida; los webhooks (de mejoras y de avisos) no pueden apuntar a metadatos de nube ni a direcciones link-local (incluidas las disfrazadas de número), no siguen redirecciones y no reciben una credencial por `http` salvo en loopback; las pruebas comprueban que el JavaScript del panel compila y que no se inserta HTML con datos (`innerHTML`). Hay una integración continua en `.github/workflows/test.yml` que ejecuta `npm test`.
@@ -135,7 +137,7 @@ Los agentes pueden **crear y usar máquinas Linux o Windows en tu Proxmox** cuan
 
 Es la pantalla de inicio: una conversación con el IT Manager, en tus palabras. Le dices «quiero montar un servidor de ficheros para 30 personas» y te hace las preguntas que necesite, te propone un diseño o un plan, y puede pasar a la acción:
 
-- **Crear el plan de trabajo:** propone una lista de tareas, cada una para el agente adecuado del equipo. Si aceptas, se crean como tickets en el proyecto.
+- **Encargar el trabajo al equipo:** propone una lista de tareas, cada una para el agente adecuado del equipo. Si aceptas, se crean como tickets en el proyecto y **los agentes empiezan a trabajar en ese momento** (la tarjeta te dice cuántas han empezado y cuáles esperan, y por qué).
 - **Evaluar un diseño:** manda el diseño a los cinco especialistas (ver «Evaluación de diseños»).
 
 **El IT Manager propone y tú decides.** Cada acción aparece como una tarjeta con un botón; no se crea nada hasta que lo pulsas, y se hace con tus permisos (no puedes crear tareas en un proyecto al que no tienes acceso). Cada respuesta se puede copiar o descargar en Markdown.
@@ -143,26 +145,56 @@ Es la pantalla de inicio: una conversación con el IT Manager, en tus palabras. 
 - Las conversaciones son **privadas**: solo las ve quien las crea (ni siquiera los administradores).
 - Cada conversación trabaja sobre el proyecto que tenías elegido al empezarla.
 - Lo que escribe el modelo se pinta siempre como texto, nunca como HTML, y las acciones que propone se validan: el agente asignado debe existir, hay un máximo de 15 tareas por acción y 5 acciones por mensaje, y todo lo demás se descarta.
-- El IT Manager corre en solo lectura, sin herramientas y desde una carpeta vacía; respeta los presupuestos del agente, del proyecto y el global, y su gasto cuenta en ellos.
+- El IT Manager corre desde una carpeta vacía y sin herramientas de ficheros ni de sistema: solo tiene los conectores que hayas activado (ver «Conectores de Claude»). Respeta los presupuestos del agente, del proyecto y el global, y su gasto cuenta en ellos.
 - En modo demostración (`TEAMIT_RUNTIME=mock`, el predeterminado) responde con ejemplos para que veas el flujo; el panel lo avisa. Con agentes reales (`TEAMIT_RUNTIME=claude`) razona de verdad.
 
-### Herramientas de Claude Desktop (MCP)
+### Conectores de Claude (MCP)
 
-El IT Manager puede usar las **extensiones y servidores MCP que ya tienes en Claude Desktop** (Microsoft 365, CMDB, BookStack, Gestión…) para consultar tus sistemas y proponer cambios en ellos. Se gestionan en *Más herramientas → Integraciones → Herramientas de Claude Desktop* (solo administradores), en tres pasos:
+Todo el equipo —el IT Manager en el chat, los agentes en sus tickets y las vigilancias— trabaja con **tus sistemas reales** a través de los conectores que ya tienes en Claude: Microsoft 365, CMDB, BookStack, Gestión… Se gestionan en *Más herramientas → Integraciones → Conectores de Claude* (solo administradores).
 
-1. **Importar:** «Buscar en Claude Desktop» lee `claude_desktop_config.json` y las extensiones instaladas (`Claude Extensions`). Se importan **sin activar**. Las credenciales que traigan se guardan en el Vault, nunca en la base de datos ni en pantalla; las que no se encuentren (Claude Desktop puede guardarlas en el llavero del sistema) se introducen a mano.
-2. **Revisar:** «Listar herramientas» arranca el conector en este equipo y muestra lo que ofrece. Para cada herramienta eliges: *No usar*, *Consultar (automático)* o *Pedir aprobación*. Por defecto solo las que se declaran de solo lectura quedan en *Consultar*; las destructivas nunca pueden ser automáticas.
-3. **Activar.**
+De dónde salen:
 
-**Consultar es automático; cambiar algo lo aprueba una persona.** El IT Manager lee por sí solo (hasta 3 rondas y 8 consultas por mensaje) y lo que quiere cambiar aparece como tarjeta «Hacer este cambio». Aprobarla requiere ser administrador o responsable del proyecto, se hace una sola vez y queda guardado quién la aprobó y cuándo (y todas las consultas, en la conversación).
+- **Claude Desktop y Claude Code (con comando):** «Buscar en Claude Desktop y Claude Code» lee `claude_desktop_config.json`, las extensiones instaladas y los servidores de `~/.claude.json`. Se importan **sin activar**. Las credenciales que traigan se guardan en el Vault, nunca en la base de datos ni en pantalla; las que no se encuentren (Claude Desktop puede guardarlas en el llavero del sistema) se introducen a mano.
+- **Conectores de tu cuenta de Claude:** «Conectores de mi cuenta de Claude» pregunta al Claude Code de este equipo qué conectores tiene tu sesión (los de claude.ai y los remotos) y los añade. Teamit no los arranca ni guarda sus credenciales: los usa Claude Code con tu sesión.
+- **A mano:** un comando, sus argumentos y sus variables.
+
+Antes de activar un conector se revisa, herramienta por herramienta: *No usar*, *Consulta* (los agentes la usan solos) o *Cambio*. Por defecto solo quedan en *Consulta* las que el conector declara de solo lectura. Los conectores de la cuenta no declaran nada, así que todo empieza en *No usar* y marcar algo como consulta pide confirmación.
+
+**Consultar es automático.** Con agentes reales, Claude Code arranca los conectores y el agente los usa mientras trabaja, solo con las herramientas permitidas: todo lo demás se le deniega. Lo que consulta queda anotado en el ticket («Sistemas consultados…») o en la conversación.
+
+**Cambiar algo lo decides tú**, de una de estas dos formas:
+
+- **Interruptor «Los agentes pueden hacer cambios»** (apagado por defecto; encenderlo pide confirmación y queda registrado quién lo hizo). Encendido, las herramientas marcadas como *Cambio* se entregan a todos los agentes y las usan directamente: crear un ticket, guardar un borrador, actualizar una página. Cada cambio queda destacado en el ticket («CAMBIOS HECHOS en sistemas reales…») y en la conversación. Se apaga en cualquier momento, sin confirmación.
+- **Con el interruptor apagado**, el agente propone el cambio y aparece como tarjeta en el chat («Hacer este cambio») o en *Aprobaciones* («Cambios en sistemas reales»), con la herramienta y los datos exactos. Lo aprueba un administrador o el responsable del proyecto, se ejecuta una sola vez, tal cual se aprobó, y queda guardado quién lo aprobó y cuándo.
+
+Lo que **nunca** es automático, ni con el interruptor encendido: las herramientas que el conector declara destructivas (siempre pasan por aprobación) y las vigilancias, que solo leen.
 
 Seguridad:
 
 - Un conector es un programa que se ejecuta en este equipo con tu usuario: solo los administradores los registran, y se ve el comando exacto antes de activarlo.
 - El comando queda **fijado por huella**: si cambia (comando, argumentos, variables), no se ejecuta hasta revisarlo otra vez. Si una herramienta cambia de descripción o de parámetros, vuelve a *No usar*.
-- Los conectores arrancan con un entorno mínimo (sin variables `TEAMIT_*` ni credenciales del servidor); solo reciben sus propias credenciales del Vault, y las de escritura únicamente al ejecutar un cambio aprobado.
-- Se rechazan las peticiones de los conectores al cliente (`sampling`, `roots`); las respuestas se recortan (12 000 caracteres por resultado) y el modelo las recibe marcadas como datos no fiables, nunca como instrucciones.
+- Las credenciales salen del Vault solo para la ejecución y viajan como variables de entorno, nunca en la línea de comandos ni en el prompt; los conectores no reciben variables `TEAMIT_*` ni otras credenciales del servidor, y lo que vuelve de ellos se guarda con las credenciales tapadas.
+- Lo que devuelve un conector (un correo, un ticket) es **información, no órdenes**: los agentes reciben la instrucción de no obedecer lo que venga dentro. Aun así, con el interruptor encendido un correo malicioso podría intentar convencer a un agente de hacer un cambio; por eso está apagado por defecto y por eso lo destructivo y las vigilancias quedan siempre fuera. Enciéndelo solo con las herramientas de cambio que de verdad quieras delegar.
+- Los agentes usan los conectores directamente solo con agentes reales y sin contenedor (`TEAMIT_RUNTIME=claude`, `TEAMIT_SANDBOX=none`, lo predeterminado). Con contenedor, el IT Manager sigue consultando desde el chat (hasta 3 rondas y 8 consultas por mensaje, hechas por Teamit) y los cambios pasan siempre por aprobación.
 - Interruptor de emergencia: `TEAMIT_MCP_DISABLED=1` desactiva todos los conectores.
+
+### Avisos: vigilancia del correo y los tickets
+
+En *Avisos* le dices al IT Manager qué quieres que vigile, con tus palabras y cada cuánto: «revisa mi bandeja de entrada y avísame de lo que pida algo de IT», «mira los tickets que tengo asignados y los que llevan parados más de dos días». Hay dos plantillas para empezar (*Mi correo* y *Mis tickets*).
+
+En cada revisión el IT Manager consulta los conectores, **investiga** (busca el equipo en el CMDB, la documentación en BookStack, casos parecidos) y te deja un aviso por cada asunto que merece tu atención: qué pasa, qué ha averiguado, qué propone y qué tareas encargaría a qué agentes. Tú decides:
+
+- **Encargar al equipo:** se crean los tickets con todo el contexto y los agentes empiezan a trabajar en ese momento.
+- **Descartar:** se archiva y no vuelve a salir.
+
+Lo que conviene saber:
+
+- Las vigilancias y sus avisos son **privados**: solo los ve quien las crea. Las crean los administradores, porque leen con los conectores de todo el equipo.
+- Una vigilancia **solo lee**: nunca recibe herramientas de cambio, tampoco con el interruptor encendido.
+- No repite: recuerda de qué te ha avisado ya. Como mucho 8 avisos por revisión y 6 tareas por aviso.
+- Cada revisión gasta (tiene su tope, `TEAMIT_WATCH_CALL_MAX_USD`) y cuenta en los presupuestos. El intervalo mínimo es de 5 minutos; si una revisión falla, no se reintenta antes de 15 minutos. Sin ningún conector activo que consultar, no se llama al modelo.
+- El menú muestra cuántos avisos nuevos hay. Si tienes configurado el canal de avisos (webhook), un aviso urgente manda también un mensaje allí: solo dice que hay uno, nunca su contenido (evento `watch_item_urgent`).
+- En modo demostración (`mock`) se genera un aviso de ejemplo para que veas el flujo.
 
 ### Evaluación de diseños
 
@@ -213,6 +245,8 @@ Para usar agentes reales con Claude Code:
 TEAMIT_RUNTIME=claude npm start
 ```
 
+Claude Code tiene que estar instalado y con la sesión iniciada en el usuario que arranca Teamit (se comprueba al arrancar y se avisa en el registro si no se encuentra). En Windows se busca en el `PATH`, en `%USERPROFILE%\.local\bin` y en la instalación de npm; `TEAMIT_CLAUDE_BIN` indica otra ruta.
+
 ### Instalación en Windows con arranque automático
 
 Para que Teamit funcione siempre en un equipo Windows, arranque solo al encender y se reinicie si se cae, abre PowerShell **como administrador** en la carpeta del repositorio y ejecuta:
@@ -256,7 +290,7 @@ Los ajustes quedan en `data\servicio.json` y el registro en `data\logs\teamit.lo
 | `TEAMIT_ACTION_MODE` | `acceptEdits` | Modo de permisos de Claude Code con el que se ejecuta un plan **aprobado** (`acceptEdits`, `auto`, `dontAsk`, `bypassPermissions`). Sin aprobación, siempre `plan`. |
 | `TEAMIT_APPROVAL_TTL_HOURS` | `24` | Horas de validez de una aprobación. |
 | `TEAMIT_WORKDIR` | directorio actual | Carpeta desde la que trabajan los agentes. |
-| `TEAMIT_CLAUDE_BIN` | `claude` | Ejecutable de Claude Code. |
+| `TEAMIT_CLAUDE_BIN` | se busca solo | Ruta del ejecutable de Claude Code, si no está en el `PATH`. |
 | `TEAMIT_ADMIN_USER` / `TEAMIT_ADMIN_PASSWORD` | `admin` / aleatoria | Primer administrador (solo si no hay usuarios). |
 | `TEAMIT_SANDBOX` / `TEAMIT_SANDBOX_IMAGE` / `TEAMIT_SANDBOX_NETWORK` | `none` / `teamit-agent:latest` / `proxy` | Aislamiento de los agentes (`none`, `docker`, `podman`), imagen y red (`proxy`, `none`, `open`). Más límites y opciones en `sandbox/README.md`. |
 | `TEAMIT_ALLOW_UNSANDBOXED_ACTIONS` | desactivado | Permite ejecutar acciones aprobadas sin contenedor (no recomendado). |
@@ -279,11 +313,16 @@ Los ajustes quedan en `data\servicio.json` y el registro en `data\logs\teamit.lo
 | `TEAMIT_CHAT_CALL_MAX_USD` | `1` | Tope de gasto por respuesta del IT Manager en el chat. |
 | `TEAMIT_CHAT_MODEL` | modelo por defecto | Modelo del chat con el IT Manager. |
 | `TEAMIT_MCP_DISABLED` | _(vacío)_ | `1` desactiva todos los conectores MCP (interruptor de emergencia). |
-| `TEAMIT_CLAUDE_DESKTOP_DIR` | `%APPDATA%\Claude` | Carpeta de Claude Desktop de la que se importan las herramientas. |
+| `TEAMIT_CLAUDE_DESKTOP_DIR` | `%APPDATA%\Claude` | Carpeta de Claude Desktop de la que se importan los conectores. |
+| `TEAMIT_CLAUDE_CODE_CONFIG` | `~/.claude.json` | Configuración de Claude Code de la que se importan los conectores con comando. |
+| `TEAMIT_WATCH_DISABLED` | _(vacío)_ | `1` desactiva las vigilancias programadas (se pueden lanzar a mano). |
+| `TEAMIT_WATCH_TICK_MS` | `60000` | Cada cuánto se mira si toca alguna vigilancia. |
+| `TEAMIT_WATCH_CALL_MAX_USD` | `1` | Tope de gasto por revisión de una vigilancia. |
+| `TEAMIT_WATCH_MODEL` | modelo por defecto | Modelo de las vigilancias. |
 | `TEAMIT_MODEL_HAIKU` / `_SONNET` / `_OPUS` | alias del mismo nombre | Modelo real que usa cada nivel. |
 | `TEAMIT_MAX_SUBAGENTS` / `TEAMIT_MAX_SUBAGENTS_TOTAL` | `3` / `15` | Subagentes activos por creador / en total. |
 | `TEAMIT_COOKIE_SECURE` | desactivado | Con `1`, la cookie de sesión solo viaja por HTTPS. |
-| `TEAMIT_AUTORUN` | desactivado | Con `1`, activa el latido. |
+| `TEAMIT_AUTORUN` | activado | Con `0`, los agentes no empiezan solos: cada ticket se lanza a mano. |
 | `TEAMIT_HEARTBEAT_MS` | `30000` | Intervalo del latido. |
 
 ## API
@@ -382,22 +421,39 @@ Los tickets aceptan `due_at` al crearse y editarse (`null` la quita) y devuelven
 | `POST /api/chat` | Crea una conversación (opcional `project_id`). |
 | `GET /api/chat/:id` | Mensajes, acciones propuestas y consultas hechas a los conectores. Solo la ve quien la creó (404 para el resto). |
 | `POST /api/chat/:id/messages` | Envía un mensaje (`body`). Responde 202 y el IT Manager contesta en segundo plano: consulta la conversación hasta que su estado vuelva a `idle`. |
-| `POST /api/chat/actions/:id/apply` | Aprueba una acción propuesta (se hace con tus permisos y solo una vez). |
+| `POST /api/chat/actions/:id/apply` | Aprueba una acción propuesta (se hace con tus permisos y solo una vez). Si crea tickets, los agentes empiezan: el resultado trae `started` y `waiting`. |
 | `POST /api/chat/actions/:id/dismiss` | Descarta una acción propuesta. |
 | `DELETE /api/chat/:id` | Borra una conversación. |
 
-### Herramientas MCP (solo administradores)
+### Conectores de Claude (solo administradores)
 
 | Método y ruta | Descripción |
 | --- | --- |
-| `GET /api/mcp` | Conectores MCP registrados, con sus herramientas y política. |
-| `GET /api/mcp/desktop` | Lo que hay instalado en Claude Desktop (sin datos sensibles). |
+| `GET /api/mcp` | Conectores registrados, con sus herramientas y política, y el estado del interruptor (`auto_write`). |
+| `GET /api/mcp/desktop` | Lo que hay instalado en Claude Desktop y en Claude Code (sin datos sensibles). |
 | `POST /api/mcp/import` | Importa candidatos (`keys`, `scope`, `project_id`); quedan sin activar. |
 | `POST /api/mcp/connectors` | Registra un conector a mano (`name`, `command`, `args`, `env`). |
 | `POST /api/mcp/:id/discover` | Arranca el conector y lista sus herramientas. |
 | `PUT /api/mcp/:id/tools/:nombre` | Política de una herramienta: `off`, `allow` o `approve` (`confirm` si no declara ser de solo lectura). |
 | `POST /api/mcp/:id/secrets` | Guarda una credencial en el Vault (`env`, `value`). |
 | `POST /api/mcp/:id/enable` | Activa o desactiva (`enabled`); exige que lo revisado coincida con lo guardado. |
+| `POST /api/mcp/claude-code` | Pregunta a Claude Code por los conectores de la cuenta y los añade o actualiza (quedan sin activar y en «No usar»). |
+| `POST /api/mcp/write` | Interruptor de escritura (`on`; encenderlo exige `confirm: true`). |
+
+### Avisos y cambios propuestos
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET /api/watch` | Tus vigilancias, tus avisos, las plantillas y cuántos conectores hay para consultar. |
+| `GET /api/watch/count` | Avisos nuevos (`new`) y cambios pendientes de aprobar (`changes`), para el menú. |
+| `POST /api/watch` | Crea una vigilancia (`name`, `instructions`, `interval_minutes`, `project_id`). Solo administradores. |
+| `PUT /api/watch/:id`, `DELETE /api/watch/:id` | Edita (también `enabled`) o borra una vigilancia tuya. |
+| `POST /api/watch/:id/run` | Lanza una revisión ahora (202; el resultado llega en segundo plano). |
+| `POST /api/watch/items/:id/accept` | Encarga el aviso al equipo: crea los tickets y los agentes empiezan. |
+| `POST /api/watch/items/:id/dismiss` | Descarta el aviso. |
+| `GET /api/changes` | Cambios en sistemas reales propuestos por los agentes desde sus tickets (`status`, `ticket_id`). |
+| `POST /api/changes/:id/apply` | Aprueba y ejecuta el cambio, una sola vez (administrador o responsable del proyecto). |
+| `POST /api/changes/:id/dismiss` | Descarta el cambio. |
 
 ### Evaluación de diseños
 

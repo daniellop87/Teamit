@@ -20,6 +20,10 @@ import { learnSkills, matchSkills, skillsLine } from './skills.js';
 import { createSubagents, expireIdleSubagents } from './subagents.js';
 import { createBroker } from './vm-broker.js';
 import { agentEnv, egressAllowList, loadSandboxConfig, runInSandbox, sandboxPreflight } from './sandbox.js';
+import { RunError } from './errors.js';
+import { nativeMcp, nativePromptLines } from './mcp/native.js';
+import { proposableCatalog, proposalPromptLines, recordProposals } from './connector_actions.js';
+import { claudeCommand } from './claudebin.js';
 
 export { parseDelegation };
 
@@ -77,6 +81,15 @@ export async function mockRuntime(prompt, agent, _ctx) {
   }
   if (String(prompt).startsWith('[[SUMMARY]]')) return '[mock] Resumen ejecutivo simulado de la evaluacion.';
   if (String(prompt).startsWith('[[CHAT]]')) return mockChatReply(String(prompt));
+  if (String(prompt).startsWith('[[WATCH]]')) {
+    return 'Revisión de ejemplo: 1 aviso.\n\n```avisos\n' + JSON.stringify([{
+      source_key: 'demo-correo-1', severity: 'normal', title: '[Ejemplo] Una compañera no puede acceder a la carpeta compartida',
+      summary: 'Aviso de demostración: con agentes reales, aquí verías un correo o un ticket de verdad, quién lo pide y desde cuándo.',
+      research: 'Con agentes reales, el IT Manager habría consultado tus sistemas (correo, tickets, inventario, documentación) y contaría aquí lo que ha comprobado.',
+      proposal: '1. Revisar los permisos de la carpeta.\n2. Añadir a la persona al grupo correcto.\n3. Confirmar con ella que ya puede entrar.',
+      tickets: [{ title: '[Ejemplo] Revisar permisos de la carpeta compartida', description: 'Comprobar el grupo de acceso y añadir a la usuaria.', assignee_id: 'sysadmin', priority: 'medium' }],
+    }]) + '\n```';
+  }
   return `[mock] ${agent.name} ha revisado el ticket. Configura TEAMIT_RUNTIME=claude para usar agentes reales.`;
 }
 
@@ -93,11 +106,24 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
   // Con maquinas virtuales, el agente solo puede usar `tvm` (ademas de leer). En modo plan el modo "plan" de Claude Code no deja ejecutar
   // ni siquiera lo permitido, asi que se usa "default": en `-p` lo que no esta en --allowedTools se deniega, y el contenedor sigue
   // montando el proyecto de solo lectura.
-  const tools = [...(ctx.tools ?? []), ...(ctx.broker ? ['Bash(tvm:*)', ...(mode === 'plan' ? ['Read', 'Grep', 'Glob'] : [])] : [])];
-  const cliMode = ctx.broker && mode === 'plan' ? 'default' : mode;
+  // Conectores MCP nativos (solo sin contenedor): Claude Code arranca los conectores y el agente usa las herramientas permitidas.
+  // Igual que con `tvm`, se usa el modo "default": lo que no está en --allowedTools se deniega.
+  const mcp = cfg.mode === 'none' && mode === 'plan' ? (ctx.mcp ?? null) : null;
+  const noBuiltins = !!mcp && ctx.builtinTools === 'none'; // el chat y las vigilancias no tocan ficheros: solo conectores
+  const restricted = !!ctx.broker || !!mcp;
+  const tools = [
+    ...(ctx.tools ?? []),
+    ...(ctx.broker ? ['Bash(tvm:*)'] : []),
+    ...(restricted && mode === 'plan' && !noBuiltins ? ['Read', 'Grep', 'Glob'] : []),
+    ...(mcp?.allowedTools ?? []),
+  ];
+  const cliMode = restricted && mode === 'plan' ? 'default' : mode;
   const claudeArgs = [
     '-p', prompt, '--append-system-prompt', agent.system_prompt, '--permission-mode', cliMode,
-    '--output-format', 'json',
+    ...(mcp ? ['--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']),
+    ...(mcp && mcp.config !== '{"mcpServers":{}}' ? ['--mcp-config', mcp.config] : []),
+    ...(mcp?.strict ? ['--strict-mcp-config'] : []),
+    ...(noBuiltins ? ['--tools', ''] : []),
     ...(ctx.model ? ['--model', ctx.model] : []),
     ...(ctx.effort && ctx.passEffort ? ['--effort', ctx.effort] : []),
     ...(ctx.maxBudgetUsd ? ['--max-budget-usd', String(Number(ctx.maxBudgetUsd).toFixed(4))] : []),
@@ -108,7 +134,7 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
   if (cfg.mode === 'none') {
     // Sin contenedor: el agente corre en el servidor, pero SIN heredar el entorno del servidor (claves, contrasenas, vault...).
     let brokerDir = null;
-    const extra = { ...(ctx.env ?? {}) };
+    const extra = { ...(ctx.env ?? {}), ...(mcp?.env ?? {}) };
     try {
       if (ctx.broker) {
         brokerDir = mkdtempSync(join(tmpdir(), 'teamit-broker-'));
@@ -116,14 +142,15 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
         await ctx.broker.listen(join(brokerDir, 'broker.sock'));
         Object.assign(extra, { TVM_SOCK: join(brokerDir, 'broker.sock'), TVM_TOKEN: ctx.broker.token });
       }
-      const { stdout } = await execFileAsync(process.env.TEAMIT_CLAUDE_BIN ?? 'claude', claudeArgs, {
+      const bin = claudeCommand();
+      const { stdout } = await execFileAsync(bin.file, [...bin.args, ...claudeArgs], {
         timeout: ctx.timeoutMs ?? runTimeoutMs(),
         signal: ctx.signal,
-        maxBuffer: 10 * 1024 * 1024,
+        maxBuffer: (mcp ? 64 : 10) * 1024 * 1024,
         cwd: workdir,
         env: agentEnv(process.env, extra, { pass: [...cfg.pass, ...(ctx.broker ? ['TVM_SOCK', 'TVM_TOKEN'] : [])] }),
       });
-      return { ...parseClaudeOutput(stdout), sandbox: 'none' };
+      return { ...(mcp ? parseClaudeStream(stdout, mcp) : parseClaudeOutput(stdout)), sandbox: 'none' };
     } finally {
       await ctx.broker?.close();
       if (brokerDir) rmSync(brokerDir, { recursive: true, force: true });
@@ -142,6 +169,8 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
  * Comprobacion previa (el orquestador la llama ANTES de gastar una aprobacion): las acciones aprobadas solo corren aisladas.
  */
 claudeRuntime.preflight = (ctx) => sandboxPreflight(loadSandboxConfig(process.env), ctx);
+/** ¿Puede este runtime entregar los conectores a los agentes? (Con contenedor todavía no: los conectores viven en el servidor.) */
+claudeRuntime.nativeMcp = () => loadSandboxConfig(process.env).mode === 'none';
 
 /** Interpreta la salida JSON de `claude -p --output-format json`; si no es JSON, la trata como texto. */
 export function parseClaudeOutput(stdout) {
@@ -162,6 +191,45 @@ export function parseClaudeOutput(stdout) {
 }
 
 /** Carpeta de trabajo de un proyecto: subcarpeta de TEAMIT_WORKDIR; nunca fuera de ella. */
+/**
+ * Interpreta la salida de `claude -p --output-format stream-json`: el resultado final y, además, qué herramientas
+ * de conectores usó el agente por el camino (para dejar constancia). `mcp.index` traduce el nombre de Claude Code
+ * (mcp__servidor__herramienta) al conector y la herramienta de Teamit.
+ */
+export function parseClaudeStream(stdout, mcp = null) {
+  let final = null;
+  const calls = new Map();
+  for (const line of String(stdout).split('\n')) {
+    if (!line.startsWith('{')) continue;
+    let d;
+    try { d = JSON.parse(line); } catch { continue; }
+    if (d.type === 'result') final = d;
+    const content = Array.isArray(d.message?.content) ? d.message.content : [];
+    if (d.type === 'assistant') {
+      for (const c of content) {
+        if (c?.type !== 'tool_use' || typeof c.name !== 'string' || !c.name.startsWith('mcp__')) continue;
+        const known = mcp?.index?.get(c.name);
+        calls.set(c.id, {
+          name: c.name, connector_id: known?.connector_id ?? '', connector_name: known?.connector_name ?? c.name.split('__')[1] ?? '', tool: known?.tool ?? c.name.split('__').slice(2).join('__'),
+          write: !!known?.write, arguments: c.input ?? {}, status: 'ok', preview: '',
+        });
+      }
+    } else if (d.type === 'user') {
+      for (const c of content) {
+        if (c?.type !== 'tool_result' || !calls.has(c.tool_use_id)) continue;
+        const call = calls.get(c.tool_use_id);
+        const text = Array.isArray(c.content) ? c.content.map((x) => (x?.type === 'text' ? x.text : `[${x?.type ?? 'dato'}]`)).join('\n') : String(c.content ?? '');
+        call.preview = text.slice(0, 500);
+        if (c.is_error) call.status = /permission|haven't granted|not allowed/i.test(text) ? 'denied' : 'error';
+      }
+    }
+  }
+  if (!final) throw new Error('Claude Code no devolvió un resultado');
+  const redact = mcp?.redact ?? ((t) => t);
+  const tool_calls = [...calls.values()].slice(0, 200).map((c) => ({ ...c, arguments: redact(JSON.stringify(c.arguments)).slice(0, 2000), preview: redact(c.preview) }));
+  return { ...parseClaudeOutput(JSON.stringify(final)), tool_calls };
+}
+
 export function projectWorkdir(project, base = process.env.TEAMIT_WORKDIR ?? process.cwd()) {
   if (!project?.workdir) return base;
   const dir = resolve(base, project.workdir);
@@ -177,17 +245,12 @@ export function getRuntime(name = process.env.TEAMIT_RUNTIME ?? 'mock') {
   throw new Error(`Runtime desconocido: ${name} (usa "mock" o "claude")`);
 }
 
-export class RunError extends Error {
-  constructor(message, status) {
-    super(message);
-    this.status = status;
-  }
-}
+export { RunError };
 
 const MAX_SUBTICKETS = 10;
 const MAX_DEPTH = 2;
 const MAX_HISTORY = 10; // comentarios que se envian al modelo (ahorra tokens)
-const BLOCK_RE = /```(?:delegar|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso)[ \t]*\r?\n[\s\S]*?```/gi;
+const BLOCK_RE = /```(?:delegar|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios)[ \t]*\r?\n[\s\S]*?```/gi;
 
 /** Quita los bloques del protocolo del texto que se guarda como comentario. */
 export const stripBlocks = (text) => String(text ?? '').replace(BLOCK_RE, '').trim();
@@ -228,7 +291,7 @@ export function createSubtickets(db, ticket, agent, plan) {
   return created;
 }
 
-function buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines = [], actionLines = [], secretLines = [], vmLines = [] }) {
+function buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines = [], actionLines = [], secretLines = [], vmLines = [], mcpLines = [] }) {
   const history = comments.length
     ? comments.map((c) => `- ${c.author}: ${String(c.body).slice(0, 2000)}`).join('\n')
     : '(sin comentarios)';
@@ -293,6 +356,7 @@ function buildPrompt({ ticket, comments, reports, project, connectors, agent, me
     'Comentarios hasta ahora:',
     history,
     '',
+    ...(mcpLines.length ? [...mcpLines, ''] : []),
     'Trabaja este ticket desde tu rol. Entrega: diagnostico o plan, pasos concretos, riesgos y que debe aprobar una persona.',
     ...(reports.length
       ? [
@@ -351,7 +415,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     .map((r) => ({ ...r, skills: skillsLine(db, r.id) }));
   const project = ticket.project_id ? db.prepare('SELECT * FROM projects WHERE id = ?').get(ticket.project_id) : null;
   const projectId = ticket.project_id ?? 'general';
-  const connectors = availableConnectors(db, projectId);
+  const connectors = availableConnectors(db, projectId).filter((c) => c.type !== 'mcp');
   const peers = db.prepare('SELECT id, title FROM agents WHERE retired_at IS NULL AND id != ? ORDER BY created_at LIMIT 30').all(agent.id);
   const canSpawn = agent.kind !== 'sub' && (reports.length > 0 || agent.kind === 'expert');
 
@@ -436,7 +500,21 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       ];
     }
   } catch { broker = null; vmLines = []; }
-  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines });
+  // Conectores MCP: el agente los usa mientras trabaja (consultas siempre; cambios solo con el interruptor de escritura).
+  // Lo que no puede hacer por su cuenta lo propone con un bloque ```cambios y lo aprueba una persona.
+  let mcp = null;
+  let proposable = [];
+  if (!audit && mode === 'plan') {
+    try {
+      if (runtime.nativeMcp?.()) mcp = await nativeMcp({ db, vault: opts.vault ?? null, projectId, runId });
+      const direct = new Set([...(mcp?.index.values() ?? [])].map((v) => `${v.connector_id}:${v.tool}`)); // con el interruptor encendido ya las usa directamente
+      proposable = proposableCatalog(db, projectId).map((c) => ({ ...c, tools: c.tools.filter((t) => !direct.has(`${c.id}:${t.name}`)) })).filter((c) => c.tools.length);
+    } catch (err) {
+      logEvent(db, { actor: 'system', type: 'mcp_unavailable', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { reason: String(err.message).slice(0, 200) }, dedupeMs: 600_000 });
+    }
+  }
+  const mcpLines = [...nativePromptLines(mcp), ...proposalPromptLines(proposable)];
+  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines });
   db.prepare(
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)
      VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -475,9 +553,11 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       secretsDir: secrets?.dir ?? null,
       egressAllow: egressAllowList({ project, connectors, used: secrets?.used ?? [], agent }),
       broker,
+      mcp,
     });
     usage = normUsage(res, prompt);
-    output = redact(usage.text); // ningun valor de credencial llega a un comentario, a la memoria ni a un hallazgo
+    usage.tool_calls = Array.isArray(res?.tool_calls) ? res.tool_calls : [];
+    output = (mcp?.redact ?? ((t) => t))(redact(usage.text)); // ningun valor de credencial llega a un comentario, a la memoria ni a un hallazgo
   } catch (err) {
     ok = false;
     usage = { ...usage, egress: err.egress ?? null, sandbox: err.sandbox ?? null };
@@ -486,14 +566,16 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       : `Error del agente: ${redact(err.message)}`;
   }
   secrets?.cleanup(); // borra los ficheros temporales de credenciales
+  mcp?.cleanup();
   // A partir de aqui todo es sincrono hasta guardar el resultado: la ejecucion deja de estar "viva".
   activeRuns.delete(runId);
   controllers.delete(runId);
 
   // Protocolo: lo que el agente pide que ocurra a partir de su respuesta.
   const actor = `agent:${agent.id}`;
-  const made = { subtickets: [], improvements: [], memories: [], messages: [], subagents: [], skills: [], findings: [], inventory: [], approval: null };
+  const made = { subtickets: [], improvements: [], memories: [], messages: [], subagents: [], skills: [], findings: [], inventory: [], approval: null, changes: [] };
   if (ok) {
+    if (proposable.length) made.changes = recordProposals(db, { output, ticket, agent, projectId });
     made.subtickets = createSubtickets(db, ticket, agent, parseDelegation(output));
     for (const id of made.subtickets) logEvent(db, { actor, type: 'delegated', entity_type: 'ticket', entity_id: id, project_id: projectId, detail: { from: ticketId } });
 
@@ -544,6 +626,11 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   if (usage.egress?.denied?.length) {
     logEvent(db, { actor, type: 'egress_denied', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { run: runId, hosts: usage.egress.denied.slice(0, 10).map((d) => d.host) } });
   }
+  const toolCalls = usage.tool_calls ?? [];
+  if (toolCalls.length) {
+    db.prepare('UPDATE runs SET tool_calls = ? WHERE id = ?').run(JSON.stringify(toolCalls.map((c) => ({ connector: c.connector_name, tool: c.tool, write: c.write, status: c.status, arguments: c.arguments, preview: c.preview.slice(0, 300) }))), runId);
+    logEvent(db, { actor, type: 'mcp_tools_used', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { run: runId, calls: toolCalls.length, writes: toolCalls.filter((c) => c.write && c.status === 'ok').map((c) => `${c.connector_name} › ${c.tool}`).slice(0, 20) } });
+  }
   const comment = ok ? stripBlocks(output) || '(sin salida)' : output;
   db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticketId, agent.id, comment, now);
   const notes = [];
@@ -552,6 +639,13 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   if (made.messages.length) notes.push(`Mensajes enviados: ${made.messages.map((m) => `${m.kind} a ${m.to}`).join(', ')}.`);
   if (made.subagents.length) notes.push(`Subagentes creados: ${made.subagents.map((s) => s.agent_id).join(', ')}.`);
   if (made.memories.length) notes.push(`Memoria actualizada (${made.memories.length}).`);
+  if (toolCalls.length) {
+    const used = [...new Set(toolCalls.filter((c) => c.status === 'ok').map((c) => c.connector_name))];
+    const writes = toolCalls.filter((c) => c.write && c.status === 'ok');
+    if (used.length) notes.push(`Sistemas consultados: ${used.join(', ')}.`);
+    if (writes.length) notes.push(`CAMBIOS HECHOS en sistemas reales: ${writes.map((c) => `${c.connector_name} › ${c.tool}`).join(', ')}.`);
+  }
+  if (made.changes.length) notes.push(`Propone ${made.changes.length} ${made.changes.length === 1 ? 'cambio' : 'cambios'} en sistemas reales: pendiente${made.changes.length === 1 ? '' : 's'} de aprobación.`);
   if (made.findings.length || made.inventory.length) notes.push(`Auditoria: ${made.findings.length} hallazgos/lagunas y ${made.inventory.length} elementos de inventario registrados.`);
   if (notes.length) {
     db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticketId, agent.id, notes.join(' '), now);

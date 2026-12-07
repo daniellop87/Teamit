@@ -2,13 +2,13 @@ import {
   ChatError, applyAction, canUseConversation, createConversation, deleteConversation, dismissAction,
   getConversation, listConversations, sendMessage, MANAGER_ID,
 } from './chat.js';
-import { mcpCatalog } from './mcp/registry.js';
+import { autoWrite, usableConnectors } from './mcp/registry.js';
 
 /**
  * Rutas del chat con el IT Manager. Cada conversación es privada de quien la crea (los demás reciben 404).
  * Devuelve true si atendió la petición.
  */
-export async function chatApi({ db, runtime, vault, settings, req, res, url, user, parts, env, h, access }) {
+export async function chatApi({ db, runtime, vault, settings, worker = null, req, res, url, user, parts, env, h, access }) {
   const [resource, id, sub, subId] = parts;
   if (resource !== 'chat') return false;
 
@@ -23,8 +23,8 @@ export async function chatApi({ db, runtime, vault, settings, req, res, url, use
     const manager = db.prepare('SELECT id, name, title FROM agents WHERE id = ? AND retired_at IS NULL').get(MANAGER_ID);
     // A qué sistemas puede consultar el IT Manager en el proyecto indicado (solo si la persona tiene acceso a él).
     const pid = url.searchParams.get('project_id') || 'general';
-    const connectors = access.can(pid) ? mcpCatalog(db, pid).map((c) => ({ slug: c.slug, name: c.name })) : [];
-    h.send(res, 200, { manager: manager ?? null, demo: (settings?.runtime ?? 'mock') === 'mock', connectors });
+    const connectors = access.can(pid) ? usableConnectors(db, pid).map((c) => ({ slug: c.slug, name: c.name })) : [];
+    h.send(res, 200, { manager: manager ?? null, demo: (settings?.runtime ?? 'mock') === 'mock', connectors, auto_write: connectors.length > 0 && autoWrite(db) });
     return true;
   }
 
@@ -45,7 +45,7 @@ export async function chatApi({ db, runtime, vault, settings, req, res, url, use
   // Aprobar o descartar lo que propone el IT Manager
   if (id === 'actions' && sub && req.method === 'POST' && (subId === 'apply' || subId === 'dismiss')) {
     const action = subId === 'apply'
-      ? await applyAction(db, runtime, sub, user, access, env, vault)
+      ? await applyAction(db, runtime, sub, user, access, env, vault, { worker })
       : dismissAction(db, sub, user);
     h.send(res, 200, action);
     return true;

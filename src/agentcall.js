@@ -11,7 +11,7 @@ export const AGENT_SANDBOX_DIR = '.teamit-review';
  * Acepta runtimes que devuelven texto o { text, input_tokens, output_tokens, cost_usd }.
  * `record` recibe el gasto de la llamada para que quien la hace lo guarde donde corresponda.
  */
-export async function callAgent({ db, runtime, agent, projectId = null, text, runId, maxUsd = 1, model = null, record = null, env = process.env }) {
+export async function callAgent({ db, runtime, agent, projectId = null, text, runId, maxUsd = 1, model = null, record = null, env = process.env, mcp = null }) {
   const budget = budgetStatus(db, agent, projectId, env);
   if (budget.limited && budget.remaining <= 0) throw new Error(`Presupuesto agotado (${budget.scope})`);
   mkdirSync(projectWorkdir({ workdir: AGENT_SANDBOX_DIR }), { recursive: true });
@@ -23,6 +23,8 @@ export async function callAgent({ db, runtime, agent, projectId = null, text, ru
     runId,
     maxBudgetUsd: budget.limited ? Math.min(maxUsd, budget.remaining) : maxUsd,
     ...(model ? { model } : {}),
+    // Con conectores, el agente solo tiene las herramientas de los conectores permitidas (ninguna de ficheros ni de sistema).
+    ...(mcp ? { mcp, builtinTools: 'none' } : {}),
   });
   const result = typeof out === 'string' ? { text: out } : (out ?? {});
   record?.({
@@ -30,6 +32,7 @@ export async function callAgent({ db, runtime, agent, projectId = null, text, ru
     output_tokens: Math.round(Number(result.output_tokens ?? 0)),
     cost_usd: Number(result.cost_usd ?? 0),
     started_at: startedAt,
+    tool_calls: Array.isArray(result.tool_calls) ? result.tool_calls : [],
   });
   return String(result.text ?? '');
 }

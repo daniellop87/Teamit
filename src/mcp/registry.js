@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { RunError } from '../runner.js';
+import { RunError } from '../errors.js';
 import { availableConnectors } from '../connectors.js';
 import { logEvent } from '../events.js';
 import { McpClient, McpError, formatToolResult } from './client.js';
@@ -54,7 +54,26 @@ export function validateSpec(spec) {
 export const specHash = (s) => sha(JSON.stringify([s.command, s.args, Object.entries(s.env).sort(), s.cwd ?? null]));
 
 const parseConfig = (c) => { try { return JSON.parse(c.config); } catch { return {}; } };
-const mcpOf = (c) => parseConfig(c).mcp ?? {};
+export const mcpOf = (c) => parseConfig(c).mcp ?? {};
+/** Conector de la cuenta de Claude Code (p. ej. los de claude.ai): no lo arranca Teamit, lo usa Claude Code directamente. */
+export const isNative = (c) => mcpOf(c).native === true;
+
+// ------------------------------------------------------------------ interruptor de escritura
+
+/**
+ * «Los agentes pueden hacer cambios sin pedir aprobación.» Apagado por defecto. Con él encendido, las herramientas
+ * marcadas como «cambio» (política approve) pasan a usarse directamente; las que declaran borrar o destruir siguen
+ * pidiendo aprobación siempre.
+ */
+export function autoWrite(db) {
+  try { return db.prepare("SELECT value FROM app_settings WHERE key = 'mcp_auto_write'").get()?.value === '1'; } catch { return false; }
+}
+export function setAutoWrite(db, on, actor = 'system') {
+  db.prepare("INSERT INTO app_settings (key, value, updated_at, updated_by) VALUES ('mcp_auto_write', ?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by")
+    .run(on ? '1' : '0', Date.now(), actor);
+  logEvent(db, { actor, type: on ? 'mcp_auto_write_on' : 'mcp_auto_write_off', entity_type: 'settings', entity_id: 'mcp_auto_write', detail: {} });
+  return autoWrite(db);
+}
 
 function patchMcp(db, connectorId, fn) {
   const c = db.prepare('SELECT config FROM connectors WHERE id = ?').get(connectorId);
@@ -148,6 +167,7 @@ const cleanText = (t, max) => String(t ?? '').replace(/[\u0000-\u0008\u000b\u000
 export async function discoverTools(db, vault, connectorId, { timeoutMs = 30_000, actor = 'system', hostEnv } = {}) {
   if (!mcpEnabled()) throw new McpConfigError('Los conectores MCP están desactivados en este servidor (TEAMIT_MCP_DISABLED)', 409);
   const connector = getMcp(db, connectorId);
+  if (isNative(connector)) throw new McpConfigError('Este conector es de la cuenta de Claude Code: sus herramientas se actualizan con «Buscar en Claude Code»', 400);
   const spec = validateSpec(mcpOf(connector));
   const secrets = await envFor({ vault, connector, mode: 'plan', runId: `mcp-discover-${connectorId}` });
   const client = new McpClient({ command: resolveCommand(spec.command), args: spec.args, env: { ...spec.env, ...secrets.env }, cwd: spec.cwd, timeoutMs, ...(hostEnv ? { hostEnv } : {}) });
@@ -226,11 +246,53 @@ export function setMcpEnabled(db, connectorId, enabled, actor = 'system') {
   const connector = getMcp(db, connectorId);
   if (enabled) {
     if (!mcpEnabled()) throw new McpConfigError('Los conectores MCP están desactivados en este servidor', 409);
-    if (!isPinned(connector)) throw new McpConfigError('Antes de activarlo hay que listar sus herramientas para revisarlas (y el comando no puede haber cambiado desde entonces)', 409);
+    if (!isNative(connector) && !isPinned(connector)) throw new McpConfigError('Antes de activarlo hay que listar sus herramientas para revisarlas (y el comando no puede haber cambiado desde entonces)', 409);
   }
   db.prepare('UPDATE connectors SET enabled = ? WHERE id = ?').run(enabled ? 1 : 0, connectorId);
   logEvent(db, { actor, type: enabled ? 'mcp_enabled' : 'mcp_disabled', entity_type: 'connector', entity_id: connectorId, project_id: connector.project_id });
   return getMcp(db, connectorId);
+}
+
+// ------------------------------------------------------------------ conectores de la cuenta de Claude Code
+
+/**
+ * Guarda lo que Claude Code dice tener conectado por su cuenta (p. ej. los conectores de claude.ai): un conector por
+ * servidor y sus herramientas, todas en «no usar». Claude Code solo informa de los nombres, no de si una herramienta
+ * escribe, así que es la persona quien clasifica cada una. Devuelve { added, updated, new_tools, removed_tools }.
+ */
+export function syncNative(db, found, actor = 'system') {
+  const now = Date.now();
+  const existing = new Map(listMcp(db).filter(isNative).map((c) => [mcpOf(c).server, c]));
+  const out = { added: [], updated: [], new_tools: 0, removed_tools: 0 };
+  db.exec('BEGIN');
+  try {
+    for (const srv of found.servers.slice(0, 100)) {
+      const tools = srv.tools.filter((t) => /^[A-Za-z0-9_-]{1,128}$/.test(t)).slice(0, 500);
+      let row = existing.get(srv.name);
+      if (!row) {
+        const id = randomUUID();
+        const title = cleanText(srv.title ?? srv.name, 100) || srv.name;
+        const config = { mcp: { native: true, server: srv.name, slug: uniqueSlug(db, slugify(title)), description: 'Conector de la cuenta de Claude Code', source: 'claude-code-account', source_id: srv.name } };
+        db.prepare('INSERT INTO connectors (id, name, type, scope, project_id, config, secret_env, enabled, created_at) VALUES (?, ?, ?, ?, NULL, ?, NULL, 0, ?)')
+          .run(id, title, 'mcp', 'shared', JSON.stringify(config), now);
+        row = getMcp(db, id);
+        out.added.push(title);
+      } else out.updated.push(row.name);
+      const before = new Set(toolsOf(db, row.id).map((t) => t.name));
+      const insert = db.prepare("INSERT INTO mcp_tools (connector_id, name, description, read_only, destructive, input_schema, policy, discovered_at) VALUES (?, ?, '', 0, 0, '{}', 'off', ?) ON CONFLICT (connector_id, name) DO NOTHING");
+      for (const t of tools) { if (!before.has(t)) out.new_tools += 1; insert.run(row.id, t, now); }
+      const gone = [...before].filter((t) => !tools.includes(t));
+      for (const t of gone) db.prepare('DELETE FROM mcp_tools WHERE connector_id = ? AND name = ?').run(row.id, t);
+      out.removed_tools += gone.length;
+      patchMcp(db, row.id, (m) => ({ ...m, last_discovery: { at: now, ok: true, tools: tools.length, status: cleanText(srv.status, 40) } }));
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  logEvent(db, { actor, type: 'mcp_account_synced', entity_type: 'connector', entity_id: null, detail: { servers: found.servers.length, added: out.added } });
+  return out;
 }
 
 // ------------------------------------------------------------------ lo que ve y usa el IT Manager
@@ -255,6 +317,19 @@ export function mcpCatalog(db, projectId) {
       id: c.id, slug: m.slug, name: c.name, description: m.description ?? '',
       tools: tools.map((t) => ({ name: t.name, description: t.description.slice(0, 300), policy: t.policy, schema: schemaSummary(t.input_schema), raw_schema: t.input_schema })),
     });
+  }
+  return out;
+}
+
+/** Sistemas que los agentes pueden usar en un proyecto (importados o de la cuenta de Claude Code), con alguna herramienta permitida. */
+export function usableConnectors(db, projectId) {
+  if (!mcpEnabled()) return [];
+  const out = [];
+  for (const c of availableConnectors(db, projectId).filter((x) => x.type === 'mcp')) {
+    const row = db.prepare('SELECT * FROM connectors WHERE id = ?').get(c.id);
+    if (!row?.enabled || !(isNative(row) || isPinned(row))) continue;
+    const tools = toolsOf(db, c.id).filter((t) => t.policy !== 'off');
+    if (tools.length) out.push({ id: c.id, slug: mcpOf(row).slug, name: c.name, native: isNative(row), tools: tools.length, writes: tools.filter((t) => t.policy === 'approve').length });
   }
   return out;
 }
@@ -321,8 +396,9 @@ export function publicMcp(db, connector, vault = null) {
   const stored = new Set(bound.flatMap((s) => s.env.map((e) => e.env)));
   return {
     id: connector.id, name: connector.name, slug: m.slug, description: m.description ?? '', source: m.source, scope: connector.scope,
-    project_id: connector.project_id, enabled: !!connector.enabled, pinned: isPinned(connector),
-    command: m.command, args: m.args ?? [], env: m.env ?? {}, cwd: m.cwd ?? null,
+    project_id: connector.project_id, enabled: !!connector.enabled, pinned: isNative(connector) || isPinned(connector),
+    native: isNative(connector), server: m.server ?? null,
+    command: m.command ?? '', args: m.args ?? [], env: m.env ?? {}, cwd: m.cwd ?? null,
     needs: (m.needs ?? []).map((n) => ({ ...n, stored: stored.has(n.env) })),
     secrets: bound.map((s) => ({ name: s.name, level: s.level, enabled: s.enabled, env: s.env.map((e) => e.env) })),
     last_discovery: m.last_discovery ?? null, tools: toolsOf(db, connector.id),

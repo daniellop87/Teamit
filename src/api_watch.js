@@ -1,0 +1,72 @@
+import {
+  WATCH_TEMPLATES, WatchError, acceptItem, countNew, createWatch, deleteWatch, dismissItem, listItems, listWatches, runWatchNow, updateWatch,
+} from './watch.js';
+import { ActionError, applyAction, dismissAction, listActions } from './connector_actions.js';
+import { usableConnectors } from './mcp/registry.js';
+
+/**
+ * Vigilancias proactivas (/api/watch) y cambios propuestos por los agentes (/api/changes).
+ * Las vigilancias las crean los administradores (usan los conectores de la empresa) y son privadas de quien las crea.
+ * Devuelve true si atendió la petición.
+ */
+export async function watchApi({ db, runtime, vault, settings, worker = null, req, res, url, user, parts, env, h, access }) {
+  const [resource, id, sub, subId] = parts;
+  if (resource !== 'watch' && resource !== 'changes') return false;
+  const send = (status, body) => h.send(res, status, body);
+
+  try {
+    if (resource === 'changes') {
+      if (!id && req.method === 'GET') {
+        send(200, listActions(db, access, { status: url.searchParams.get('status') || null, sourceId: url.searchParams.get('ticket_id') || null }));
+        return true;
+      }
+      if (id && req.method === 'POST' && (sub === 'apply' || sub === 'dismiss')) {
+        send(200, sub === 'apply' ? await applyAction(db, vault, id, user, access) : dismissAction(db, id, user, access));
+        return true;
+      }
+      return false;
+    }
+
+    if (!id && req.method === 'GET') {
+      send(200, {
+        watches: listWatches(db, user),
+        items: listItems(db, user, { limit: 150 }),
+        new_count: countNew(db, user),
+        templates: WATCH_TEMPLATES,
+        can_manage: access.admin,
+        demo: (settings?.runtime ?? 'mock') === 'mock',
+        connectors: access.admin ? usableConnectors(db, 'general').length : 0,
+      });
+      return true;
+    }
+    if (id === 'count' && req.method === 'GET') {
+      send(200, { new: countNew(db, user), changes: listActions(db, access, { status: 'proposed' }).length });
+      return true;
+    }
+    if (id === 'items' && sub && req.method === 'POST' && (subId === 'accept' || subId === 'dismiss')) {
+      send(200, subId === 'accept' ? acceptItem(db, sub, user, access, { worker }) : dismissItem(db, sub, user));
+      return true;
+    }
+    if (!id && req.method === 'POST') {
+      if (!access.admin) throw new h.HttpError(403, 'Solo los administradores crean vigilancias');
+      send(201, createWatch(db, await h.readJson(req), user));
+      return true;
+    }
+    if (id && !sub && req.method === 'PUT') {
+      send(200, updateWatch(db, id, await h.readJson(req), user));
+      return true;
+    }
+    if (id && !sub && req.method === 'DELETE') {
+      send(200, deleteWatch(db, id, user));
+      return true;
+    }
+    if (id && sub === 'run' && req.method === 'POST') {
+      send(202, runWatchNow(db, runtime, vault, id, user, { env }));
+      return true;
+    }
+  } catch (err) {
+    if (err instanceof WatchError || err instanceof ActionError) throw new h.HttpError(err.status ?? 400, err.message);
+    throw err;
+  }
+  return false;
+}
