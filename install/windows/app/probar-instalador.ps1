@@ -95,8 +95,8 @@ function Invoke-Proceso {
 function Invoke-Instalador {
     param([string]$Fichero, [string[]]$Opciones = @(), [string]$Nombre = 'instalar')
     $log = Join-Path $temporal "$Nombre.log"
-    $argumentos = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`"") + $Opciones
-    $codigo = Invoke-Proceso $Fichero $argumentos
+    $lista = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`"") + $Opciones
+    $codigo = Invoke-Proceso $Fichero $lista
     if ($codigo -ne 0) {
         if (Test-Path $log) { Get-Content $log -Tail 60 | Write-Host }
         throw "FALLO: $Nombre ha terminado con codigo $codigo"
@@ -104,10 +104,10 @@ function Invoke-Instalador {
 }
 function Invoke-Api {
     param([string]$Metodo, [string]$Ruta, $Cuerpo = $null, $Sesion = $null, [int]$EnPuerto = $Puerto)
-    $opciones = @{ Uri = "http://127.0.0.1:$EnPuerto$Ruta"; Method = $Metodo; TimeoutSec = 20 }
-    if ($null -ne $Cuerpo) { $opciones.Body = ($Cuerpo | ConvertTo-Json -Compress); $opciones.ContentType = 'application/json' }
-    if ($Sesion) { $opciones.WebSession = $Sesion }
-    try { return @{ estado = 200; cuerpo = (Invoke-RestMethod @opciones) } }
+    $peticion = @{ Uri = "http://127.0.0.1:$EnPuerto$Ruta"; Method = $Metodo; TimeoutSec = 20 }
+    if ($null -ne $Cuerpo) { $peticion.Body = ($Cuerpo | ConvertTo-Json -Compress); $peticion.ContentType = 'application/json' }
+    if ($Sesion) { $peticion.WebSession = $Sesion }
+    try { return @{ estado = 200; cuerpo = (Invoke-RestMethod @peticion) } }
     catch {
         $respuesta = $_.Exception.Response
         if ($respuesta) { return @{ estado = [int]$respuesta.StatusCode; cuerpo = $null } }
@@ -127,7 +127,7 @@ $env:TEAMIT_SETUP_TOKEN = 'codigo-de-prueba-0123456789abcdef'
 $env:TEAMIT_NO_BROWSER = '1'
 
 try {
-    $version = $null
+    $instalada = $null
 
     Write-Host '== 1. Instalacion silenciosa, sin permisos de administrador'
     Assert (-not (Test-Path $exe)) 'el equipo empieza sin Teamit'
@@ -142,9 +142,9 @@ try {
     Assert ($inicio -eq "`"$exe`" --background") 'arranca con Windows (sin abrir ventana)'
     $ficha = Get-ItemProperty $claveDesinstalar -ErrorAction SilentlyContinue
     Assert ($ficha -and $ficha.DisplayName -eq 'Teamit') 'aparece en Aplicaciones instaladas'
-    $version = [string]$ficha.DisplayVersion
-    Assert ($version -match '^\d+\.\d+\.\d+$') "con su version ($version)"
-    Assert ((Get-Item $exe).VersionInfo.FileVersion -eq "$version.0") 'el ejecutable lleva la misma version'
+    $instalada = [string]$ficha.DisplayVersion
+    Assert ($instalada -match '^\d+\.\d+\.\d+$') "con su version ($instalada)"
+    Assert ((Get-Item $exe).VersionInfo.FileVersion -eq "$instalada.0") 'el ejecutable lleva la misma version'
     Assert ((Get-ProcesosTeamit).Count -eq 0) 'una instalacion silenciosa no arranca nada por su cuenta'
 
     Write-Host '== 2. Primer arranque'
@@ -152,16 +152,16 @@ try {
     $salud = Wait-Salud
     if (-not $salud) { Show-Diagnostico }
     Assert $salud 'el servidor responde'
-    Assert ($salud.version -eq $version) 'con la version instalada'
+    Assert ($salud.version -eq $instalada) 'con la version instalada'
     Assert ($salud.setup -eq $true) 'y pide crear la primera cuenta'
     Assert (Test-Path (Join-Path $datos 'data\teamit.db')) 'los datos van a la carpeta de datos, no a la del programa'
     Assert (-not (Test-Path (Join-Path $programa 'data'))) 'la carpeta del programa queda limpia'
     $malo = Invoke-Api POST '/api/setup' @{ token = 'no-es-el-codigo'; username = 'admin'; password = $clave }
     Assert ($malo.estado -eq 403) 'sin el codigo de instalacion no se puede crear la cuenta'
-    $alta = Invoke-RestMethod -Uri "http://127.0.0.1:$Puerto/api/setup" -Method POST -ContentType 'application/json' -SessionVariable sesion `
+    $alta = Invoke-RestMethod -Uri "http://127.0.0.1:$Puerto/api/setup" -Method POST -ContentType 'application/json' -SessionVariable navegador `
         -Body (@{ token = $env:TEAMIT_SETUP_TOKEN; username = 'admin'; password = $clave } | ConvertTo-Json -Compress)
     Assert ($alta.user.username -eq 'admin') 'la cuenta se crea desde el navegador, con la sesion ya iniciada'
-    $sistema = Invoke-Api GET '/api/system' -Sesion $sesion
+    $sistema = Invoke-Api GET '/api/system' -Sesion $navegador
     Assert ($sistema.estado -eq 200 -and $sistema.cuerpo.supervised -and $sistema.cuerpo.can_save) 'los ajustes se pueden cambiar desde la pantalla'
     Assert ($sistema.cuerpo.settings.runtime -eq 'mock') 'empieza en modo demostracion (no gasta)'
     Assert ((Invoke-Api GET '/api/local/summary').estado -eq 404) 'el resumen para el icono no se da sin su codigo'
@@ -175,11 +175,11 @@ try {
 
     Write-Host '== 4. Guardar ajustes reinicia el servidor y los conserva'
     $antes = Get-LineasRegistro
-    $guardar = Invoke-Api PUT '/api/system/settings' @{ budget_usd_month = 25 } -Sesion $sesion
+    $guardar = Invoke-Api PUT '/api/system/settings' @{ budget_usd_month = 25 } -Sesion $navegador
     Assert ($guardar.estado -eq 200 -and $guardar.cuerpo.restarting) 'el servidor avisa de que se reinicia'
     Assert (Wait-Registro -Patron 'ha terminado con .* 75$' -Desde $antes) 'el lanzador ve la peticion de reinicio'
     Assert (Wait-Salud -Segundos 60) 'y lo vuelve a arrancar'
-    $sistema = Invoke-Api GET '/api/system' -Sesion $sesion
+    $sistema = Invoke-Api GET '/api/system' -Sesion $navegador
     Assert ($sistema.estado -eq 200) 'la sesion sigue valida tras el reinicio'
     Assert ([double]$sistema.cuerpo.settings.budget_usd_month -eq 25) 'con el ajuste aplicado'
     Assert ((Get-Content (Join-Path $datos 'data\ajustes.json') -Raw) -match '"budget_usd_month"') 'y guardado en la carpeta de datos'
@@ -196,16 +196,16 @@ try {
         Remove-ItemProperty -Path $claveInicio -Name 'Teamit'
         Invoke-Instalador $InstaladorNuevo -Opciones @('/RELANZAR=1') -Nombre 'actualizar'
         $nueva = [string](Get-ItemProperty $claveDesinstalar).DisplayVersion
-        Assert ($nueva -ne $version) "se instala la version nueva ($nueva)"
+        Assert ($nueva -ne $instalada) "se instala la version nueva ($nueva)"
         $salud = Wait-Salud -Version $nueva
         if (-not $salud) { Show-Diagnostico }
         Assert $salud 'Teamit vuelve a abrirse solo con la version nueva'
         Assert (-not $salud.setup) 'sin pedir otra vez la cuenta'
-        $sistema = Invoke-Api GET '/api/system' -Sesion $sesion
+        $sistema = Invoke-Api GET '/api/system' -Sesion $navegador
         Assert ($sistema.estado -eq 200 -and [double]$sistema.cuerpo.settings.budget_usd_month -eq 25) 'los datos, la sesion y los ajustes siguen ahi'
         Assert (-not (Get-ItemProperty $claveInicio -ErrorAction SilentlyContinue).Teamit) 'y respeta que se quito el inicio con Windows'
         Assert (@(Get-ProcesosTeamit | Where-Object { $_.Name -eq 'Teamit.exe' }).Count -eq 1) 'queda un solo Teamit en marcha'
-        $version = $nueva
+        $instalada = $nueva
     }
 
     Write-Host '== 7. Cierre ordenado'

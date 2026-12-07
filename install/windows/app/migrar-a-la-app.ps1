@@ -22,9 +22,9 @@ function Write-Nota {
 }
 
 try {
-    $tarea = Get-ScheduledTask -TaskName $Tarea -ErrorAction SilentlyContinue
-    if ((-not $Carpeta) -and $tarea) {
-        foreach ($accion in $tarea.Actions) {
+    $programada = Get-ScheduledTask -TaskName $Tarea -ErrorAction SilentlyContinue
+    if ((-not $Carpeta) -and $programada) {
+        foreach ($accion in $programada.Actions) {
             $m = [regex]::Match([string]$accion.Arguments, '-File\s+"([^"]+)\\install\\windows\\iniciar-teamit\.ps1"')
             if ($m.Success) { $Carpeta = $m.Groups[1].Value }
             elseif ($accion.WorkingDirectory -and (Test-Path (Join-Path $accion.WorkingDirectory 'src\index.js'))) { $Carpeta = [string]$accion.WorkingDirectory }
@@ -33,7 +33,7 @@ try {
     Write-Nota ("Instalacion anterior: {0}" -f $(if ($Carpeta) { $Carpeta } else { '(no encontrada)' }))
 
     # 1. Parar la instalacion antigua: la tarea y los procesos que arranco (el lanzador y el servidor).
-    if ($tarea) { Stop-ScheduledTask -TaskName $Tarea -ErrorAction SilentlyContinue }
+    if ($programada) { Stop-ScheduledTask -TaskName $Tarea -ErrorAction SilentlyContinue }
     if ($Carpeta) {
         $marcas = @((Join-Path $Carpeta 'install\windows\iniciar-teamit.ps1'), (Join-Path $Carpeta 'src\index.js'))
         Get-CimInstance Win32_Process | Where-Object {
@@ -70,7 +70,7 @@ try {
     }
 
     # 3. Quitar el arranque antiguo.
-    if ($tarea) {
+    if ($programada) {
         Unregister-ScheduledTask -TaskName $Tarea -Confirm:$false
         Write-Nota 'Tarea programada eliminada.'
     }

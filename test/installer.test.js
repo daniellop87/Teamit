@@ -109,6 +109,23 @@ test('aplicacion: los scripts y el instalador llevan marca UTF-8 y tienen las ll
   }
 });
 
+test('PowerShell no distingue mayusculas: ninguna variable se escribe de dos maneras ($tarea y $Tarea son la misma, y una pisa a la otra)', () => {
+  // Fallo real: en la migracion, `$tarea = Get-ScheduledTask -TaskName $Tarea` convertia el nombre de la tarea en otra cosa.
+  const all = [...files.map((f) => [f, text(f)]), ...readdirSync(appDir).filter((f) => f.endsWith('.ps1')).map((f) => [`app/${f}`, appText(f)])];
+  assert.ok(all.length >= 8);
+  for (const [f, src] of all) {
+    const seen = new Map();
+    const names = [...src.matchAll(/[$@](?:script:|global:)?([A-Za-z_]\w*)/g), ...src.matchAll(/-(?:SessionVariable|OutVariable|ErrorVariable)\s+(\w+)/g)];
+    for (const [, name] of names) {
+      const key = name.toLowerCase();
+      if (!seen.has(key)) seen.set(key, new Set());
+      seen.get(key).add(name);
+    }
+    const twice = [...seen.values()].filter((s) => s.size > 1).map((s) => [...s].join(' / '));
+    assert.deepEqual(twice, [], `${f}: la misma variable escrita de dos maneras`);
+  }
+});
+
 test('aplicacion: el lanzador se compila con el C# que trae Windows (version 5), sin sintaxis posterior', () => {
   // fuera comentarios y textos (primero los literales @"...", que no usan la barra invertida como escape)
   const cs = appText('Teamit.cs').replace(/^\s*\/\/.*$/gm, '').replace(/@"(?:[^"]|"")*"/g, '""').replace(/"(?:[^"\\\n]|\\.)*"/g, '""');
