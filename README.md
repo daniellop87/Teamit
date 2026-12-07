@@ -110,9 +110,20 @@ Almacén **independiente** de las credenciales que necesitan los agentes (tokens
 - **Qué NO hace** (conviene saberlo): los valores que reciben las ejecuciones están en el entorno del proceso del agente, así que un agente en **modo acción** podría leerlos y usarlos —para eso están los planes aprobados, el nivel lectura/escritura y los permisos mínimos por credencial—; y el filtro de salida es una red de seguridad, no una garantía contra un valor transformado de forma imprevista. Para aislamiento fuerte hará falta ejecutar los agentes en contenedores o máquinas desechables, y mejor aún un intermediario que haga las llamadas con la credencial sin entregársela. El vault protege los valores **en reposo y en las copias de seguridad**, no frente a quien controle el servidor y su clave.
 - **Copias**: `npm run user -- vault-backup [fichero]` (cifrada; guarda la clave aparte). Los conectores con `secret_env` (variable de entorno del servidor) siguen funcionando, pero lo recomendable es pasarlos al vault.
 
-### Máquinas virtuales de los agentes (Proxmox)
+### Laboratorio: máquinas de prueba en Proxmox e hipótesis
 
-Los agentes pueden **crear y usar máquinas Linux o Windows en tu Proxmox** cuando las necesitan, de forma autónoma pero **dentro de una política por proyecto**: plantillas permitidas, tamaño máximo, red aislada, cuotas (máquinas, CPU, memoria, creaciones por ejecución y por día, comandos por ejecución), caducidad automática y aprobación humana para lo que la exija (Windows por defecto). El agente **nunca tiene el token de Proxmox**: usa la orden `tvm` contra un intermediario local con un token por ejecución; Teamit usa la credencial (tipo `proxmox`, solo interna) y aplica la política. Los comandos van por el agente invitado de QEMU (PowerShell en Windows), cada máquina y cada comando quedan registrados (con credenciales tapadas), solo se destruyen máquinas del pool de Teamit y un barrendero elimina las caducadas y las creaciones a medias. Guía completa de preparación de Proxmox, permisos mínimos, plantillas y límites: [`docs/proxmox.md`](docs/proxmox.md). **`npm run proxmox:check -- <proyecto> --create-test` comprueba tu instalación de verdad** (el desarrollo se probó contra un Proxmox simulado, no uno real).
+**Validar una hipótesis con hechos.** En *Laboratorio* escribes lo que crees que pasa («nginx 1.24 arranca con nuestra configuración actual») y, si quieres, qué esperas ver si es cierto. Teamit crea el ticket, se lo da a un agente y este lo prueba en una máquina desechable de tu Proxmox. El informe sigue siempre el mismo método —**hipótesis, prueba, evidencia y conclusión**— y la conclusión (**confirmada, refutada o no concluyente**) queda a la vista junto a la hipótesis, con el motivo y la evidencia. Un informe sin evidencia no cuenta como conclusión. El IT Manager sabe si el proyecto tiene laboratorio: cuando le preguntas «¿funcionará esto?» propone validarlo en vez de opinar.
+
+**Conectar Proxmox sin escribir JSON.** El mismo apartado guía la conexión en cuatro pasos (solo administradores):
+
+1. **Preparar Proxmox**: genera un guion para la consola del servidor que crea el pool, el usuario, un rol con los permisos justos y el token (nunca permisos sobre `/`).
+2. **Conectar**: Teamit enseña la huella del certificado *antes* de enviar ninguna credencial, para que la compares; después prueba el token y guarda la conexión cifrada en el vault.
+3. **Dónde viven las máquinas**: eliges nodo, pool, red, almacenamiento y plantillas de entre lo que Proxmox dice que hay. Avisa si la red elegida es la principal del servidor, si una plantilla no tiene agente invitado o si el token puede más de lo necesario.
+4. **Comprobar**: una revisión de permisos que solo mira y una **prueba completa** que crea una máquina, ejecuta una orden dentro, hace una instantánea, vuelve atrás y la destruye.
+
+Funciona igual en la aplicación de Windows (sin contenedores: los agentes hablan con el intermediario por una tubería con nombre de Windows).
+
+Los agentes pueden **crear y usar máquinas Linux o Windows en tu Proxmox** cuando las necesitan, de forma autónoma pero **dentro de una política por proyecto**: plantillas permitidas, tamaño máximo, red aislada, cuotas (máquinas, CPU, memoria, creaciones por ejecución y por día, comandos por ejecución), caducidad automática y aprobación humana para lo que la exija (Windows por defecto). El agente **nunca tiene el token de Proxmox**: usa la orden `tvm` contra un intermediario local con un token por ejecución; Teamit usa la credencial (tipo `proxmox`, solo interna) y aplica la política. Los comandos van por el agente invitado de QEMU (PowerShell en Windows), cada máquina y cada comando quedan registrados (con credenciales tapadas), solo se destruyen máquinas del pool de Teamit y un barrendero elimina las caducadas y las creaciones a medias. Guía completa de preparación de Proxmox, permisos mínimos, plantillas y límites: [`docs/proxmox.md`](docs/proxmox.md). **La prueba completa del paso 4 (o `npm run proxmox:check -- <proyecto> --create-test`) comprueba tu instalación de verdad**: el desarrollo se probó contra un Proxmox simulado, no contra uno real, y el guion de preparación tampoco se ha ejecutado en un servidor real (léelo antes de lanzarlo).
 
 ### Avisos, SLA y vigilancia
 
@@ -247,9 +258,38 @@ TEAMIT_RUNTIME=claude npm start
 
 Claude Code tiene que estar instalado y con la sesión iniciada en el usuario que arranca Teamit (se comprueba al arrancar y se avisa en el registro si no se encuentra). En Windows se busca en el `PATH`, en `%USERPROFILE%\.local\bin` y en la instalación de npm; `TEAMIT_CLAUDE_BIN` indica otra ruta.
 
-### Instalación en Windows con arranque automático
+### Teamit como aplicación de Windows (recomendado)
 
-Para que Teamit funcione siempre en un equipo Windows, arranque solo al encender y se reinicie si se cae, abre PowerShell **como administrador** en la carpeta del repositorio y ejecuta:
+Descarga **`TeamitSetup.exe`** de [Versiones](https://github.com/daniellop87/Teamit/releases/latest) y ábrelo. No pide permisos de administrador ni hace falta instalar Node, Git ni nada más: lo trae todo dentro.
+
+1. **Instalar**: siguiente, siguiente, instalar. Queda en tu usuario (`%LOCALAPPDATA%\Programs\Teamit`), con acceso en el menú Inicio y, si quieres, en el escritorio. Aparece en *Aplicaciones instaladas* de Windows y se desinstala desde ahí.
+2. **Primer arranque**: se abre el navegador y te pide crear tu cuenta de administrador. Solo puede hacerlo quien ha abierto la aplicación en ese equipo (lleva un código de un solo uso). Empieza en **modo demostración**, que no gasta nada.
+3. **Icono junto al reloj**: Teamit sigue en marcha aunque cierres el navegador. Desde el icono: *Abrir Teamit*, *Iniciar con Windows*, *Abrir en ventana propia* (sin barra del navegador), *Avisar de versiones nuevas*, *Buscar actualizaciones*, *Ver el registro*, *Abrir la carpeta de datos*, *Reiniciar* y *Salir*. Te avisa con un globo cuando algo espera una decisión tuya (aprobaciones, por ejemplo). Si el servidor se cae, lo levanta solo; abrir Teamit dos veces no arranca dos copias.
+4. **Ajustes desde la pantalla**: en *Entorno → Esta instalación* eliges agentes reales (Claude Code) o demostración, el presupuesto mensual, el puerto y si los agentes empiezan solos. Al guardar, Teamit se reinicia y los aplica. No hay que tocar variables de entorno.
+5. **Actualizar**: cuando hay una versión nueva, el icono lo dice; con un clic descarga el instalador, se actualiza y vuelve a abrirse. Tus datos y ajustes no se tocan.
+
+| Dónde | Qué hay |
+| --- | --- |
+| `%LOCALAPPDATA%\Programs\Teamit` | El programa (se sustituye entero al actualizar). |
+| `%LOCALAPPDATA%\Teamit\data` | Base de datos, vault con su clave, copias de seguridad y `ajustes.json`. |
+| `%LOCALAPPDATA%\Teamit\logs\teamit.log` | Registro. |
+| `%LOCALAPPDATA%\Teamit\trabajo` | Carpeta desde la que trabajan los agentes. |
+
+Desinstalar **conserva los datos** (pregunta si quieres borrarlos). Teamit escucha solo en `127.0.0.1`: no abre nada en el cortafuegos.
+
+**Si vienes de la instalación con scripts** (la de la tarea programada, más abajo): el instalador la detecta, te pregunta, trae sus datos (usuarios, tickets, vault, puerto y tipo de agentes) y desactiva la tarea antigua. Ese paso sí pide permiso de administrador, porque la tarea se creó así. La carpeta antigua no se borra.
+
+**Conviene saber**:
+
+- El instalador **no está firmado**: Windows SmartScreen mostrará «Windows protegió su PC» la primera vez (*Más información → Ejecutar de todas formas*), y algún antivirus puede desconfiar. Para evitarlo hace falta un certificado de firma de código.
+- En Windows los agentes corren sin contenedor (con un entorno mínimo y sin las variables de Teamit). El aislamiento con Docker o Podman es solo para Linux; Teamit lo dice al arrancar si se configura en Windows.
+- Para agentes reales, Claude Code tiene que estar instalado y con la sesión iniciada en tu usuario de Windows; la pantalla de ajustes indica si lo encuentra.
+
+**Publicar una versión** (para quien mantiene el repositorio): sube el número de `version` en `package.json` y lleva el cambio a `main`. GitHub Actions construye el instalador en Windows, lo instala y lo prueba de principio a fin (instalar, primer arranque, reinicio, caída del servidor, actualización, desinstalación y migración) y, si todo pasa, publica la versión `v<número>` con `TeamitSetup.exe`. Para construirlo a mano en un Windows: `powershell -ExecutionPolicy Bypass -File .\install\windows\app\construir.ps1 -InstalarInnoSetup`.
+
+### Instalación en Windows con scripts (alternativa)
+
+La instalación anterior, con una tarea programada en lugar de una aplicación. Sirve si quieres que arranque al encender el equipo **sin iniciar sesión**. Abre PowerShell **como administrador** en la carpeta del repositorio y ejecuta:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install\windows\instalar-teamit.ps1
@@ -324,6 +364,9 @@ Los ajustes quedan en `data\servicio.json` y el registro en `data\logs\teamit.lo
 | `TEAMIT_COOKIE_SECURE` | desactivado | Con `1`, la cookie de sesión solo viaja por HTTPS. |
 | `TEAMIT_AUTORUN` | activado | Con `0`, los agentes no empiezan solos: cada ticket se lanza a mano. |
 | `TEAMIT_HEARTBEAT_MS` | `30000` | Intervalo del latido. |
+| `TEAMIT_SETTINGS_FILE` | `ajustes.json` junto a la base de datos | Fichero de ajustes de la pantalla *Esta instalación* (`runtime`, `port`, `budget_usd_month`, `autorun`). Una variable de entorno manda sobre el fichero y deja ese ajuste bloqueado en la pantalla. |
+| `TEAMIT_SUPERVISED` / `TEAMIT_SETUP_TOKEN` / `TEAMIT_LOCAL_TOKEN` | las pone el lanzador | Uso interno de la aplicación de Windows: el servidor obedece al lanzador (salir, reiniciar), la primera cuenta se crea desde el navegador con un código de un solo uso, y el icono consulta cuántas decisiones hay pendientes. No hace falta definirlas a mano. |
+| `TEAMIT_HOME` | `%LOCALAPPDATA%\Teamit` | Solo para `Teamit.exe`: carpeta de datos de la aplicación. |
 
 ## API
 
@@ -392,6 +435,12 @@ Los proyectos aceptan `allow_actions` y `egress_allow` (lista de destinos de red
 | `POST /api/vms/:id/approve` \| `reject` \| `destroy` \| `extend` | Decisiones (administrador o responsable del proyecto). |
 | `GET/PUT /api/projects/:id/vm-policy` | Ver / fijar la política de máquinas (fijar: solo administradores). |
 | `POST /api/projects/:id/vm-policy/test` | Comprobar la conexión con Proxmox y la política (solo administradores). |
+| `POST /api/lab/proxmox/probe` | Huella y datos del certificado de un Proxmox (`url`), sin enviar credenciales (solo administradores). |
+| `POST /api/lab/proxmox/discover` | Nodos, pools, almacenamientos, redes y plantillas que ve un token (`url`, `token_id`, `secret`, `fingerprint`) o una conexión guardada (`connection`). |
+| `POST /api/lab/proxmox/connect` | Como `discover`, y además guarda la conexión en el vault (tipo `proxmox`). Si ya existía, la sustituye entera. Nunca devuelve el secreto. |
+| `POST /api/lab/proxmox/script` | Guion de preparación para la consola de Proxmox (`pool`, `user`, `token`, `storage`, `bridge`, `templates`). |
+| `GET/POST /api/projects/:id/lab/test` | Estado de la última prueba completa / lanzarla (crear, usar y destruir una máquina; lanzar: solo administradores; `template` opcional). |
+| `GET/POST /api/projects/:id/lab/hypotheses` | Hipótesis del proyecto con su conclusión / pedir que se valide una (`statement`, `expected`, `assignee_id`): crea el ticket y pone al agente a trabajar. Cualquier miembro del proyecto. |
 
 ### Avisos
 
@@ -411,6 +460,8 @@ Los tickets aceptan `due_at` al crearse y editarse (`null` la quita) y devuelven
 | `GET /api/stream` | Flujo de eventos (SSE) para que los paneles se actualicen solos. |
 | `GET /api/backup` | Descarga una copia de la base (solo admin). |
 | `GET /api/health` | Comprobación de salud, sin sesión. |
+| `GET/POST /api/setup` | ¿Hay que crear la primera cuenta? / crearla con el código de instalación (solo en la aplicación, sin sesión). |
+| `GET /api/system` · `PUT /api/system/settings` · `POST /api/system/restart` | Versión y ajustes en vigor, guardarlos y reiniciar (solo administradores; el reinicio necesita el lanzador). |
 
 ### Chat con el IT Manager
 

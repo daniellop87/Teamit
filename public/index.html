@@ -199,6 +199,30 @@
   .sys-choice.on { border-color: var(--accent); background: var(--accent-soft); }
   .sys-choice small { display: block; color: var(--muted); }
 
+  /* Laboratorio */
+  .lab-field { display: grid; gap: 4px; align-items: start; font-size: 13px; color: var(--muted); }
+  .lab-field > input, .lab-field > select, .lab-field > textarea { font-size: 14px; width: 100%; }
+  .lab-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 10px 0; }
+  .lab-step { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-top: 12px; }
+  .lab-step > h3 { margin: 0 0 6px; display: flex; gap: 8px; align-items: center; }
+  .lab-step > h3 .num { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; background: var(--soft); color: var(--muted); flex: none; }
+  .lab-step.done > h3 .num { background: var(--ok); color: #fff; }
+  .lab-step.off > *:not(h3) { display: none; }
+  .lab-step.off > h3 { color: var(--muted); margin: 0; }
+  .lab-step p { margin: 6px 0; }
+  .fp { font-family: ui-monospace, Consolas, monospace; font-size: 12px; word-break: break-all; background: var(--soft); border-radius: 6px; padding: 6px 8px; margin: 6px 0; }
+  .verdict { border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 600; color: #fff; white-space: nowrap; }
+  .verdict.confirmed { background: var(--ok); }
+  .verdict.refuted { background: var(--bad); }
+  .verdict.inconclusive { background: var(--warn); }
+  .verdict.pending { background: var(--soft); color: var(--muted); }
+  #hypList .comment b { color: var(--text); }
+  .lab-tpl { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+  .lab-tpl:first-child { border-top: 0; }
+  .lab-step input[type=checkbox] { width: auto; }
+  .lab-log > div { padding: 2px 0; }
+  .lab-script { font-family: ui-monospace, Consolas, monospace; font-size: 12px; min-height: 200px; white-space: pre; }
+
   /* Dialogo del editor */
   dialog { border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; box-shadow: 0 20px 50px rgba(0,0,0,.2); }
   dialog::backdrop { background: rgba(10, 12, 16, .35); }
@@ -403,7 +427,7 @@
     <details class="navmore" id="navMore"><summary>Más herramientas</summary>
       <div class="navgroup">
         <a href="#/auditoria" data-nav="auditoria">Auditoría</a>
-        <a href="#/maquinas" data-nav="maquinas" id="navVms">Máquinas virtuales</a>
+        <a href="#/maquinas" data-nav="maquinas" id="navVms">Laboratorio</a>
         <a href="#/memoria" data-nav="memoria">Memoria del equipo</a>
         <a href="#/actividad" data-nav="actividad">Actividad y gasto</a>
         <a href="#/equipo" data-nav="equipo">Agentes</a>
@@ -576,15 +600,32 @@
         </section>
       </div>
 
-      <!-- Maquinas virtuales -->
+      <!-- Laboratorio: maquinas virtuales en Proxmox e hipotesis -->
       <div class="view" data-view="maquinas" hidden>
-        <div class="view-head"><h1>Máquinas virtuales</h1><p>Máquinas de prueba que los agentes pueden pedir en Proxmox para este proyecto, con cuotas y caducidad.</p></div>
-        <p class="empty" id="vmEmpty">Las máquinas virtuales no están activadas en este proyecto.</p>
+        <div class="view-head"><h1>Laboratorio</h1><p>Máquinas de prueba en tu Proxmox. Los agentes las crean, prueban dentro lo que haga falta y las destruyen: sirve para comprobar una idea con hechos antes de tocar nada real.</p></div>
+        <p class="empty" id="vmEmpty">El laboratorio no está activado en este proyecto. Lo activa un administrador.</p>
         <section id="vmBox" style="display:none">
           <p class="muted" style="margin-top:0" id="vmIntro"></p>
+          <div id="hypBox" hidden>
+            <h2>Validar una hipótesis</h2>
+            <p class="muted" style="margin-top:0">Escribe lo que crees que pasa. Un agente lo prueba en una máquina del laboratorio y contesta con la prueba que ha hecho, la evidencia y una conclusión.</p>
+            <label class="lab-field">Hipótesis<textarea id="hypStatement" rows="2" maxlength="600" placeholder="Por ejemplo: nginx 1.24 arranca con nuestra configuración actual"></textarea></label>
+            <div class="lab-grid">
+              <label class="lab-field">Qué esperas ver si es cierta (opcional)<input id="hypExpected" maxlength="600" placeholder="Por ejemplo: nginx -t termina con código 0"></label>
+              <label class="lab-field">Quién la prueba<select id="hypAgent"></select></label>
+            </div>
+            <div class="row"><button id="hypSend">Validar</button><small id="hypNote"></small></div>
+            <div id="hypList"></div>
+            <h3 id="vmListTitle">Máquinas</h3>
+          </div>
           <div id="vmList"></div>
-          <details id="vmPolicyBox" style="margin-top:8px"><summary>Política y conexión con Proxmox</summary>
-            <p class="muted">Lo que los agentes de este proyecto pueden pedir: plantillas permitidas (la credencial Proxmox se crea en Credenciales con tipo <code>proxmox</code>), el pool y la red aislada donde viven, cuotas y caducidad. Las plantillas de Windows piden aprobación por defecto.</p>
+        </section>
+        <section id="labSetupBox" hidden>
+          <h2 style="margin-top:0">Conectar con Proxmox</h2>
+          <p class="muted" style="margin-top:0">Cuatro pasos, una sola vez. Los agentes nunca reciben las credenciales de Proxmox: Teamit las guarda cifradas y actúa por ellos dentro de los límites que marques aquí.</p>
+          <div id="labSetup"></div>
+          <details id="vmPolicyBox" style="margin-top:14px"><summary>Avanzado: la política completa (cuotas, caducidad, límites por plantilla)</summary>
+            <p class="muted">Lo que los agentes de este proyecto pueden pedir, en JSON: plantillas, pool, red, cuotas y caducidad. Las plantillas de Windows piden aprobación por defecto.</p>
             <textarea id="vmPolicy" rows="16" spellcheck="false" style="font-family:monospace"></textarea>
             <div class="row" id="vmPolicyBtns"></div>
             <div id="vmTest"></div>
@@ -1142,9 +1183,16 @@ async function renderApprovals() {
   }
 }
 
-// ---- Maquinas virtuales (Proxmox)
+// ---- Laboratorio: maquinas virtuales (Proxmox), conexion guiada e hipotesis
 const VMST = { pending_approval: 'Pendiente de aprobación', creating: 'Creandose', running: 'Encendida', stopped: 'Apagada', destroying: 'Destruyendose', failed: 'Fallo', destroyed: 'Destruida', rejected: 'Rechazada' };
 const VMDEFAULT = { enabled: false, connection: 'proxmox', node: '', pool: 'teamit', bridge: 'vmbr-lab', vlan: null, storage: '', templates: [{ vmid: 9000, name: 'debian-12', os: 'linux', max_cores: 4, max_memory_mb: 8192 }, { vmid: 9100, name: 'windows-2022', os: 'windows', max_cores: 4, max_memory_mb: 8192, approval: 'required' }], quotas: { max_vms: 3, max_cores: 8, max_memory_mb: 16384, max_creates_per_run: 3, max_creates_per_day: 10, max_exec_per_run: 300 }, ttl_hours: { default: 8, max: 48 }, allow_in_plan_mode: true };
+const VERDICT = { confirmed: 'Confirmada', refuted: 'Refutada', inconclusive: 'No concluyente' };
+const LVL = { ok: ['OK', 'var(--ok)'], warn: ['AVISO', 'var(--warn)'], fail: ['FALLA', 'var(--bad)'], running: ['…', 'var(--muted)'] };
+const resultLines = (list) => list.map((x) => el('div', { style: 'color:' + (LVL[x.level] || LVL.fail)[1] }, (LVL[x.level] || LVL.fail)[0] + ' ' + x.name + (x.detail ? ' — ' + x.detail : '')));
+// Lo que se va rellenando en el asistente vive aqui: la pantalla se refresca sola a menudo y no debe borrar lo escrito.
+let lab = null;
+const labNew = () => ({ project: projectId, policy: null, saved: [], found: null, pick: null, cert: null, certOk: false, unfold: {}, url: '', tokenId: '', secret: '', sPool: '', sTemplates: '', sStorage: '', sBridge: '', script: '', check: null, test: null, testTpl: '', testBox: null, timer: null, busy: false });
+
 async function vmAction(v, action, body) {
   if (action === 'destroy' && !confirm('Destruir la máquina ' + v.name + '? Se borra con su disco.')) return;
   if (action === 'approve' && !confirm('Aprobar la creación de ' + v.name + ' (' + v.os + ', ' + v.cores + ' CPU, ' + v.memory_mb + ' MB)?')) return;
@@ -1154,15 +1202,24 @@ async function vmAction(v, action, body) {
 }
 async function renderVms() {
   const box = $('#vmBox');
-  let pol; try { pol = await api('projects/' + projectId + '/vm-policy'); } catch { box.style.display = 'none'; return; }
+  let pol; try { pol = await api('projects/' + projectId + '/vm-policy'); } catch { box.style.display = 'none'; $('#labSetupBox').hidden = true; return; }
   const isAdmin = me && me.role === 'admin';
   const enabled = pol.policy.enabled;
   box.style.display = enabled || isAdmin ? 'block' : 'none';
-  $('#vmIntro').textContent = enabled ? 'Los agentes crean máquinas Linux o Windows en Proxmox cuando las necesitan, dentro de esta política. Nunca tienen las credenciales de Proxmox: Teamit las usa por ellos y deja todo registrado.' : 'Desactivadas en este proyecto.';
-  $('#vmPolicyBox').style.display = isAdmin ? '' : 'none';
-  if (isAdmin && document.activeElement !== $('#vmPolicy')) $('#vmPolicy').value = JSON.stringify(enabled || pol.policy.templates.length ? pol.policy : VMDEFAULT, null, 2);
+  $('#vmIntro').textContent = enabled ? 'Los agentes crean máquinas Linux o Windows en Proxmox cuando las necesitan, dentro de los límites de este proyecto. Nunca tienen las credenciales de Proxmox: Teamit las usa por ellos y deja todo registrado.' : 'El laboratorio todavía no está activado en este proyecto. Sigue los pasos de abajo para conectarlo con tu Proxmox.';
+  $('#hypBox').hidden = !enabled;
+  $('#labSetupBox').hidden = !isAdmin;
+  if (isAdmin) {
+    if (document.activeElement !== $('#vmPolicy')) $('#vmPolicy').value = JSON.stringify(enabled || pol.policy.templates.length ? pol.policy : VMDEFAULT, null, 2);
+    const fresh = !lab || lab.project !== projectId;
+    if (fresh) { if (lab) clearTimeout(lab.timer); lab = labNew(); }
+    const changed = JSON.stringify(lab.policy) !== JSON.stringify(pol.policy);
+    lab.policy = pol.policy;
+    if (fresh) labStart().catch(() => {}); else if (changed) { lab.pick = null; drawLab(); }
+  }
   const list = $('#vmList'); list.replaceChildren();
-  if (!enabled) return;
+  if (!enabled) { $('#hypList').replaceChildren(); return; }
+  renderHypotheses().catch(() => {});
   const vms = await api('vms?project_id=' + projectId);
   if (!vms.length) list.append(el('p', { style: 'color:var(--muted)' }, 'Ahora no hay ninguna máquina.'));
   for (const v of vms) {
@@ -1184,15 +1241,251 @@ async function vmDetail(v) {
     alert(d.name + '\n\n' + (d.commands.length ? d.commands.map((c) => new Date(c.at).toLocaleTimeString() + ' [' + c.kind + '] ' + c.command.slice(0, 200) + (c.error ? '  ERROR: ' + c.error : c.exit_code !== null ? '  -> ' + c.exit_code : '')).join('\n') : 'Sin comandos todavía.'));
   } catch (e) { fail(e); }
 }
+
+// Hipotesis: lo que se quiere comprobar, quien lo prueba y en que ha quedado.
+async function renderHypotheses() {
+  const sel = $('#hypAgent');
+  const live = agents.filter((a) => !a.retired_at && a.kind !== 'sub');
+  if (sel.options.length !== live.length) {
+    const cur = sel.value || 'sysadmin';
+    sel.replaceChildren(...live.map((a) => el('option', { value: a.id }, a.name)));
+    sel.value = live.some((a) => a.id === cur) ? cur : (live[0] || {}).id || '';
+  }
+  const d = await api('projects/' + projectId + '/lab/hypotheses');
+  const box = $('#hypList'); box.replaceChildren();
+  for (const h of d.hypotheses) {
+    const r = h.result;
+    const label = r ? VERDICT[r.verdict] : !h.ticket_status ? 'Ticket borrado' : h.ticket_status === 'done' ? 'Sin conclusión' : 'En curso';
+    box.append(el('div', { class: 'comment' },
+      el('span', { class: 'verdict ' + (r ? r.verdict : 'pending') }, label), ' ', el('b', {}, h.statement),
+      el('small', {}, '  ' + agentName(h.assignee_id) + ' · ' + new Date(h.created_at).toLocaleString()),
+      r && r.reason ? el('div', {}, r.reason) : '',
+      r && r.evidence ? el('div', { class: 'muted' }, 'Evidencia: ' + r.evidence) : '',
+      h.ticket_status ? el('div', { class: 'row' }, el('button', { class: 'secondary', onclick: () => openTicket(h.ticket_id) }, 'Ver el trabajo completo')) : ''));
+  }
+}
+async function sendHypothesis() {
+  const statement = $('#hypStatement').value.trim();
+  if (!statement) { fail(new Error('Escribe la hipótesis que quieres comprobar')); return; }
+  const who = $('#hypAgent').value;
+  $('#hypSend').disabled = true;
+  try {
+    const r = await api('projects/' + projectId + '/lab/hypotheses', { method: 'POST', body: { statement, expected: $('#hypExpected').value, assignee_id: who } });
+    $('#hypStatement').value = ''; $('#hypExpected').value = '';
+    $('#hypNote').textContent = r.started ? agentName(who) + ' ya la está probando. La conclusión aparecerá aquí.' : 'Ticket creado; todavía no ha empezado' + (r.waiting ? ' (' + r.waiting + ')' : '') + '.';
+    await load();
+  } catch (e) { fail(e); } finally { $('#hypSend').disabled = false; }
+}
+
+// Asistente de conexion (solo administradores). Cuatro pasos; cada uno se pliega cuando ya esta hecho.
+async function labStart() {
+  const mine = lab;
+  // Solo los nombres de las conexiones guardadas: el vault nunca devuelve secretos.
+  try { mine.saved = (await api('vault/secrets')).filter((s) => s.type === 'proxmox').map((s) => s.name); } catch { mine.saved = []; }
+  try { mine.test = (await api('projects/' + mine.project + '/lab/test')).test; } catch { /* sin vault no hay prueba */ }
+  if (lab !== mine) return;
+  drawLab();
+  if (mine.test && mine.test.running) labPoll();
+}
+const labConn = () => (lab.saved.includes(lab.policy.connection) ? lab.policy.connection : null);
+async function labRun(fn) {
+  if (lab.busy) return;
+  const mine = lab; mine.busy = true; drawLab();
+  try { await fn(mine); } catch (e) { fail(e); }
+  mine.busy = false;
+  if (lab === mine) drawLab();
+}
+function labDefaults(p, f) {
+  const known = new Map(p.templates.map((t) => [t.vmid, t]));
+  const tpl = {};
+  for (const t of f.templates) {
+    const k = known.get(t.vmid);
+    tpl[t.vmid] = { on: k ? true : !p.enabled && t.agent !== false, os: k ? k.os : t.os_known ? t.os : '', approval: k ? k.approval === 'required' : t.os === 'windows' };
+  }
+  const isolated = f.bridges.find((b) => !b.main_network);
+  return {
+    node: f.node || '',
+    pool: f.pools.includes(p.pool) ? p.pool : f.pools[0] || '',
+    bridge: f.bridges.some((b) => b.iface === p.bridge) || (p.enabled && p.bridge) ? p.bridge : isolated ? isolated.iface : '',
+    vlan: p.vlan || '',
+    storage: p.storage && f.storages.some((s) => s.storage === p.storage) ? p.storage : '',
+    tpl,
+  };
+}
+const labScript = () => labRun(async (s) => {
+  const templates = s.sTemplates.split(/[\s,;]+/).filter(Boolean);
+  s.script = (await api('lab/proxmox/script', { method: 'POST', body: { pool: s.sPool.trim(), storage: s.sStorage.trim(), bridge: s.sBridge.trim(), templates } })).script;
+});
+const labProbe = () => labRun(async (s) => {
+  s.cert = null; s.certOk = false;
+  const r = await api('lab/proxmox/probe', { method: 'POST', body: { url: s.url } });
+  s.url = r.url; s.cert = r;
+});
+const labConnect = () => labRun(async (s) => {
+  const r = await api('lab/proxmox/connect', { method: 'POST', body: { url: s.url, token_id: s.tokenId.trim(), secret: s.secret.trim(), fingerprint: s.cert.trusted ? '' : s.cert.fingerprint, name: s.policy.connection || 'proxmox' } });
+  s.secret = ''; s.found = r; s.pick = null; s.unfold = { 3: true }; s.check = null;
+  if (!s.saved.includes(r.connection)) s.saved.push(r.connection);
+  toast(r.replaced ? 'Conexión sustituida' : 'Conexión guardada');
+  renderVault().catch(() => {});
+});
+const labDiscover = (node) => labRun(async (s) => {
+  s.found = await api('lab/proxmox/discover', { method: 'POST', body: { connection: labConn(), ...(node ? { node } : {}) } });
+  s.pick = null; s.unfold[3] = true;
+});
+const labSave = () => labRun(async (s) => {
+  const f = s.found, k = s.pick, p = s.policy;
+  const old = new Map(p.templates.map((t) => [t.vmid, t]));
+  const chosen = f.templates.filter((t) => k.tpl[t.vmid].on);
+  if (!chosen.length) throw new Error('Elige al menos una plantilla');
+  const noOs = chosen.find((t) => !k.tpl[t.vmid].os);
+  if (noOs) throw new Error('Indica si la plantilla ' + noOs.name + ' es Linux o Windows');
+  const templates = chosen.map((t) => ({ ...(old.get(t.vmid) || {}), vmid: t.vmid, name: (old.get(t.vmid) || t).name, os: k.tpl[t.vmid].os, approval: k.tpl[t.vmid].approval ? 'required' : 'auto' }));
+  const body = { ...p, enabled: true, connection: labConn() || p.connection, node: k.node || f.node, pool: k.pool, bridge: String(k.bridge).trim(), vlan: k.vlan === '' ? null : Number(k.vlan), storage: k.storage || null, templates };
+  await api('projects/' + s.project + '/vm-policy', { method: 'PUT', body });
+  s.unfold = {}; s.check = null;
+  toast('Laboratorio activado');
+  await renderVms();
+});
+const labCheck = () => labRun(async (s) => { s.check = await api('projects/' + s.project + '/vm-policy/test', { method: 'POST', body: {} }); });
+const labTest = () => {
+  if (!confirm('Se va a crear una máquina de prueba en Proxmox, se usará un momento y se destruirá. Puede tardar unos minutos. ¿Seguimos?')) return;
+  labRun(async (s) => { s.test = (await api('projects/' + s.project + '/lab/test', { method: 'POST', body: s.testTpl ? { template: s.testTpl } : {} })).test; labPoll(); });
+};
+function labPoll() {
+  const mine = lab; clearTimeout(mine.timer);
+  mine.timer = setTimeout(async () => {
+    if (lab !== mine) return;
+    try { mine.test = (await api('projects/' + mine.project + '/lab/test')).test; } catch { /* se reintenta */ }
+    if (lab !== mine) return;
+    if (mine.test && mine.test.running) { drawLabTest(); labPoll(); } else { drawLab(); renderVms().catch(() => {}); }
+  }, 2000);
+}
+function drawLabTest() {
+  const t = lab.test, box = lab.testBox;
+  if (!box) return;
+  box.replaceChildren();
+  if (!t) return;
+  box.append(el('b', { style: 'color:' + (t.running ? 'var(--muted)' : t.ok ? 'var(--ok)' : 'var(--bad)') },
+    t.running ? 'Prueba en marcha…' : t.ok ? 'Prueba superada: el laboratorio funciona de principio a fin.' : 'La prueba no ha salido bien.'),
+  el('small', {}, '  ' + new Date(t.finished_at || t.started_at).toLocaleString() + (t.template ? ' · plantilla ' + t.template : '')), ...resultLines(t.steps));
+}
+function drawLab() {
+  if (!lab || !lab.policy) return;
+  const s = lab, p = s.policy, conn = labConn(), f = s.found;
+  const bind = (key, props = {}) => el('input', { value: s[key], oninput: (e) => { s[key] = e.target.value; }, ...props });
+  const field = (label, control) => el('label', { class: 'lab-field' }, label, control);
+  const check = (on, onchange, text) => el('label', {}, el('input', { type: 'checkbox', checked: !!on, onchange: (e) => onchange(e.target.checked) }), text);
+  const warn = (text) => el('p', { style: 'color:var(--warn)' }, text);
+  const select = (value, options, onchange) => { const n = el('select', { onchange: (e) => onchange(e.target.value) }, ...options.map(([v, text]) => el('option', { value: v }, text))); n.value = value; return n; };
+  const step = (n, title, { done = false, wait = '', fold = '' } = {}, ...kids) => {
+    const folded = !wait && fold && !s.unfold[n];
+    return el('div', { class: 'lab-step' + (done ? ' done' : '') + (wait || folded ? ' off' : '') },
+      el('h3', {}, el('span', { class: 'num' }, done ? '✓' : String(n)), title,
+        wait ? el('small', {}, '· ' + wait) : '',
+        folded ? el('small', {}, '· ' + fold) : '',
+        folded ? el('button', { class: 'ghost', style: 'padding:2px 8px;margin-left:auto', onclick: () => { s.unfold[n] = true; if (n === 3 && !s.found) labDiscover(); else drawLab(); } }, 'Cambiar') : ''),
+      ...(wait || folded ? [] : kids));
+  };
+
+  // 1. Preparar Proxmox: un guion que crea el pool, el usuario, los permisos justos y el token.
+  const one = step(1, 'Preparar Proxmox', { done: !!conn, fold: conn ? 'hecho' : '' },
+    el('p', { class: 'muted' }, 'Teamit entra en Proxmox con un token que solo puede tocar un pool de pruebas. Si aún no lo tienes, este guion crea el pool, el usuario, los permisos justos y el token. Se ejecuta una vez en la consola del servidor Proxmox, como root. Es corto: léelo antes de lanzarlo.'),
+    el('div', { class: 'lab-grid' },
+      field('Pool para las máquinas de prueba', bind('sPool', { placeholder: 'teamit' })),
+      field('Plantillas que se podrán clonar (sus números)', bind('sTemplates', { placeholder: '9000 9100' })),
+      field('Almacenamiento (opcional)', bind('sStorage', { placeholder: 'local-lvm' })),
+      field('Red aislada (opcional)', bind('sBridge', { placeholder: 'vmbr9' }))),
+    el('div', { class: 'row' }, el('button', { class: 'secondary', disabled: s.busy, onclick: labScript }, 'Generar el guion'),
+      el('small', {}, '¿Sin plantillas todavía? La guía docs/proxmox.md explica cómo preparar una.')),
+    ...(s.script ? [
+      el('textarea', { class: 'lab-script', readOnly: true, spellcheck: false, value: s.script }),
+      el('div', { class: 'row' },
+        el('button', { class: 'secondary', onclick: () => navigator.clipboard.writeText(s.script).then(() => toast('Guion copiado'), () => toast('No se pudo copiar: selecciónalo a mano', 'bad')) }, 'Copiar'),
+        el('a', { href: 'data:text/plain;charset=utf-8,' + encodeURIComponent(s.script), download: 'preparar-proxmox-para-teamit.sh' }, 'Descargar'),
+        el('small', {}, 'Al terminar enseña la dirección, el id del token, su secreto y la huella del certificado: son los datos del paso 2.')),
+    ] : []));
+
+  // 2. Conectar: primero se mira el certificado (sin enviar nada) y despues se prueba el token.
+  const canConnect = s.cert && (s.cert.trusted || s.certOk) && !s.busy;
+  const two = step(2, 'Conectar', { done: !!conn, fold: conn ? 'conexión «' + conn + '» guardada' : '' },
+    el('p', { class: 'muted' }, conn ? 'Para cambiar de servidor o de token, vuelve a conectar: la conexión guardada se sustituye entera.' : 'Primero la dirección. Teamit mira el certificado del servidor sin enviar ninguna credencial.'),
+    el('div', { class: 'row' }, el('input', { value: s.url, placeholder: 'https://192.168.1.10:8006', style: 'flex:1;min-width:220px', oninput: (e) => { s.url = e.target.value; s.cert = null; s.certOk = false; } }),
+      el('button', { class: 'secondary', disabled: s.busy, onclick: labProbe }, 'Ver certificado')),
+    ...(s.cert ? [
+      el('p', {}, 'Certificado de ', el('b', {}, s.cert.subject || '(sin nombre)'), s.cert.expires_at ? ', válido hasta el ' + new Date(s.cert.expires_at).toLocaleDateString() : '', '. Su huella:'),
+      el('div', { class: 'fp' }, s.cert.fingerprint),
+      ...(s.cert.trusted ? [el('p', { class: 'muted' }, 'Lo firma una autoridad reconocida: no hay nada que comparar.')] : [
+        el('p', { class: 'muted' }, 'Es un certificado propio, lo normal en Proxmox. Compara la huella con la del servidor: en Proxmox, tu nodo → Sistema → Certificados → pve-ssl.pem (el guion del paso 1 también la enseña al final). Si no coincide, no sigas: alguien podría estar en medio.'),
+        check(s.certOk, (v) => { s.certOk = v; drawLab(); }, 'La he comparado y coincide'),
+      ]),
+      el('div', { class: 'lab-grid' },
+        field('Id del token', bind('tokenId', { placeholder: 'teamit@pve!agentes', autocomplete: 'off' })),
+        field('Secreto del token', bind('secret', { type: 'password', autocomplete: 'off', placeholder: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' }))),
+      el('div', { class: 'row' }, el('button', { disabled: !canConnect, onclick: labConnect }, 'Conectar y guardar'),
+        el('small', {}, 'El secreto se guarda cifrado en Credenciales y no vuelve a salir de ahí.')),
+    ] : []));
+
+  // 3. Donde viven las maquinas: lo que Proxmox dice que hay, para elegir sin escribir nombres de memoria.
+  const kids3 = [];
+  if (!f) {
+    kids3.push(el('p', { class: 'muted' }, 'Teamit pregunta a Proxmox qué nodos, pools, redes y plantillas ve el token.'),
+      el('div', { class: 'row' }, el('button', { class: 'secondary', disabled: s.busy, onclick: () => labDiscover() }, 'Cargar lo que hay en Proxmox')));
+  } else {
+    const k = s.pick || (s.pick = labDefaults(p, f));
+    const chosenBridge = f.bridges.find((b) => b.iface === k.bridge);
+    kids3.push(el('p', { class: 'muted' }, 'Proxmox ' + f.version + '. Elige dónde se crean las máquinas de este proyecto y qué plantillas pueden usar los agentes.'));
+    for (const note of f.notes) kids3.push(warn('No se pudo consultar ' + note));
+    if (f.broad.length) kids3.push(warn('Este token puede más de lo necesario (' + f.broad.join(', ') + ' sobre todo el servidor). Funciona, pero es más seguro uno limitado al pool: el guion del paso 1 lo crea.'));
+    if (!f.pools.length) kids3.push(warn('El token no ve ningún pool. El guion del paso 1 crea uno y le da permiso; después vuelve a cargar.'));
+    kids3.push(el('div', { class: 'lab-grid' },
+      ...(f.nodes.length > 1 ? [field('Nodo', select(k.node, f.nodes.map((n) => [n.node, n.node + (n.online ? '' : ' (apagado)')]), (v) => labDiscover(v)))] : []),
+      field('Pool', f.pools.length ? select(k.pool, f.pools.map((x) => [x, x]), (v) => { k.pool = v; }) : el('input', { value: k.pool, placeholder: 'teamit', oninput: (e) => { k.pool = e.target.value; } })),
+      field('Red de las máquinas', f.bridges.length
+        ? select(k.bridge, [...(k.bridge && !chosenBridge ? [[k.bridge, k.bridge]] : []), ...(k.bridge ? [] : [['', 'Elige una red…']]), ...f.bridges.map((b) => [b.iface, b.iface + (b.comment ? ' · ' + b.comment : '') + (b.main_network ? ' · red principal del servidor' : '')])], (v) => { k.bridge = v; drawLab(); })
+        : el('input', { value: k.bridge, placeholder: 'vmbr9', oninput: (e) => { k.bridge = e.target.value; } })),
+      field('VLAN (opcional)', el('input', { type: 'number', min: 1, max: 4094, value: k.vlan, oninput: (e) => { k.vlan = e.target.value; } })),
+      field('Almacenamiento de los discos', select(k.storage, [['', 'El mismo que la plantilla'], ...f.storages.map((x) => [x.storage, x.storage + (x.type ? ' · ' + x.type : '') + (x.free_gb !== null ? ' · ' + x.free_gb + ' GB libres' : '')])], (v) => { k.storage = v; }))));
+    if (chosenBridge && chosenBridge.main_network) kids3.push(warn('Esa es la red principal del servidor: las máquinas de prueba estarían en tu red real, junto a todo lo demás. Mejor una red aislada (un bridge sin salida o una VLAN propia).'));
+    kids3.push(el('h3', {}, 'Plantillas que pueden usar los agentes'));
+    if (!f.templates.length) kids3.push(warn('El token no ve ninguna plantilla. Convierte una máquina en plantilla en Proxmox, dale permiso al token (el guion del paso 1 lo hace si le indicas su número) y vuelve a cargar.'));
+    kids3.push(el('div', {}, ...f.templates.map((t) => {
+      const c = k.tpl[t.vmid];
+      return el('div', { class: 'lab-tpl' },
+        check(c.on, (v) => { c.on = v; }, el('b', {}, t.name)),
+        el('small', {}, 'nº ' + t.vmid + (t.cores ? ' · ' + t.cores + ' CPU' : '') + (t.memory_mb ? ' · ' + t.memory_mb + ' MB' : '')),
+        select(c.os, [...(c.os ? [] : [['', '¿Linux o Windows?']]), ['linux', 'Linux'], ['windows', 'Windows']], (v) => { c.os = v; }),
+        check(c.approval, (v) => { c.approval = v; }, 'Pedir aprobación antes de crearla'),
+        t.agent === false ? el('small', { style: 'color:var(--warn)' }, 'Sin agente invitado (QEMU guest agent): no se podrá ejecutar nada dentro.') : '');
+    })));
+    kids3.push(el('div', { class: 'row' }, el('button', { disabled: s.busy, onclick: labSave }, p.enabled ? 'Guardar los cambios' : 'Guardar y activar el laboratorio'),
+      el('button', { class: 'secondary', disabled: s.busy, onclick: () => labDiscover(k.node) }, 'Volver a cargar'),
+      el('small', {}, 'Las cuotas y la caducidad empiezan con valores prudentes (3 máquinas, 8 horas); se cambian en «Avanzado».')));
+  }
+  const three = step(3, 'Dónde viven las máquinas', { done: p.enabled, wait: conn ? '' : 'antes, conecta con Proxmox', fold: p.enabled ? 'pool ' + p.pool + ' · red ' + p.bridge + ' · ' + p.templates.map((t) => t.name).join(', ') : '' }, ...kids3);
+
+  // 4. Comprobar: una mirada sin tocar nada y una prueba de verdad (crear, usar y destruir una maquina).
+  s.testBox = el('div', { class: 'lab-log' });
+  const four = step(4, 'Comprobar que funciona', { done: !!(s.test && !s.test.running && s.test.ok), wait: p.enabled ? '' : 'antes, guarda el paso 3' },
+    el('p', { class: 'muted' }, 'Dos comprobaciones. La primera solo mira: permisos, pool, red y plantillas. La segunda crea una máquina de verdad, ejecuta una orden dentro, hace una instantánea, vuelve atrás y la destruye: es la que demuestra que los agentes podrán trabajar.'),
+    el('div', { class: 'row' },
+      el('button', { class: 'secondary', disabled: s.busy, onclick: labCheck }, 'Comprobar permisos'),
+      el('button', { disabled: s.busy || !!(s.test && s.test.running), onclick: labTest }, 'Prueba completa'),
+      p.templates.length > 1 ? select(s.testTpl, [['', 'con la plantilla que Teamit elija'], ...p.templates.map((t) => [t.name, 'con ' + t.name])], (v) => { s.testTpl = v; }) : ''),
+    ...(s.check ? [el('div', { class: 'lab-log' }, el('b', { style: 'color:' + (s.check.ok ? 'var(--ok)' : 'var(--bad)') }, s.check.ok ? 'Permisos en orden' : 'Hay problemas'), ...resultLines(s.check.results))] : []),
+    s.testBox);
+
+  $('#labSetup').replaceChildren(one, two, three, four);
+  drawLabTest();
+}
 function vmPolicyButtons() {
   const read = () => { try { return JSON.parse($('#vmPolicy').value); } catch { throw new Error('La política no es un JSON válido'); } };
+  $('#hypSend').addEventListener('click', sendHypothesis);
   $('#vmPolicyBtns').replaceChildren(
     el('button', { onclick: async () => { try { await api('projects/' + projectId + '/vm-policy', { method: 'PUT', body: read() }); $('#vmTest').textContent = 'Política guardada.'; await renderVms(); } catch (e) { fail(e); } } }, 'Guardar política'),
     el('button', { class: 'secondary', onclick: async () => {
       try {
         const r = await api('projects/' + projectId + '/vm-policy/test', { method: 'POST', body: read() });
-        $('#vmTest').replaceChildren(el('b', { style: 'color:' + (r.ok ? 'var(--ok)' : 'var(--bad)') }, r.ok ? 'Todo en orden' : 'Hay problemas'),
-          ...r.results.map((x) => el('div', { style: 'color:' + (x.level === 'ok' ? 'var(--ok)' : x.level === 'warn' ? 'var(--warn)' : 'var(--bad)') }, (x.level === 'ok' ? 'OK ' : x.level === 'warn' ? 'AVISO ' : 'FALLA ') + x.name + (x.detail ? ' - ' + x.detail : ''))));
+        $('#vmTest').replaceChildren(el('b', { style: 'color:' + (r.ok ? 'var(--ok)' : 'var(--bad)') }, r.ok ? 'Todo en orden' : 'Hay problemas'), ...resultLines(r.results));
       } catch (e) { fail(e); }
     } }, 'Probar conexión'));
 }
@@ -1681,7 +1974,7 @@ function route() {
 }
 window.addEventListener('hashchange', route);
 
-// Contador de aprobaciones y visibilidad de "Maquinas virtuales", siguiendo lo que pintan sus funciones.
+// Contador de aprobaciones y visibilidad de "Laboratorio", siguiendo lo que pintan sus funciones.
 function syncNav() {
   const n = $('#approvals').children.length + $('#changes').children.length;
   $('#navApprovals').textContent = n ? String(n) : '';

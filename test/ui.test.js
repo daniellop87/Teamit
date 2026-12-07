@@ -23,3 +23,14 @@ test('los elementos que el codigo busca por id existen en el HTML', () => {
   const missing = [...used].filter((id) => !defined.has(id));
   assert.deepEqual(missing, []);
 });
+
+test('laboratorio: la pantalla llama a rutas que el servidor atiende', () => {
+  const server = readFileSync(join(import.meta.dirname, '..', 'src', 'api_lab.js'), 'utf8');
+  const subs = [...new Set([...html.matchAll(/api\('lab\/proxmox\/(\w+)'/g)].map((m) => m[1]))].sort();
+  assert.deepEqual(subs, ['connect', 'discover', 'probe', 'script']);
+  for (const s of subs) assert.match(server, new RegExp(`sub === '${s}'`), `el servidor no atiende lab/proxmox/${s}`);
+  for (const s of ['test', 'hypotheses']) {
+    assert.ok(html.includes(`/lab/${s}'`), `la pantalla no usa /lab/${s}`);
+    assert.match(server, new RegExp(`sub2 === '${s}'`));
+  }
+});

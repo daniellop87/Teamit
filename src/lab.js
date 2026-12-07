@@ -89,7 +89,7 @@ export async function discoverProxmox(px, { node = null } = {}) {
       .filter((s) => s.storage && s.active !== 0 && s.enabled !== 0)
       .map((s) => ({ storage: String(s.storage), type: s.type ?? null, free_gb: Number.isFinite(Number(s.avail)) ? Math.round(Number(s.avail) / 2 ** 30) : null }))
       .sort((a, b) => a.storage.localeCompare(b.storage));
-    out.bridges = (await soft('redes (hace falta Sys.Audit para verlas; no es obligatorio)', () => px.call('GET', `/nodes/${out.node}/network`)))
+    out.bridges = (await soft('las redes (no es obligatorio: el nombre de la red se puede escribir a mano)', () => px.call('GET', `/nodes/${out.node}/network`)))
       .filter((n) => n.iface && ['bridge', 'OVSBridge', 'vnet'].includes(n.type ?? 'bridge'))
       // Un bridge con puerta de enlace es casi siempre la red principal del servidor: una maquina de pruebas ahi ve la red de la empresa.
       .map((n) => ({ iface: String(n.iface), comment: String(n.comments ?? '').trim().slice(0, 120), main_network: !!n.gateway }))
@@ -188,7 +188,7 @@ for ID in $PLANTILLAS; do permiso "/vms/$ID" PVETemplateUser; done
 HUELLA=$(openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 || true)
 
 echo
-echo "Hecho. Datos para Teamit (Maquinas virtuales > Conectar con Proxmox):"
+echo "Hecho. Datos para Teamit (Laboratorio > Conectar con Proxmox):"
 echo "  Direccion:       https://$(hostname -f 2>/dev/null || hostname):8006"
 echo "  Id del token:    $TOKEN_ID"
 if [ -n "$SECRETO" ]; then

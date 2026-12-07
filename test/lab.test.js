@@ -127,7 +127,7 @@ test('descubrir: con el token se ven nodos, pools, almacenamientos, redes y plan
   const partial = await root.call('POST', '/api/lab/proxmox/discover', conn());
   fake.state.forbidden.delete('network');
   assert.deepEqual(partial.data.bridges, []);
-  assert.match(partial.data.notes.join(' '), /redes.*Sys\.Audit/);
+  assert.match(partial.data.notes.join(' '), /las redes.*a mano/);
 
   // errores que una persona puede arreglar
   const wrong = await root.call('POST', '/api/lab/proxmox/discover', { ...conn(), secret: 'otro-secreto-cualquiera' });
