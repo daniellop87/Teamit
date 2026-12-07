@@ -1,11 +1,40 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { VmError } from './vms.js';
 
+const TVM = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'tvm.mjs');
+
 /**
- * Intermediario de maquinas para UNA ejecucion de un agente. Escucha en un socket Unix que solo existe dentro de esa ejecucion
- * (en el contenedor se monta en /run/teamit/broker.sock) y exige el token de esa ejecucion. El contexto (proyecto, ejecucion,
+ * Donde escucha el intermediario de una ejecucion sin contenedor. En Linux y macOS, un socket Unix dentro de una carpeta que solo
+ * puede abrir el usuario de Teamit. Windows no tiene sockets de fichero utilizables aqui: se usa una tuberia con nombre irrepetible.
+ * En los dos casos, quien no tenga el token de la ejecucion recibe 401.
+ */
+export function brokerEndpoint(dir, { platform = process.platform, name = 'broker' } = {}) {
+  if (platform === 'win32') return `\\\\.\\pipe\\teamit-${name}-${randomBytes(16).toString('hex')}`;
+  return join(dir, `${name}.sock`);
+}
+
+/**
+ * Deja en `dir` la orden `tvm` para una ejecucion sin contenedor (en el contenedor ya viene instalada en la imagen). Se anade esa
+ * carpeta a la ruta del agente, que asi la encuentra tanto desde Bash (tambien el Git Bash de Windows) como desde cmd o PowerShell.
+ * Usa el mismo Node con el que corre Teamit: funciona aunque el equipo no tenga Node instalado.
+ */
+export function writeTvmShim(dir, { platform = process.platform, node = process.execPath, script = TVM } = {}) {
+  mkdirSync(dir, { recursive: true });
+  const sh = (p) => `'${(platform === 'win32' ? String(p).replaceAll('\\', '/') : String(p)).replaceAll("'", "'\\''")}'`;
+  const file = join(dir, 'tvm');
+  writeFileSync(file, `#!/bin/sh\nexec ${sh(node)} ${sh(script)} "$@"\n`, { mode: 0o755 });
+  chmodSync(file, 0o755);
+  if (platform === 'win32') writeFileSync(join(dir, 'tvm.cmd'), `@echo off\r\n"${node}" "${script}" %*\r\n`);
+  return dir;
+}
+
+/**
+ * Intermediario de maquinas para UNA ejecucion de un agente. Escucha en un socket local que solo existe dentro de esa ejecucion
+ * (en el contenedor se monta en /run/teamit/broker.sock; ver brokerEndpoint) y exige el token de esa ejecucion. El contexto (proyecto, ejecucion,
  * agente, modo) lo fija Teamit, NUNCA lo elige el agente: por eso un agente solo puede tocar las maquinas de su propio proyecto.
  */
 export function createBroker({ vms, ctx, token = randomBytes(24).toString('base64url'), maxBody = 6 * 1024 * 1024 }) {

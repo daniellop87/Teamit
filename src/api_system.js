@@ -1,0 +1,114 @@
+import { cookieHeader, createSession, createUser, publicUser } from './auth.js';
+import { logEvent } from './events.js';
+import {
+  RESTART_CODE, SETTING_KEYS, appVersion, effectiveSettings, isLoopback, readSettingsFile, sameToken, validateSettings, writeSettingsFile,
+} from './appmode.js';
+
+/**
+ * Lo que necesita Teamit para comportarse como una aplicación instalada:
+ *   GET  /api/setup                 ¿hay que crear la primera cuenta? (sin sesión)
+ *   POST /api/setup                 crea el primer administrador con el código de instalación y deja la sesión iniciada
+ *   GET  /api/local/summary         cuántas cosas esperan una decisión (para el icono junto al reloj; solo desde este equipo y con su código)
+ *   GET  /api/system                versión, ajustes en vigor, si Claude Code está instalado (administradores)
+ *   PUT  /api/system/settings       guarda los ajustes y, si hay lanzador, reinicia para aplicarlos (administradores)
+ *   POST /api/system/restart        reinicia (administradores; solo con lanzador)
+ */
+
+const count = (db, sql) => { try { return Number(db.prepare(sql).get().n); } catch { return 0; } };
+
+export function setupNeeded(db, app) {
+  return !!app?.setupToken && count(db, 'SELECT COUNT(*) AS n FROM users') === 0;
+}
+
+/** Rutas que no exigen sesión. Devuelve true si atendió la petición. */
+export async function systemPublicApi({ db, app, req, res, parts, h, limiter, secureCookie }) {
+  const [resource, id] = parts;
+  const ip = req.socket.remoteAddress ?? '?';
+
+  if (resource === 'setup' && !id) {
+    if (req.method === 'GET') { h.send(res, 200, { needed: setupNeeded(db, app) }); return true; }
+    if (req.method === 'POST') {
+      if (!setupNeeded(db, app)) throw new h.HttpError(409, 'Esta instalación ya tiene una cuenta creada: inicia sesión');
+      if (!isLoopback(ip)) throw new h.HttpError(403, 'La primera cuenta solo se puede crear desde este equipo');
+      limiter.check(ip);
+      const body = await h.readJson(req);
+      if (!sameToken(body.token, app.setupToken)) {
+        limiter.fail(ip);
+        throw new h.HttpError(403, 'El código de instalación no es válido. Abre Teamit desde su icono (menú Inicio o junto al reloj) para crear la cuenta.');
+      }
+      if (app.setupBusy) throw new h.HttpError(409, 'Ya se está creando la cuenta');
+      app.setupBusy = true;
+      try {
+        const uid = await createUser(db, { username: body.username ?? 'admin', password: body.password, role: 'admin' });
+        const user = db.prepare('SELECT * FROM users WHERE id = ?').get(uid);
+        logEvent(db, { actor: `user:${user.username}`, type: 'setup_completed' });
+        h.send(res, 201, { user: publicUser(user) }, { 'set-cookie': cookieHeader(createSession(db, uid), { secure: secureCookie }) });
+      } finally { app.setupBusy = false; }
+      return true;
+    }
+  }
+
+  if (resource === 'local' && id === 'summary' && req.method === 'GET') {
+    // No hay sesión: lo protegen el código que el lanzador generó para este arranque y que la petición venga de este equipo.
+    if (!app?.localToken || !isLoopback(ip) || !sameToken(req.headers['x-teamit-local'], app.localToken)) throw new h.HttpError(404, 'Ruta no encontrada');
+    h.send(res, 200, {
+      // Solo números: el contenido de los avisos es privado de quien los recibe.
+      notices: count(db, "SELECT COUNT(*) AS n FROM watch_items WHERE status = 'new'"),
+      urgent: count(db, "SELECT COUNT(*) AS n FROM watch_items WHERE status = 'new' AND severity = 'urgent'"),
+      approvals: count(db, "SELECT COUNT(*) AS n FROM approvals WHERE status = 'pending'"),
+      changes: count(db, "SELECT COUNT(*) AS n FROM connector_actions WHERE status = 'proposed'"),
+      vms: count(db, "SELECT COUNT(*) AS n FROM vms WHERE status = 'pending_approval'"),
+      setup: setupNeeded(db, app),
+    });
+    return true;
+  }
+  return false;
+}
+
+/** Rutas de administración de la instalación. */
+export async function systemApi({ db, app, req, res, user, parts, env, h }) {
+  const [resource, sub] = parts;
+  if (resource !== 'system') return false;
+  if (user.role !== 'admin') throw new h.HttpError(403, 'Solo para administradores');
+  const supervised = !!app?.supervised;
+  const view = async (extra = {}) => ({
+    version: appVersion(),
+    supervised,
+    platform: process.platform,
+    settings: effectiveSettings(env),
+    saved: app?.settingsFile ? readSettingsFile(app.settingsFile) : {},
+    locked: app?.locked ?? SETTING_KEYS,
+    can_save: !!app?.settingsFile,
+    claude: app?.probeClaude ? await app.probeClaude({ fresh: !!extra.fresh }) : null,
+    ...extra,
+  });
+
+  if (!sub && req.method === 'GET') { h.send(res, 200, await view({ fresh: req.headers['x-fresh'] === '1' })); return true; }
+
+  if (sub === 'settings' && req.method === 'PUT') {
+    if (!app?.settingsFile) throw new h.HttpError(409, 'Esta instalación no guarda ajustes en fichero: se configuran con variables de entorno');
+    let wanted;
+    try { wanted = validateSettings(await h.readJson(req)); } catch (e) { throw new h.HttpError(400, e.message); }
+    const blocked = Object.keys(wanted).filter((k) => app.locked.includes(k));
+    if (blocked.length) throw new h.HttpError(409, `Estos ajustes están fijados al arrancar (variables de entorno) y no se pueden cambiar desde aquí: ${blocked.join(', ')}`);
+    if (wanted.runtime === 'claude' && app.probeClaude) {
+      const c = await app.probeClaude({ fresh: true });
+      if (!c.found) throw new h.HttpError(409, `No encuentro Claude Code en este equipo (${c.error ?? 'no instalado'}). Instálalo e inicia sesión en él antes de activar los agentes reales.`);
+    }
+    const next = { ...readSettingsFile(app.settingsFile), ...wanted };
+    writeSettingsFile(app.settingsFile, next);
+    logEvent(db, { actor: `user:${user.username}`, type: 'settings_changed', detail: { keys: Object.keys(wanted), runtime: next.runtime ?? null } });
+    h.send(res, 200, { saved: next, restarting: supervised, note: supervised ? 'Teamit se reinicia para aplicar los cambios.' : 'Guardado. Se aplicará la próxima vez que arranque Teamit.' });
+    if (supervised) app.restart?.(RESTART_CODE);
+    return true;
+  }
+
+  if (sub === 'restart' && req.method === 'POST') {
+    if (!supervised) throw new h.HttpError(409, 'Esta instalación no tiene lanzador: reinicia el servicio a mano');
+    logEvent(db, { actor: `user:${user.username}`, type: 'restart_requested' });
+    h.send(res, 202, { restarting: true });
+    app.restart?.(RESTART_CODE);
+    return true;
+  }
+  return false;
+}

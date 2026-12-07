@@ -43,7 +43,10 @@ export async function startFakeProxmox({
     let m;
     if (req.method === 'GET' && path === '/version') return ok(res, { version, release: version.split('.').slice(0, 2).join('.'), repoid: 'abc' });
     if (req.method === 'GET' && path === '/cluster/nextid') return ok(res, String(state.nextId));
-    if ((m = /^\/nodes\/([^/]+)\/network$/.exec(path)) && req.method === 'GET') return ok(res, state.bridges.map((iface) => ({ iface, type: 'bridge' })));
+    // vmbr0 es la red principal del servidor (tiene puerta de enlace); las demas, redes de laboratorio sin salida.
+    if ((m = /^\/nodes\/([^/]+)\/network$/.exec(path)) && req.method === 'GET') return state.forbidden.has('network') ? fail(res, 403, 'Permission check failed (/nodes/x, Sys.Audit)') : ok(res, [...state.bridges.map((iface) => ({ iface, type: 'bridge', ...(iface === 'vmbr0' ? { address: '192.168.1.10', gateway: '192.168.1.1', comments: 'LAN' } : {}) })), { iface: 'eno1', type: 'eth' }]);
+    if (req.method === 'GET' && path === '/pools') return ok(res, [...state.pools.keys()].map((poolid) => ({ poolid })));
+    if ((m = /^\/nodes\/([^/]+)\/storage$/.exec(path)) && req.method === 'GET') return ok(res, [{ storage: 'local-lvm', type: 'lvmthin', active: 1, enabled: 1, avail: 120 * 2 ** 30, content: 'images,rootdir' }, { storage: 'apagado', type: 'dir', active: 0, enabled: 1, avail: 0, content: 'images' }]);
     if (req.method === 'GET' && path === '/nodes') return ok(res, [{ node, status: 'online' }]);
     if (req.method === 'GET' && path === '/access/permissions') return ok(res, url.searchParams.get('path') ? (state.permissions[url.searchParams.get('path')] ?? {}) : state.permissions);
     if ((m = /^\/pools\/([^/]+)$/.exec(path)) && req.method === 'GET') {

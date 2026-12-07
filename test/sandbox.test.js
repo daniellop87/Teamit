@@ -10,9 +10,7 @@ import { seedDefaultTeam } from '../src/seed.js';
 import { createApp } from '../src/server.js';
 import { claudeRuntime } from '../src/runner.js';
 import { createNotifier } from '../src/notify.js';
-import {
-  CONTAINER, agentEnv, assertMountPath, buildContainerArgs, egressAllowList, loadSandboxConfig, remapEnv, runInSandbox, runSandboxCheck, sandboxPreflight, cleanupSandboxes,
-} from '../src/sandbox.js';
+import { CONTAINER, agentEnv, assertMountPath, buildContainerArgs, cleanupSandboxes, egressAllowList, loadSandboxConfig, prependPath, remapEnv, runInSandbox, runSandboxCheck, sandboxPreflight } from '../src/sandbox.js';
 
 process.env.TEAMIT_REQUIRE_AUDIT = '0';
 const SECRET_VALUE = 'valor-secreto-que-no-debe-salir-9999';
@@ -22,6 +20,8 @@ const spec = (o = {}) => ({ name: 'teamit-abc', runId: 'run-1', workdir: '/srv/p
 const flagValue = (args, flag) => args[args.indexOf(flag) + 1];
 
 // ================================================================ entorno minimo
+
+const CONTAINERS = process.platform === 'win32' ? { skip: 'el aislamiento con contenedor (Docker/Podman) usa sockets Unix: solo en Linux y macOS' } : {};
 
 test('el agente solo hereda una lista minima de variables: nunca TEAMIT_*, claves, contrasenas ni tokens del servidor', () => {
   const host = {
@@ -39,6 +39,24 @@ test('el agente solo hereda una lista minima de variables: nunca TEAMIT_*, clave
   assert.equal(agentEnv(host, {}, { pass: ['TEAMIT_VAULT_KEY'] }).TEAMIT_VAULT_KEY, undefined, 'ni siquiera con lista expresa');
 });
 
+test('en Windows el agente recibe ademas lo que el sistema necesita para arrancar programas (la ruta se llama "Path"), y nada mas', () => {
+  const host = {
+    Path: 'C:\\Windows\\system32;C:\\Program Files\\Git\\cmd', PATHEXT: '.COM;.EXE;.BAT;.CMD', SystemRoot: 'C:\\Windows', ComSpec: 'C:\\Windows\\system32\\cmd.exe',
+    TEMP: 'C:\\Users\\u\\AppData\\Local\\Temp', USERPROFILE: 'C:\\Users\\u', APPDATA: 'C:\\Users\\u\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local',
+    ProgramFiles: 'C:\\Program Files', 'ProgramFiles(x86)': 'C:\\Program Files (x86)', ANTHROPIC_API_KEY: 'sk-ant-xxxxxxxx', claude_code_git_bash_path: 'C:\\Program Files\\Git\\bin\\bash.exe',
+    Teamit_Vault_Key: SECRET_VALUE, TEAMIT_SETUP_TOKEN: SECRET_VALUE, AWS_SECRET_ACCESS_KEY: SECRET_VALUE, OneDrive: 'C:\\Users\\u\\OneDrive', MI_VARIABLE: 'x',
+  };
+  const env = agentEnv(host, { GRAPH_TOKEN: 'token-de-esta-ejecucion', teamit_x: 'intento' }, { platform: 'win32' });
+  assert.deepEqual(Object.keys(env).sort(), ['ANTHROPIC_API_KEY', 'APPDATA', 'ComSpec', 'GRAPH_TOKEN', 'LOCALAPPDATA', 'PATHEXT', 'Path', 'ProgramFiles', 'ProgramFiles(x86)', 'SystemRoot', 'TEMP', 'USERPROFILE', 'claude_code_git_bash_path'].sort());
+  assert.ok(!JSON.stringify(env).includes(SECRET_VALUE), 'alli los nombres no distinguen mayusculas: Teamit_Vault_Key tampoco pasa');
+  // fuera de Windows esos nombres no significan nada y no pasan
+  assert.deepEqual(Object.keys(agentEnv(host, {}, { platform: 'linux' })), ['ANTHROPIC_API_KEY']);
+  // la carpeta de `tvm` se pone delante respetando el nombre que ya tenga la variable
+  assert.equal(prependPath({ ...env }, 'C:\\t\\bin', { platform: 'win32' }).Path, 'C:\\t\\bin;C:\\Windows\\system32;C:\\Program Files\\Git\\cmd');
+  assert.deepEqual(prependPath({ PATH: '/usr/bin' }, '/t/bin', { platform: 'linux' }), { PATH: '/t/bin:/usr/bin' });
+  assert.deepEqual(prependPath({}, '/t/bin', { platform: 'linux' }), { PATH: '/t/bin' });
+});
+
 test('un agente real (proceso hijo) no ve el entorno del servidor, pero si su autenticacion y las credenciales de la ejecucion', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'envbin-'));
   const bin = join(dir, 'fake-claude.mjs');
@@ -51,7 +69,7 @@ test('un agente real (proceso hijo) no ve el entorno del servidor, pero si su au
     assert.equal(res.sandbox, 'none');
     assert.equal(seen.ANTHROPIC_API_KEY, 'sk-ant-visible-para-el-agente');
     assert.equal(seen.GRAPH_TOKEN, 'token-de-esta-ejecucion');
-    assert.ok(seen.PATH);
+    assert.ok(Object.keys(seen).some((k) => k.toUpperCase() === 'PATH' && seen[k]), 'la ruta de programas (en Windows se llama "Path")');
     assert.ok(!JSON.stringify(seen).includes(SECRET_VALUE), 'ni la clave del vault, ni la contrasena del administrador, ni otros tokens del servidor');
     assert.ok(!Object.keys(seen).some((k) => k.startsWith('TEAMIT_')));
   } finally {
@@ -240,7 +258,7 @@ const resetCalls = () => writeFileSync(join(fakeDir, 'calls.log'), '');
 const fakeCfg = (env = {}) => ({ ...loadSandboxConfig({ TEAMIT_SANDBOX: 'docker', ...env }), engine: fakeBin });
 const workdir = () => { const d = mkdtempSync(join(tmpdir(), 'proyecto-')); return d; };
 
-test('ejecucion aislada de extremo a extremo: el contenedor usa el socket del proxy, solo pasa lo autorizado, se cuenta todo y se limpia', async () => {
+test('ejecucion aislada de extremo a extremo: el contenedor usa el socket del proxy, solo pasa lo autorizado, se cuenta todo y se limpia', CONTAINERS, async () => {
   resetCalls();
   scenario({ output: '{"result":"hecho"}', proxy: [{ type: 'connect', path: `127.0.0.1:${echoPort}` }, { type: 'connect', path: 'malo.example.com:443' }, { type: 'get', path: 'http://metadatos.example.com/' }] });
   const wd = workdir();
@@ -267,7 +285,7 @@ test('ejecucion aislada de extremo a extremo: el contenedor usa el socket del pr
   assert.equal(existsSync(sockDir), false);
 });
 
-test('con plan aprobado la carpeta se monta de escritura; sin red no hay proxy; y un destino vacio de lista deniega todo', async () => {
+test('con plan aprobado la carpeta se monta de escritura; sin red no hay proxy; y un destino vacio de lista deniega todo', CONTAINERS, async () => {
   resetCalls();
   scenario({ output: 'x', proxy: [{ type: 'connect', path: `127.0.0.1:${echoPort}` }] });
   const wd = workdir();
@@ -282,7 +300,7 @@ test('con plan aprobado la carpeta se monta de escritura; sin red no hay proxy; 
   await assert.rejects(runInSandbox(fakeCfg(), { runId: 'r4', workdir: '/no/existe/nunca', writable: false, env: {}, claudeArgs: [] }), /carpeta de trabajo del proyecto no existe/);
 });
 
-test('si el contenedor falla, se cancela o se pasa de tiempo: el contenedor se borra igualmente y el error lleva lo que intento salir', async () => {
+test('si el contenedor falla, se cancela o se pasa de tiempo: el contenedor se borra igualmente y el error lleva lo que intento salir', CONTAINERS, async () => {
   const wd = workdir();
   resetCalls();
   scenario({ exitCode: 3, stderr: 'fallo interno', proxy: [{ type: 'connect', path: 'exfiltrar.example.com:443' }] });
@@ -307,7 +325,7 @@ test('si el contenedor falla, se cancela o se pasa de tiempo: el contenedor se b
   assert.ok(calls().some((c) => c.argv[0] === 'rm' && c.argv[2].startsWith('teamit-r7-')));
 });
 
-test('claudeRuntime con aislamiento: devuelve el resultado del modelo, el modo y lo que paso por el proxy; lo aprobado escribe, lo demas solo lee', async () => {
+test('claudeRuntime con aislamiento: devuelve el resultado del modelo, el modo y lo que paso por el proxy; lo aprobado escribe, lo demas solo lee', CONTAINERS, async () => {
   const wd = workdir();
   mkdirSync(join(wd, 'sub'));
   scenario({ output: JSON.stringify({ result: 'plan listo', total_cost_usd: 0.02, usage: { input_tokens: 10, output_tokens: 5 } }), proxy: [{ type: 'connect', path: 'otro.example.com:443' }] });
@@ -334,7 +352,7 @@ test('claudeRuntime con aislamiento: devuelve el resultado del modelo, el modo y
   } finally { delete process.env.TEAMIT_WORKDIR; }
 });
 
-test('autotest sandbox-check: pasa si el contenedor cumple, falla (y lo dice) si algo no se cumple, y avisa si falta el motor o la imagen', async () => {
+test('autotest sandbox-check: pasa si el contenedor cumple, falla (y lo dice) si algo no se cumple, y avisa si falta el motor o la imagen', CONTAINERS, async () => {
   const good = ['no_es_root', 'sin_capacidades', 'sin_entorno_del_servidor', 'sin_socket_de_docker', 'sistema_de_ficheros_de_solo_lectura', 'tmp_escribible', 'carpeta_del_proyecto_de_solo_lectura', 'sin_red_directa', 'sin_dns_directo', 'proxy_deja_pasar_lo_autorizado', 'proxy_bloquea_lo_demas', 'proxy_bloquea_metadatos_de_nube'];
   const lines = (fail = []) => good.map((n) => `CHECK ${n} ${fail.includes(n) ? 'fail' : 'ok'}`).join('\n');
   scenario({ autoCheck: true, output: lines(), actOutput: 'CHECK carpeta_escribible_con_plan_aprobado ok' });
@@ -359,7 +377,7 @@ test('autotest sandbox-check: pasa si el contenedor cumple, falla (y lo dice) si
   assert.equal((await runSandboxCheck(loadSandboxConfig({}))).ok, false, 'sin aislamiento activado no hay nada que comprobar');
 });
 
-test('al arrancar se eliminan los contenedores de Teamit que hubieran quedado de una ejecucion anterior', async () => {
+test('al arrancar se eliminan los contenedores de Teamit que hubieran quedado de una ejecucion anterior', CONTAINERS, async () => {
   resetCalls();
   scenario({ stale: 'abc123\ndef456\n' });
   assert.equal(await cleanupSandboxes(fakeCfg()), 2);

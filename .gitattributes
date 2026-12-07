@@ -1,0 +1,7 @@
+# Los mismos finales de línea en todos los sistemas (las pruebas comparan textos byte a byte).
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.iss text eol=crlf
+*.ico binary
+*.png binary

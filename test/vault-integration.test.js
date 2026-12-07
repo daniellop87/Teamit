@@ -14,6 +14,7 @@ import { watchdogOnce } from '../src/runner.js';
 import { backupTo } from '../src/backups.js';
 import { createNotifier } from '../src/notify.js';
 import { createApp } from '../src/server.js';
+import { POSIX, assertMode } from './helpers/perms.mjs';
 
 process.env.TEAMIT_REQUIRE_AUDIT = '0';
 const MIGRATIONS = fileURLToPath(new URL('../src/vault/migrations', import.meta.url));
@@ -127,7 +128,7 @@ test('nivel: en solo lectura (plan) no llegan las credenciales de escritura; con
   assert.equal(act.ctx.permissionMode, 'acceptEdits');
   assert.equal(act.ctx.env.GRAPH_WRITE_TOKEN, WRITE, 'con plan aprobado llega la de escritura');
   assert.ok(act.ctx.env.SSH_ESCRITURA, 'la clave SSH llega como ruta de un fichero');
-  assert.equal(act.files.SSH_ESCRITURA, 0o600, 'el fichero existia durante la ejecucion con permisos 0600');
+  assert.equal(act.files.SSH_ESCRITURA, POSIX ? 0o600 : 0o666, 'el fichero existia durante la ejecucion (con permisos 0600 donde los hay)');
   assert.equal(existsSync(act.ctx.env.SSH_ESCRITURA), false, 'y se borra al terminar');
   assert.match(act.prompt, /SSH_ESCRITURA \(fichero\)/);
   const d = (await root.call('GET', `/api/tickets/${t.id}`)).data;
@@ -252,5 +253,5 @@ test('rotar la clave maestra desde la linea de comandos', () => {
   const bak = join(dir, 'copia-vault.db');
   execFileSync('node', ['--no-warnings', 'src/cli.js', 'vault-backup', bak], { env, cwd: join(import.meta.dirname, '..') });
   assert.ok(existsSync(bak));
-  assert.equal(statSync(bak).mode & 0o777, 0o600);
+  assertMode(bak, 0o600);
 });

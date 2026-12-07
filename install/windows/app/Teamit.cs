@@ -1,0 +1,836 @@
+// Teamit para Windows: el programa que la persona ve y abre.
+//
+//  - Arranca el servidor de Teamit (Node, incluido en la instalación) sin ventanas, guarda su registro y lo reinicia si se cae.
+//  - Pone un icono junto al reloj con su menú, avisa de lo que espera una decisión y abre Teamit en su propia ventana.
+//  - Solo puede haber uno en marcha: abrirlo otra vez enseña la ventana.
+//
+// Se compila con el compilador que trae Windows (.NET Framework 4, C# 5): nada de sintaxis moderna.
+// Lo hace install\windows\app\construir.ps1.
+//
+// Opciones:  --background  arranca sin abrir la ventana (inicio con Windows)
+//            --quit        pide a la copia en marcha que se cierre y espera a que lo haga (lo usa el instalador)
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Net;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+[assembly: AssemblyTitle("Teamit")]
+[assembly: AssemblyProduct("Teamit")]
+[assembly: AssemblyDescription("Tu equipo de IT formado por agentes de IA")]
+[assembly: AssemblyCompany("Teamit")]
+
+namespace Teamit
+{
+    internal static class Program
+    {
+        internal const string MutexName = "TeamitAppMutex";
+        internal const string OpenEventName = "TeamitAppOpen";
+        internal const string QuitEventName = "TeamitAppQuit";
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            bool background = HasArg(args, "--background");
+            if (HasArg(args, "--quit")) return QuitRunning();
+
+            bool created;
+            using (Mutex mutex = new Mutex(true, MutexName, out created))
+            {
+                if (!created)
+                {
+                    // Ya hay un Teamit en marcha: se le pide que enseñe la ventana.
+                    if (!background) Signal(OpenEventName);
+                    return 0;
+                }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch (Exception) { }
+                TrayApp app;
+                try
+                {
+                    app = new TrayApp(background);
+                }
+                catch (Exception e)
+                {
+                    MessageBox.Show("Teamit no ha podido arrancar:\n\n" + e.Message, "Teamit", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return 2;
+                }
+                Application.Run(app);
+                GC.KeepAlive(mutex);
+                return 0;
+            }
+        }
+
+        private static bool HasArg(string[] args, string name)
+        {
+            foreach (string a in args) if (string.Equals(a, name, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        private static bool Signal(string eventName)
+        {
+            try
+            {
+                using (EventWaitHandle ev = EventWaitHandle.OpenExisting(eventName)) { ev.Set(); }
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
+        private static bool Running()
+        {
+            try
+            {
+                using (Mutex m = Mutex.OpenExisting(MutexName)) { }
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
+        // Devuelve 0 cuando ya no queda ninguna copia en marcha, 1 si no se ha cerrado a tiempo.
+        private static int QuitRunning()
+        {
+            if (!Running()) return 0;
+            Signal(QuitEventName);
+            for (int i = 0; i < 150; i++)
+            {
+                if (!Running()) return 0;
+                Thread.Sleep(200);
+            }
+            return 1;
+        }
+    }
+
+    internal sealed class TrayApp : ApplicationContext
+    {
+        private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string PrefsKey = @"Software\Teamit";
+        private const string Repo = "daniellop87/Teamit";
+        private const int RestartCode = 75;
+        private const int PortBusyCode = 76;
+
+        private readonly string exePath;
+        private readonly string home;
+        private readonly string logFile;
+        private readonly string nodeExe;
+        private readonly string indexJs;
+        private readonly string setupToken;
+        private readonly string localToken;
+        private int port;
+        private readonly Version version;
+
+        private readonly Control ui = new Control();
+        private readonly NotifyIcon tray = new NotifyIcon();
+        private readonly ToolStripMenuItem statusItem = new ToolStripMenuItem();
+        private readonly ToolStripMenuItem autostartItem = new ToolStripMenuItem("Iniciar con Windows");
+        private readonly ToolStripMenuItem ownWindowItem = new ToolStripMenuItem("Abrir en ventana propia");
+        private readonly ToolStripMenuItem autoUpdateItem = new ToolStripMenuItem("Avisar de versiones nuevas");
+        private readonly System.Windows.Forms.Timer pollTimer = new System.Windows.Forms.Timer();
+        private readonly System.Windows.Forms.Timer retryTimer = new System.Windows.Forms.Timer();
+        private readonly object logLock = new object();
+        private readonly List<DateTime> crashes = new List<DateTime>();
+        private readonly EventWaitHandle openEvent;
+        private readonly EventWaitHandle quitEvent;
+
+        private Process node;
+        private volatile bool quitting;
+        private bool stopped;
+        private string stopReason = "";
+        private bool opening;
+        private bool checkingUpdate;
+        private int lastNotices = -1;
+        private int lastUrgent = -1;
+        private int lastDecisions = -1;
+        private string balloonAction = "open";
+        private string pendingUpdateUrl;
+        private string pendingUpdateDigest;
+        private string pendingUpdateVersion;
+        private DateTime lastUpdateCheck = DateTime.MinValue;
+
+        public TrayApp(bool background)
+        {
+            exePath = Application.ExecutablePath;
+            string exeDir = Path.GetDirectoryName(exePath);
+            nodeExe = Path.Combine(exeDir, "node", "node.exe");
+            indexJs = Path.Combine(exeDir, "app", "src", "index.js");
+            if (!File.Exists(nodeExe) || !File.Exists(indexJs))
+                throw new FileNotFoundException("La instalación está incompleta (falta " + (File.Exists(nodeExe) ? indexJs : nodeExe) + "). Vuelve a instalar Teamit.");
+
+            string customHome = Environment.GetEnvironmentVariable("TEAMIT_HOME");
+            home = string.IsNullOrEmpty(customHome)
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Teamit")
+                : Path.GetFullPath(customHome);
+            Directory.CreateDirectory(Path.Combine(home, "data"));
+            Directory.CreateDirectory(Path.Combine(home, "logs"));
+            Directory.CreateDirectory(Path.Combine(home, "trabajo"));
+            logFile = Path.Combine(home, "logs", "teamit.log");
+
+            port = ReadPort();
+            string givenSetup = Environment.GetEnvironmentVariable("TEAMIT_SETUP_TOKEN");
+            setupToken = string.IsNullOrEmpty(givenSetup) ? RandomToken() : givenSetup;
+            localToken = RandomToken();
+            Version v = Assembly.GetExecutingAssembly().GetName().Version;
+            version = new Version(v.Major, v.Minor, Math.Max(v.Build, 0));
+
+            IntPtr forceHandle = ui.Handle; // el control vive en el hilo de la interfaz: sirve para volver a él desde otros hilos
+            GC.KeepAlive(forceHandle);
+
+            openEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.OpenEventName);
+            quitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.QuitEventName);
+            Thread waiter = new Thread(WaitForSignals);
+            waiter.IsBackground = true;
+            waiter.Start();
+
+            BuildTray();
+            Log("[lanzador] Teamit " + version + " · datos en " + home + " · puerto " + port);
+            StartNode();
+
+            pollTimer.Interval = 30000;
+            pollTimer.Tick += delegate { PollSummary(); MaybeCheckUpdates(); };
+            pollTimer.Start();
+            retryTimer.Tick += delegate { retryTimer.Stop(); if (!quitting && node == null && !stopped) StartNode(); };
+
+            if (!background) OpenWindow();
+        }
+
+        // ------------------------------------------------------------------ icono y menú
+
+        private void BuildTray()
+        {
+            Icon icon;
+            try { icon = Icon.ExtractAssociatedIcon(exePath); } catch (Exception) { icon = SystemIcons.Application; }
+            tray.Icon = icon;
+            tray.Text = "Teamit";
+
+            ContextMenuStrip menu = new ContextMenuStrip();
+            ToolStripMenuItem open = new ToolStripMenuItem("Abrir Teamit");
+            open.Font = new Font(open.Font, FontStyle.Bold);
+            open.Click += delegate { OpenWindow(); };
+            statusItem.Enabled = false;
+
+            autostartItem.Click += delegate { SetAutostart(!IsAutostart()); };
+            ownWindowItem.Click += delegate { SetPref("VentanaPropia", !GetPref("VentanaPropia", true)); };
+            autoUpdateItem.Click += delegate { SetPref("AvisarVersiones", !GetPref("AvisarVersiones", true)); };
+
+            ToolStripMenuItem update = new ToolStripMenuItem("Buscar actualizaciones…");
+            update.Click += delegate { CheckUpdates(true); };
+            ToolStripMenuItem log = new ToolStripMenuItem("Ver el registro");
+            log.Click += delegate { Shell("notepad.exe", Quote(logFile)); };
+            ToolStripMenuItem folder = new ToolStripMenuItem("Abrir la carpeta de datos");
+            folder.Click += delegate { Shell("explorer.exe", Quote(home)); };
+            ToolStripMenuItem restart = new ToolStripMenuItem("Reiniciar Teamit");
+            restart.Click += delegate { RestartNode(); };
+            ToolStripMenuItem quit = new ToolStripMenuItem("Salir");
+            quit.Click += delegate
+            {
+                DialogResult r = MessageBox.Show("Si sales, los agentes dejan de trabajar y las vigilancias se paran hasta que vuelvas a abrir Teamit.\n\n¿Salir?", "Teamit", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                if (r == DialogResult.Yes) Quit();
+            };
+
+            menu.Items.Add(open);
+            menu.Items.Add(statusItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(autostartItem);
+            menu.Items.Add(ownWindowItem);
+            menu.Items.Add(autoUpdateItem);
+            menu.Items.Add(update);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(log);
+            menu.Items.Add(folder);
+            menu.Items.Add(restart);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(quit);
+            menu.Opening += delegate
+            {
+                autostartItem.Checked = IsAutostart();
+                ownWindowItem.Checked = GetPref("VentanaPropia", true);
+                autoUpdateItem.Checked = GetPref("AvisarVersiones", true);
+                statusItem.Text = "Teamit " + version + " · " + (stopped ? "detenido" : node == null ? "arrancando…" : "en marcha");
+            };
+            tray.ContextMenuStrip = menu;
+            tray.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) OpenWindow(); };
+            tray.BalloonTipClicked += delegate
+            {
+                if (balloonAction == "update") InstallUpdate();
+                else OpenWindow();
+            };
+            tray.Visible = true;
+        }
+
+        private void Balloon(string title, string text, string action)
+        {
+            balloonAction = action;
+            try { tray.ShowBalloonTip(8000, title, text, ToolTipIcon.Info); } catch (Exception) { }
+        }
+
+        private void SetTooltip(string text)
+        {
+            // Windows no admite más de 63 caracteres en el texto del icono.
+            try { tray.Text = text.Length > 63 ? text.Substring(0, 63) : text; } catch (Exception) { }
+        }
+
+        // ------------------------------------------------------------------ el servidor
+
+        private void StartNode()
+        {
+            ProcessStartInfo psi = new ProcessStartInfo();
+            psi.FileName = nodeExe;
+            psi.Arguments = "--no-warnings " + Quote(indexJs);
+            psi.WorkingDirectory = home;
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardInput = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            psi.StandardOutputEncoding = Encoding.UTF8;
+            psi.StandardErrorEncoding = Encoding.UTF8;
+            // El puerto no se le impone: el servidor lo saca del mismo sitio que ReadPort (variable PORT, ajustes guardados o 3000),
+            // y así se puede cambiar desde los ajustes. Se vuelve a leer en cada arranque por si ha cambiado.
+            port = ReadPort();
+            psi.EnvironmentVariables["HOST"] = "127.0.0.1";
+            psi.EnvironmentVariables["TEAMIT_SUPERVISED"] = "1";
+            psi.EnvironmentVariables["TEAMIT_SETUP_TOKEN"] = setupToken;
+            psi.EnvironmentVariables["TEAMIT_LOCAL_TOKEN"] = localToken;
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TEAMIT_WORKDIR")))
+                psi.EnvironmentVariables["TEAMIT_WORKDIR"] = Path.Combine(home, "trabajo");
+
+            Process p = new Process();
+            p.StartInfo = psi;
+            p.EnableRaisingEvents = true;
+            p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) Log(e.Data); };
+            p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) Log(e.Data); };
+            p.Exited += delegate
+            {
+                int code = -1;
+                try { code = p.ExitCode; } catch (Exception) { }
+                Post(delegate { OnNodeExited(p, code); });
+            };
+            try
+            {
+                p.Start();
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+                node = p;
+                stopped = false;
+                SetTooltip("Teamit");
+            }
+            catch (Exception e)
+            {
+                Stop("No se ha podido arrancar el servidor de Teamit: " + e.Message);
+            }
+        }
+
+        private void OnNodeExited(Process p, int code)
+        {
+            if (p != node) return;
+            node = null;
+            if (quitting) return;
+            Log("[lanzador] el servidor ha terminado con código " + code);
+            if (code == RestartCode) { StartNode(); return; }
+            if (code == PortBusyCode)
+            {
+                Stop("El puerto " + port + " ya lo usa otro programa (¿una instalación anterior de Teamit?). Ciérralo y elige «Reiniciar Teamit» en este menú.");
+                return;
+            }
+            DateTime now = DateTime.UtcNow;
+            crashes.Add(now);
+            crashes.RemoveAll(delegate(DateTime t) { return (now - t).TotalSeconds > 120; });
+            if (crashes.Count >= 5)
+            {
+                Stop("Teamit se ha cerrado varias veces seguidas. Mira el registro (clic derecho en el icono → Ver el registro).");
+                return;
+            }
+            retryTimer.Interval = 3000;
+            retryTimer.Start();
+        }
+
+        private void Stop(string reason)
+        {
+            stopped = true;
+            stopReason = reason;
+            Log("[lanzador] " + reason);
+            SetTooltip("Teamit · detenido");
+            Balloon("Teamit no está funcionando", reason, "open");
+        }
+
+        private void RestartNode()
+        {
+            crashes.Clear();
+            Process p = node;
+            if (p == null) { stopped = false; StartNode(); return; }
+            try { p.StandardInput.WriteLine("reiniciar"); p.StandardInput.Flush(); } catch (Exception) { }
+        }
+
+        private void Quit()
+        {
+            if (quitting) return;
+            quitting = true;
+            pollTimer.Stop();
+            retryTimer.Stop();
+            tray.Visible = false;
+            Process p = node;
+            node = null;
+            if (p != null)
+            {
+                // Apagado ordenado: el servidor cierra lo que tiene en marcha. Si no responde, se le obliga.
+                try { p.StandardInput.WriteLine("salir"); p.StandardInput.Flush(); } catch (Exception) { }
+                bool exited = false;
+                try { exited = p.WaitForExit(12000); } catch (Exception) { }
+                if (!exited) { try { p.Kill(); } catch (Exception) { } }
+            }
+            Log("[lanzador] Teamit cerrado");
+            tray.Dispose();
+            ExitThread();
+        }
+
+        // ------------------------------------------------------------------ ventana
+
+        private void OpenWindow()
+        {
+            if (stopped)
+            {
+                MessageBox.Show(stopReason, "Teamit", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (opening) return;
+            opening = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Dictionary<string, object> health = WaitReady(90);
+                Post(delegate
+                {
+                    opening = false;
+                    if (quitting) return;
+                    if (health == null)
+                    {
+                        if (!stopped) Balloon("Teamit está tardando en arrancar", "Vuelve a intentarlo en un momento o mira el registro desde este icono.", "open");
+                        return;
+                    }
+                    bool setup = health.ContainsKey("setup") && true.Equals(health["setup"]);
+                    string url = "http://127.0.0.1:" + port + "/";
+                    if (setup) url += "#instalar=" + setupToken;
+                    else if (FocusExistingWindow()) return;
+                    LaunchBrowser(url);
+                });
+            });
+        }
+
+        private Dictionary<string, object> WaitReady(int seconds)
+        {
+            for (int i = 0; i < seconds * 2 && !quitting && !stopped; i++)
+            {
+                Dictionary<string, object> h = GetJson("/api/health", 2000, false);
+                if (h != null && h.ContainsKey("app") && "teamit".Equals(h["app"])) return h;
+                Thread.Sleep(500);
+            }
+            return null;
+        }
+
+        private void LaunchBrowser(string url)
+        {
+            // Para las pruebas automáticas del instalador: se anota en el registro en lugar de abrir un navegador.
+            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TEAMIT_NO_BROWSER")))
+            {
+                Log("[lanzador] ventana: " + url.Split('#')[0] + (url.Contains("#instalar=") ? " (primera vez)" : ""));
+                return;
+            }
+            try
+            {
+                string browser = GetPref("VentanaPropia", true) ? FindAppBrowser() : null;
+                ProcessStartInfo psi;
+                if (browser != null)
+                {
+                    psi = new ProcessStartInfo(browser, "--app=" + url + " --window-size=1280,860");
+                    psi.UseShellExecute = false;
+                }
+                else
+                {
+                    psi = new ProcessStartInfo(url);
+                    psi.UseShellExecute = true;
+                }
+                Process.Start(psi);
+            }
+            catch (Exception e)
+            {
+                Log("[lanzador] no se pudo abrir el navegador: " + e.Message);
+                MessageBox.Show("No he podido abrir el navegador. Abre esta dirección a mano:\n\nhttp://127.0.0.1:" + port + "/", "Teamit", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
+
+        // Edge viene con Windows; si no, Chrome. Los dos saben abrir una dirección como aplicación (sin barra de navegador).
+        private static string FindAppBrowser()
+        {
+            string[] names = { "msedge.exe", "chrome.exe" };
+            foreach (string name in names)
+            {
+                foreach (RegistryKey root in new RegistryKey[] { Registry.CurrentUser, Registry.LocalMachine })
+                {
+                    try
+                    {
+                        using (RegistryKey k = root.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + name))
+                        {
+                            string path = k == null ? null : k.GetValue(null) as string;
+                            if (!string.IsNullOrEmpty(path) && File.Exists(path)) return path;
+                        }
+                    }
+                    catch (Exception) { }
+                }
+            }
+            string[] guesses =
+            {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"Microsoft\Edge\Application\msedge.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Microsoft\Edge\Application\msedge.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Google\Chrome\Application\chrome.exe"),
+            };
+            foreach (string g in guesses) if (File.Exists(g)) return g;
+            return null;
+        }
+
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int max);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder text, int max);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int cmd);
+        [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        // Si la ventana de Teamit ya está abierta, se trae al frente en lugar de abrir otra.
+        private bool FocusExistingWindow()
+        {
+            if (!GetPref("VentanaPropia", true)) return false;
+            IntPtr found = IntPtr.Zero;
+            try
+            {
+                EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+                {
+                    if (!IsWindowVisible(hWnd)) return true;
+                    StringBuilder cls = new StringBuilder(64);
+                    GetClassName(hWnd, cls, cls.Capacity);
+                    if (!cls.ToString().StartsWith("Chrome_WidgetWin", StringComparison.Ordinal)) return true;
+                    StringBuilder title = new StringBuilder(128);
+                    GetWindowText(hWnd, title, title.Capacity);
+                    if (title.ToString() != "Teamit") return true;
+                    found = hWnd;
+                    return false;
+                }, IntPtr.Zero);
+                if (found == IntPtr.Zero) return false;
+                if (IsIconic(found)) ShowWindow(found, 9); // SW_RESTORE
+                SetForegroundWindow(found);
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
+        // ------------------------------------------------------------------ avisos
+
+        private void PollSummary()
+        {
+            if (quitting || stopped || node == null) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Dictionary<string, object> s = GetJson("/api/local/summary", 3000, true);
+                if (s == null) return;
+                int notices = Num(s, "notices"), urgent = Num(s, "urgent");
+                int decisions = Num(s, "approvals") + Num(s, "changes") + Num(s, "vms");
+                Post(delegate
+                {
+                    if (quitting) return;
+                    List<string> parts = new List<string>();
+                    if (notices > 0) parts.Add(notices + (notices == 1 ? " aviso" : " avisos"));
+                    if (decisions > 0) parts.Add(decisions + (decisions == 1 ? " decisión pendiente" : " decisiones pendientes"));
+                    SetTooltip(parts.Count == 0 ? "Teamit" : "Teamit · " + string.Join(", ", parts.ToArray()));
+                    // Solo se avisa de lo que aparece mientras Teamit está en marcha, no de lo que ya había al arrancar.
+                    if (lastNotices >= 0)
+                    {
+                        if (urgent > lastUrgent) Balloon("Aviso urgente del IT Manager", "Hay algo que requiere tu atención. Haz clic para verlo.", "open");
+                        else if (notices > lastNotices) Balloon("Teamit", (notices - lastNotices == 1 ? "El IT Manager tiene un aviso nuevo para ti." : "El IT Manager tiene avisos nuevos para ti.") + " Haz clic para verlo.", "open");
+                        else if (decisions > lastDecisions) Balloon("Teamit", "El equipo espera una decisión tuya para seguir. Haz clic para verla.", "open");
+                    }
+                    lastNotices = notices; lastUrgent = urgent; lastDecisions = decisions;
+                });
+            });
+        }
+
+        private static int Num(Dictionary<string, object> d, string key)
+        {
+            try { return d.ContainsKey(key) ? Convert.ToInt32(d[key]) : 0; } catch (Exception) { return 0; }
+        }
+
+        // ------------------------------------------------------------------ actualizaciones
+
+        private void MaybeCheckUpdates()
+        {
+            if (!GetPref("AvisarVersiones", true)) return;
+            if ((DateTime.UtcNow - lastUpdateCheck).TotalHours < 24) return;
+            CheckUpdates(false);
+        }
+
+        private void CheckUpdates(bool asked)
+        {
+            if (checkingUpdate) return;
+            checkingUpdate = true;
+            lastUpdateCheck = DateTime.UtcNow;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string error = null, tag = null, url = null, digest = null;
+                try
+                {
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/" + Repo + "/releases/latest");
+                    req.UserAgent = "Teamit-App";
+                    req.Accept = "application/vnd.github+json";
+                    req.Timeout = 15000;
+                    string body;
+                    using (HttpWebResponse res = (HttpWebResponse)req.GetResponse())
+                    using (StreamReader r = new StreamReader(res.GetResponseStream(), Encoding.UTF8)) body = r.ReadToEnd();
+                    JavaScriptSerializer js = new JavaScriptSerializer();
+                    js.MaxJsonLength = 8 * 1024 * 1024;
+                    Dictionary<string, object> rel = js.DeserializeObject(body) as Dictionary<string, object>;
+                    tag = rel != null && rel.ContainsKey("tag_name") ? rel["tag_name"] as string : null;
+                    object[] assets = rel != null && rel.ContainsKey("assets") ? rel["assets"] as object[] : null;
+                    if (assets != null)
+                    {
+                        foreach (object o in assets)
+                        {
+                            Dictionary<string, object> a = o as Dictionary<string, object>;
+                            if (a == null || !"TeamitSetup.exe".Equals(a.ContainsKey("name") ? a["name"] : null)) continue;
+                            url = a.ContainsKey("browser_download_url") ? a["browser_download_url"] as string : null;
+                            digest = a.ContainsKey("digest") ? a["digest"] as string : null;
+                        }
+                    }
+                }
+                catch (WebException e)
+                {
+                    HttpWebResponse res = e.Response as HttpWebResponse;
+                    error = res != null && res.StatusCode == HttpStatusCode.NotFound ? "Todavía no hay ninguna versión publicada." : "No he podido consultar las versiones publicadas (" + e.Message + ").";
+                }
+                catch (Exception e) { error = "No he podido consultar las versiones publicadas (" + e.Message + ")."; }
+
+                Post(delegate
+                {
+                    checkingUpdate = false;
+                    if (quitting) return;
+                    Version latest = ParseVersion(tag);
+                    bool newer = error == null && latest != null && url != null && latest > version
+                        && url.StartsWith("https://github.com/" + Repo + "/releases/download/", StringComparison.OrdinalIgnoreCase);
+                    if (newer)
+                    {
+                        pendingUpdateUrl = url; pendingUpdateDigest = digest; pendingUpdateVersion = latest.ToString();
+                        if (asked) InstallUpdate();
+                        else Balloon("Hay una versión nueva de Teamit", "Versión " + latest + ". Haz clic aquí para instalarla.", "update");
+                    }
+                    else if (asked)
+                    {
+                        MessageBox.Show(error ?? ("Tienes la última versión (" + version + ")."), "Teamit", MessageBoxButtons.OK, error == null ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                    }
+                });
+            });
+        }
+
+        private static Version ParseVersion(string tag)
+        {
+            if (string.IsNullOrEmpty(tag)) return null;
+            Match m = Regex.Match(tag, @"^v?(\d+)\.(\d+)\.(\d+)$");
+            return m.Success ? new Version(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value)) : null;
+        }
+
+        private void InstallUpdate()
+        {
+            string url = pendingUpdateUrl, digest = pendingUpdateDigest, ver = pendingUpdateVersion;
+            if (url == null) return;
+            DialogResult r = MessageBox.Show("Hay una versión nueva de Teamit (" + ver + "; tienes la " + version + ").\n\nSe descarga, se instala y Teamit vuelve a abrirse solo. Tus datos no se tocan.\n\n¿Instalarla ahora?", "Teamit", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (r != DialogResult.Yes) return;
+            SetTooltip("Teamit · descargando la versión " + ver);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string file = Path.Combine(Path.GetTempPath(), "TeamitSetup-" + ver + ".exe");
+                string error = null;
+                try
+                {
+                    using (WebClient wc = new WebClient())
+                    {
+                        wc.Headers[HttpRequestHeader.UserAgent] = "Teamit-App";
+                        wc.DownloadFile(url, file);
+                    }
+                    if (new FileInfo(file).Length < 1024 * 1024) error = "La descarga está incompleta.";
+                    else if (!string.IsNullOrEmpty(digest) && digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // GitHub publica la huella del fichero: si no coincide, no se ejecuta.
+                        using (SHA256 sha = SHA256.Create())
+                        using (FileStream fs = File.OpenRead(file))
+                        {
+                            string got = BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "");
+                            if (!got.Equals(digest.Substring(7), StringComparison.OrdinalIgnoreCase)) error = "El fichero descargado no coincide con el publicado.";
+                        }
+                    }
+                }
+                catch (Exception e) { error = e.Message; }
+                Post(delegate
+                {
+                    if (quitting) return;
+                    if (error != null)
+                    {
+                        SetTooltip("Teamit");
+                        MessageBox.Show("No se ha podido descargar la versión nueva: " + error + "\n\nPuedes descargarla a mano desde https://github.com/" + Repo + "/releases/latest", "Teamit", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    try
+                    {
+                        Log("[lanzador] instalando la versión " + ver);
+                        ProcessStartInfo psi = new ProcessStartInfo(file, "/SILENT /NORESTART /RELANZAR=1");
+                        psi.UseShellExecute = true;
+                        Process.Start(psi);
+                        Quit();
+                    }
+                    catch (Exception e)
+                    {
+                        MessageBox.Show("No se ha podido iniciar el instalador: " + e.Message, "Teamit", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                });
+            });
+        }
+
+        // ------------------------------------------------------------------ utilidades
+
+        private void WaitForSignals()
+        {
+            WaitHandle[] handles = { openEvent, quitEvent };
+            while (!quitting)
+            {
+                int i = WaitHandle.WaitAny(handles);
+                if (i == 0) Post(delegate { OpenWindow(); });
+                else { Post(delegate { Quit(); }); return; }
+            }
+        }
+
+        private void Post(MethodInvoker action)
+        {
+            try { if (ui.IsHandleCreated && !ui.IsDisposed) ui.BeginInvoke(action); } catch (Exception) { }
+        }
+
+        private Dictionary<string, object> GetJson(string path, int timeoutMs, bool withLocalToken)
+        {
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + path);
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
+                req.Proxy = null; // es este mismo equipo: nunca por el proxy del sistema
+                req.KeepAlive = false;
+                if (withLocalToken) req.Headers["X-Teamit-Local"] = localToken;
+                using (HttpWebResponse res = (HttpWebResponse)req.GetResponse())
+                using (StreamReader r = new StreamReader(res.GetResponseStream(), Encoding.UTF8))
+                    return new JavaScriptSerializer().DeserializeObject(r.ReadToEnd()) as Dictionary<string, object>;
+            }
+            catch (Exception) { return null; }
+        }
+
+        // El puerto: variable de entorno PORT, o el guardado en los ajustes, o 3000.
+        private int ReadPort()
+        {
+            int p;
+            string env = Environment.GetEnvironmentVariable("PORT");
+            if (!string.IsNullOrEmpty(env) && int.TryParse(env, out p) && p >= 1024 && p <= 65535) return p;
+            try
+            {
+                string file = Path.Combine(home, "data", "ajustes.json");
+                if (File.Exists(file))
+                {
+                    Match m = Regex.Match(File.ReadAllText(file), "\"port\"\\s*:\\s*(\\d{4,5})");
+                    if (m.Success && int.TryParse(m.Groups[1].Value, out p) && p >= 1024 && p <= 65535) return p;
+                }
+            }
+            catch (Exception) { }
+            return 3000;
+        }
+
+        private static string RandomToken()
+        {
+            byte[] b = new byte[24];
+            using (RandomNumberGenerator rng = RandomNumberGenerator.Create()) rng.GetBytes(b);
+            return Convert.ToBase64String(b).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+        }
+
+        private static string Quote(string s) { return "\"" + s + "\""; }
+
+        private void Shell(string file, string args)
+        {
+            try { Process.Start(file, args); } catch (Exception e) { Log("[lanzador] " + file + ": " + e.Message); }
+        }
+
+        private void Log(string line)
+        {
+            lock (logLock)
+            {
+                try
+                {
+                    FileInfo f = new FileInfo(logFile);
+                    if (f.Exists && f.Length > 5 * 1024 * 1024)
+                    {
+                        string old = logFile + ".1";
+                        if (File.Exists(old)) File.Delete(old);
+                        File.Move(logFile, old);
+                    }
+                    File.AppendAllText(logFile, "[" + DateTime.Now.ToString("s") + "] " + line + Environment.NewLine, new UTF8Encoding(false));
+                }
+                catch (Exception) { }
+            }
+        }
+
+        private bool IsAutostart()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey))
+                    return k != null && k.GetValue("Teamit") != null;
+            }
+            catch (Exception) { return false; }
+        }
+
+        private void SetAutostart(bool on)
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey))
+                {
+                    if (on) k.SetValue("Teamit", Quote(exePath) + " --background");
+                    else k.DeleteValue("Teamit", false);
+                }
+            }
+            catch (Exception e) { Log("[lanzador] inicio con Windows: " + e.Message); }
+        }
+
+        private static bool GetPref(string name, bool fallback)
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(PrefsKey))
+                {
+                    object v = k == null ? null : k.GetValue(name);
+                    return v == null ? fallback : Convert.ToInt32(v) != 0;
+                }
+            }
+            catch (Exception) { return fallback; }
+        }
+
+        private static void SetPref(string name, bool value)
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(PrefsKey)) k.SetValue(name, value ? 1 : 0, RegistryValueKind.DWord);
+            }
+            catch (Exception) { }
+        }
+    }
+}

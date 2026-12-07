@@ -83,3 +83,123 @@ test('si Windows no deja arrancar sin sesion (cuentas AzureAD), el instalador ca
   assert.match(t, /Show-DiagnosticoTeamit -Carpeta \$Carpeta/);
   assert.match(text('actualizar-teamit.ps1'), /Show-DiagnosticoTeamit/);
 });
+
+// ================================================================ la aplicacion de Windows (instalador + icono junto al reloj)
+// Se construye y se prueba de verdad en GitHub Actions (windows-app.yml). Aqui se vigila lo que se puede sin Windows:
+// que las piezas, escritas en lenguajes distintos, sigan diciendo lo mismo.
+
+const appDir = join(dir, 'app');
+const appText = (f) => readFileSync(join(appDir, f)).toString('utf8').replace(/^﻿/, '');
+const repo = (...p) => readFileSync(join(dir, '..', '..', ...p), 'utf8');
+
+test('aplicacion: los scripts y el instalador llevan marca UTF-8 y tienen las llaves equilibradas', () => {
+  const scripts = readdirSync(appDir).filter((f) => f.endsWith('.ps1'));
+  assert.deepEqual(scripts.sort(), ['construir.ps1', 'migrar-a-la-app.ps1', 'probar-instalador.ps1']);
+  for (const f of [...scripts, 'teamit.iss']) {
+    assert.deepEqual([...readFileSync(join(appDir, f)).subarray(0, 3)], [0xef, 0xbb, 0xbf], `${f} sin BOM`);
+  }
+  for (const f of scripts) {
+    const code = appText(f)
+      .split('\n').filter((l) => !/^\s*#/.test(l)).join('\n')
+      .replace(/'(?:[^']|'')*'/g, "''")
+      .replace(/"(?:[^"`]|`.)*"/g, '""');
+    for (const [open, close] of [['{', '}'], ['(', ')'], ['[', ']']]) {
+      assert.equal(code.split(open).length, code.split(close).length, `${f}: ${open}${close} desequilibrados`);
+    }
+  }
+});
+
+test('PowerShell no distingue mayusculas: ninguna variable se escribe de dos maneras ($tarea y $Tarea son la misma, y una pisa a la otra)', () => {
+  // Fallo real: en la migracion, `$tarea = Get-ScheduledTask -TaskName $Tarea` convertia el nombre de la tarea en otra cosa.
+  const all = [...files.map((f) => [f, text(f)]), ...readdirSync(appDir).filter((f) => f.endsWith('.ps1')).map((f) => [`app/${f}`, appText(f)])];
+  assert.ok(all.length >= 8);
+  for (const [f, src] of all) {
+    const seen = new Map();
+    const names = [...src.matchAll(/[$@](?:script:|global:)?([A-Za-z_]\w*)/g), ...src.matchAll(/-(?:SessionVariable|OutVariable|ErrorVariable)\s+(\w+)/g)];
+    for (const [, name] of names) {
+      const key = name.toLowerCase();
+      if (!seen.has(key)) seen.set(key, new Set());
+      seen.get(key).add(name);
+    }
+    const twice = [...seen.values()].filter((s) => s.size > 1).map((s) => [...s].join(' / '));
+    assert.deepEqual(twice, [], `${f}: la misma variable escrita de dos maneras`);
+  }
+});
+
+test('aplicacion: el lanzador se compila con el C# que trae Windows (version 5), sin sintaxis posterior', () => {
+  // fuera comentarios y textos (primero los literales @"...", que no usan la barra invertida como escape)
+  const cs = appText('Teamit.cs').replace(/^\s*\/\/.*$/gm, '').replace(/@"(?:[^"]|"")*"/g, '""').replace(/"(?:[^"\\\n]|\\.)*"/g, '""');
+  assert.doesNotMatch(cs, /\$""/, 'cadenas interpoladas');
+  assert.doesNotMatch(cs, /\?\.|\?\[/, 'operador ?.');
+  assert.doesNotMatch(cs, /\bnameof\s*\(/, 'nameof');
+  assert.doesNotMatch(cs, /\)\s*=>\s*[^{\s]/, 'miembros con cuerpo de expresion o lambdas (se usan delegados)');
+  assert.doesNotMatch(cs, /\bout\s+(var|int|string)\s+\w+\s*\)/, 'variables out declaradas en la llamada');
+  assert.match(appText('construir.ps1'), /Framework64\\v4\.0\.30319\\csc\.exe/);
+});
+
+test('aplicacion: lanzador, servidor, instalador y prueba hablan el mismo idioma (codigos de salida, ordenes, rutas y claves)', async () => {
+  const cs = appText('Teamit.cs'), iss = appText('teamit.iss'), build = appText('construir.ps1'), probe = appText('probar-instalador.ps1');
+  const mode = await import('../src/appmode.js');
+  // codigos de salida y ordenes por la entrada estandar
+  assert.equal(Number(cs.match(/RestartCode = (\d+)/)[1]), mode.RESTART_CODE);
+  assert.equal(Number(cs.match(/PortBusyCode = (\d+)/)[1]), mode.PORT_BUSY_CODE);
+  const index = repo('src', 'index.js');
+  for (const word of ['salir', 'reiniciar']) {
+    assert.match(cs, new RegExp(`WriteLine\\("${word}"\\)`));
+    assert.match(repo('src', 'appmode.js') + index, new RegExp(`'${word}'`), `el servidor no entiende "${word}"`);
+  }
+  // lo que el lanzador le pasa al servidor es lo que el servidor lee
+  for (const name of ['TEAMIT_SUPERVISED', 'TEAMIT_SETUP_TOKEN', 'TEAMIT_LOCAL_TOKEN']) {
+    assert.match(cs, new RegExp(`EnvironmentVariables\\["${name}"\\]`));
+    assert.match(index, new RegExp(name));
+  }
+  assert.match(cs, /EnvironmentVariables\["HOST"\] = "127\.0\.0\.1"/, 'solo escucha en este equipo');
+  assert.doesNotMatch(cs, /EnvironmentVariables\["PORT"\]/, 'el puerto lo decide el servidor (variable, ajustes o 3000) para poder cambiarlo desde la pantalla');
+  assert.match(cs, /X-Teamit-Local/);
+  assert.match(repo('src', 'api_system.js'), /x-teamit-local/);
+  assert.match(cs, /"#instalar=" \+ setupToken/);
+  assert.match(repo('public', 'index.html'), /#instalar=/);
+  // lo que se instala esta donde el lanzador lo busca
+  assert.match(cs, /Path\.Combine\(exeDir, "node", "node\.exe"\)/);
+  assert.match(cs, /Path\.Combine\(exeDir, "app", "src", "index\.js"\)/);
+  assert.match(build, /'node\\node\.exe'/);
+  for (const d of ['src', 'public', 'migrations', 'bin']) assert.match(build, new RegExp(`'${d}'`), `el instalador no incluye ${d}`);
+  assert.match(build, /migrar-a-la-app\.ps1/);
+  assert.match(iss, /\{app\}\\migrar-a-la-app\.ps1/);
+  // sin permisos de administrador, y arranque con Windows en la misma clave que maneja el icono
+  assert.match(iss, /^PrivilegesRequired=lowest$/m);
+  assert.match(iss, /ValueName: "Teamit"; ValueData: """\{app\}\\Teamit\.exe"" --background"/);
+  assert.match(cs, /k\.SetValue\("Teamit", Quote\(exePath\) \+ " --background"\)/);
+  assert.match(iss, /Teamit\.exe'\), '--quit'/, 'antes de copiar ficheros se cierra la copia en marcha');
+  assert.match(cs, /HasArg\(args, "--quit"\)/);
+  // las actualizaciones: el lanzador busca el fichero que publica el flujo de GitHub y relanza con la opcion que el instalador entiende
+  const flow = repo('.github', 'workflows', 'windows-app.yml');
+  assert.match(cs, /"TeamitSetup\.exe"\.Equals/);
+  assert.match(flow, /dist\/TeamitSetup\.exe/);
+  assert.match(iss, /^OutputBaseFilename=TeamitSetup$/m);
+  assert.match(cs, /\/SILENT \/NORESTART \/RELANZAR=1/);
+  assert.match(iss, /\{param:RELANZAR\|0\}/);
+  assert.match(flow, /construir\.ps1 -InstalarInnoSetup/);
+  assert.match(flow, /probar-instalador\.ps1/);
+  // la prueba mira la misma ficha de desinstalacion que crea el instalador
+  const appId = iss.match(/^AppId=\{(\{[0-9A-F-]+\})$/m)[1];
+  assert.ok(probe.includes(`${appId}_is1`));
+  // la version del paquete es la que se publica
+  assert.match(JSON.parse(repo('package.json')).version, /^\d+\.\d+\.\d+$/);
+});
+
+test('aplicacion: la migracion desde la instalacion antigua entiende lo que aquella dejo', () => {
+  const m = appText('migrar-a-la-app.ps1');
+  const old = text('instalar-teamit.ps1');
+  // la tarea antigua se llama igual y arranca el lanzador que la migracion busca
+  assert.match(old, /iniciar-teamit\.ps1/);
+  assert.match(m, /iniciar-teamit\\\.ps1/);
+  assert.match(m, /\[string\]\$Tarea = 'Teamit'/);
+  assert.match(appText('teamit.iss'), /OldTaskName = 'Teamit'/);
+  // lee las mismas claves que escribio el instalador antiguo y las pasa a los ajustes de la aplicacion
+  for (const k of ['puerto', 'runtime']) assert.match(m, new RegExp(`\\$cfg\\.${k}\\b`));
+  assert.match(m, /ajustes\.json/);
+  assert.match(m, /\/XF servicio\.json/);
+  assert.match(m, /-not \(Test-Path \(Join-Path \$nuevo 'teamit\.db'\)\)/, 'nunca pisa los datos que ya tenga la aplicacion');
+  assert.doesNotMatch(m, /Remove-Item[^\n]*\$Carpeta/, 'la carpeta antigua no se borra');
+});

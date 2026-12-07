@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { openDb, migrate } from '../src/db.js';
 import { createVault } from '../src/vault/vault.js';
 import { newKey, parseKey } from '../src/vault/crypto.js';
+import { POSIX, assertMode } from './helpers/perms.mjs';
 
 const MIGRATIONS = fileURLToPath(new URL('../src/vault/migrations', import.meta.url));
 const SECRET = 'cliente-secreto-muy-largo-123';
@@ -58,8 +59,8 @@ test('SSH con clave: servidor, usuario, puerto y known_hosts; la clave y la list
   const hosts = r.env.SSH_SEDE_KNOWN_HOSTS;
   assert.equal(readFileSync(key, 'utf8').trim(), PEM.trim());
   assert.equal(readFileSync(hosts, 'utf8').trim(), KNOWN);
-  assert.equal(statSync(key).mode & 0o777, 0o600);
-  assert.equal(statSync(hosts).mode & 0o777, 0o600);
+  assertMode(key, 0o600);
+  assertMode(hosts, 0o600);
   const args = r.env.SSH_SEDE_SSH_ARGS;
   assert.ok(args.includes(`-i ${key}`) && args.includes('IdentitiesOnly=yes') && args.includes('BatchMode=yes'));
   assert.ok(args.includes(`UserKnownHostsFile=${hosts}`) && args.includes('StrictHostKeyChecking=yes'));

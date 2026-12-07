@@ -48,6 +48,9 @@ function connectPinned(u, fingerprint, timeoutMs) {
   });
 }
 
+/** El ajuste `insecure_tls` del vault se guarda como texto: solo "true" (o true) desactiva la comprobacion del certificado. */
+export const isInsecureTls = (v) => v === true || v === 'true';
+
 export function createProxmox({ url, tokenId, secret, fingerprint = null, insecureTls = false, timeoutMs = 20_000 }) {
   const base = new URL(url);
   const auth = `PVEAPIToken=${tokenId}=${secret}`;

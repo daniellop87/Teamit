@@ -18,8 +18,9 @@ import {
 import { budgetStatus, route } from './router.js';
 import { learnSkills, matchSkills, skillsLine } from './skills.js';
 import { createSubagents, expireIdleSubagents } from './subagents.js';
-import { createBroker } from './vm-broker.js';
-import { agentEnv, egressAllowList, loadSandboxConfig, runInSandbox, sandboxPreflight } from './sandbox.js';
+import { brokerEndpoint, createBroker, writeTvmShim } from './vm-broker.js';
+import { HYPOTHESIS_METHOD } from './lab.js';
+import { agentEnv, egressAllowList, loadSandboxConfig, prependPath, runInSandbox, sandboxPreflight } from './sandbox.js';
 import { RunError } from './errors.js';
 import { nativeMcp, nativePromptLines } from './mcp/native.js';
 import { proposableCatalog, proposalPromptLines, recordProposals } from './connector_actions.js';
@@ -139,16 +140,20 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
       if (ctx.broker) {
         brokerDir = mkdtempSync(join(tmpdir(), 'teamit-broker-'));
         chmodSync(brokerDir, 0o700);
-        await ctx.broker.listen(join(brokerDir, 'broker.sock'));
-        Object.assign(extra, { TVM_SOCK: join(brokerDir, 'broker.sock'), TVM_TOKEN: ctx.broker.token });
+        const endpoint = brokerEndpoint(brokerDir);
+        await ctx.broker.listen(endpoint);
+        Object.assign(extra, { TVM_SOCK: endpoint, TVM_TOKEN: ctx.broker.token });
       }
+      const env = agentEnv(process.env, extra, { pass: [...cfg.pass, ...(ctx.broker ? ['TVM_SOCK', 'TVM_TOKEN'] : [])] });
+      // Sin contenedor no hay una orden `tvm` instalada: se deja una dentro de la carpeta de esta ejecucion y se pone en la ruta.
+      if (ctx.broker) prependPath(env, writeTvmShim(join(brokerDir, 'bin')));
       const bin = claudeCommand();
       const { stdout } = await execFileAsync(bin.file, [...bin.args, ...claudeArgs], {
         timeout: ctx.timeoutMs ?? runTimeoutMs(),
         signal: ctx.signal,
         maxBuffer: (mcp ? 64 : 10) * 1024 * 1024,
         cwd: workdir,
-        env: agentEnv(process.env, extra, { pass: [...cfg.pass, ...(ctx.broker ? ['TVM_SOCK', 'TVM_TOKEN'] : [])] }),
+        env,
       });
       return { ...(mcp ? parseClaudeStream(stdout, mcp) : parseClaudeOutput(stdout)), sandbox: 'none' };
     } finally {
@@ -496,6 +501,8 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
         `Limites: ${cat.quotas.max_vms} maquinas a la vez, ${cat.quotas.max_creates_per_run} nuevas por ejecucion, caducan a las ${cat.ttl_hours.default} h (maximo ${cat.ttl_hours.max} h; amplia con tvm extend si hace falta).`,
         mine.length ? `Maquinas actuales: ${mine.map((v) => `${v.name} [${v.os}, ${v.status}${v.ip ? `, ${v.ip}` : ''}]`).join('; ')}.` : 'Ahora no hay ninguna maquina creada.',
         'Normas: crea solo lo que necesites, prueba dentro de la maquina (no en el servidor), destruyela con `tvm destroy` al terminar, haz `tvm snapshot` antes de cambios arriesgados. No metas credenciales en comandos: se registran (tapadas) y quedan en el historial. Si algo es denegado por la politica, no intentes rodearlo: explicalo en tu informe.',
+        // El laboratorio existe para esto: que una duda se resuelva con una prueba y no con una opinion.
+        ...HYPOTHESIS_METHOD,
         '',
       ];
     }

@@ -50,7 +50,7 @@ export function loadKey({ env = process.env, dir }) {
   const warnings = [];
   const file = env.TEAMIT_VAULT_KEY_FILE ?? join(dir, 'vault.key');
   if (existsSync(file)) {
-    if (statSync(file).mode & 0o077) warnings.push(`El fichero de la clave (${file}) es legible por otros usuarios: chmod 600`);
+    if (process.platform !== 'win32' && statSync(file).mode & 0o077) warnings.push(`El fichero de la clave (${file}) es legible por otros usuarios: chmod 600`);
     return { key: parseKey(readFileSync(file, 'utf8')), source: env.TEAMIT_VAULT_KEY_FILE ? 'file' : 'auto-file', path: file, warnings };
   }
   if (env.TEAMIT_VAULT_KEY_FILE) throw new VaultError(`TEAMIT_VAULT_KEY_FILE apunta a un fichero que no existe: ${file}`);

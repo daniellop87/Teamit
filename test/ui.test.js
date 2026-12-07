@@ -23,3 +23,22 @@ test('los elementos que el codigo busca por id existen en el HTML', () => {
   const missing = [...used].filter((id) => !defined.has(id));
   assert.deepEqual(missing, []);
 });
+
+test('laboratorio: la pantalla llama a rutas que el servidor atiende', () => {
+  const server = readFileSync(join(import.meta.dirname, '..', 'src', 'api_lab.js'), 'utf8');
+  const subs = [...new Set([...html.matchAll(/api\('lab\/proxmox\/(\w+)'/g)].map((m) => m[1]))].sort();
+  assert.deepEqual(subs, ['connect', 'discover', 'probe', 'script']);
+  for (const s of subs) assert.match(server, new RegExp(`sub === '${s}'`), `el servidor no atiende lab/proxmox/${s}`);
+  for (const s of ['test', 'hypotheses']) {
+    assert.ok(html.includes(`/lab/${s}'`), `la pantalla no usa /lab/${s}`);
+    assert.match(server, new RegExp(`sub2 === '${s}'`));
+  }
+});
+
+test('el resumen de actividad no da por hecho datos que un miembro no recibe (los subagentes solo los ve un administrador)', () => {
+  // Fallo real: `st.subagents.active` con `subagents: null` dejaba un error en pantalla a cada usuario no administrador.
+  const uses = [...html.matchAll(/st\.subagents\.active/g)].length;
+  const guarded = [...html.matchAll(/st\.subagents \? [^;]*?st\.subagents\.active/g)].length;
+  assert.ok(uses > 0 && uses === guarded, 'st.subagents puede ser null: hay que comprobarlo antes de leerlo');
+  assert.match(readFileSync(join(import.meta.dirname, '..', 'src', 'stats.js'), 'utf8'), /subagents: restricted \? null/);
+});

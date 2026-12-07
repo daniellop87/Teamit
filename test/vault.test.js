@@ -7,6 +7,7 @@ import { openDb, migrate } from '../src/db.js';
 import { createVault, makeRedactor, openVault, VaultError } from '../src/vault/vault.js';
 import { loadKey, newKey, parseKey } from '../src/vault/crypto.js';
 import { fileURLToPath } from 'node:url';
+import { POSIX, assertMode } from './helpers/perms.mjs';
 
 const MIGRATIONS = fileURLToPath(new URL('../src/vault/migrations', import.meta.url));
 const TOKEN = 'tok_live_9f8e7d6c5b4a3210';
@@ -37,8 +38,8 @@ test('el valor nunca esta en claro en el fichero del vault ni en sus copias, y c
   const cts = db.prepare('SELECT ct FROM secret_versions').all().map((r) => r.ct);
   assert.equal(new Set(cts).size, cts.length, 'el mismo valor da cifrados distintos');
   db.close();
-  assert.equal(statSync(join(dir, 'vault.key')).mode & 0o777, 0o600);
-  assert.equal(statSync(join(dir, 'vault.db')).mode & 0o777, 0o600);
+  assertMode(join(dir, 'vault.key'), 0o600);
+  assertMode(join(dir, 'vault.db'), 0o600);
 });
 
 test('todos los ficheros del vault (base, -wal y -shm) son 0600 y el directorio 0700', () => {
@@ -47,8 +48,8 @@ test('todos los ficheros del vault (base, -wal y -shm) son 0600 y el directorio 
   mkToken(v);
   const files = readdirSync(dir);
   assert.ok(files.includes('vault.db') && files.includes('vault.key'));
-  for (const f of files) assert.equal(statSync(join(dir, f)).mode & 0o777, 0o600, f);
-  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  for (const f of files) assertMode(join(dir, f), 0o600);
+  assertMode(dir, 0o700);
   v.close();
 });
 
@@ -121,7 +122,7 @@ test('tipos con varios campos: variables por defecto y entrega como fichero 0600
   const keyFile = r.env.SSH_SERVIDORES_PRIVATE_KEY;
   assert.ok(existsSync(keyFile), 'la clave privada se entrega como fichero');
   assert.equal(readFileSync(keyFile, 'utf8').trim(), PEM);
-  assert.equal(statSync(keyFile).mode & 0o777, 0o600);
+  assertMode(keyFile, 0o600);
   assert.ok(!r.env.SSH_SERVIDORES_PRIVATE_KEY.includes('BEGIN'), 'en la variable va la ruta, no la clave');
   assert.equal(r.env.SSH_SERVIDORES_PASSPHRASE, 'frase-de-paso-1');
   r.cleanup();
