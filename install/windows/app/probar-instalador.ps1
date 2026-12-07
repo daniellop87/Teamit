@@ -79,14 +79,27 @@ function Get-LineasRegistro {
     if (Test-Path $registro) { return @(Get-Content $registro -Encoding UTF8).Count }
     return 0
 }
+function Invoke-Proceso {
+    # Arranca un programa y espera SOLO a ese proceso, con limite de tiempo. (La espera normal de PowerShell incluye a los procesos
+    # que el programa deje en marcha, y el instalador deja Teamit abierto: la prueba se quedaria esperando para siempre.)
+    param([string]$Fichero, [string[]]$Argumentos = @(), [int]$Segundos = 300)
+    if ($Argumentos.Count) { $p = Start-Process -FilePath $Fichero -ArgumentList $Argumentos -PassThru }
+    else { $p = Start-Process -FilePath $Fichero -PassThru }
+    $null = $p.Handle
+    if (-not $p.WaitForExit($Segundos * 1000)) {
+        try { $p.Kill() } catch { }
+        throw "FALLO: $Fichero $($Argumentos -join ' ') no ha terminado en $Segundos segundos"
+    }
+    return $p.ExitCode
+}
 function Invoke-Instalador {
     param([string]$Fichero, [string[]]$Opciones = @(), [string]$Nombre = 'instalar')
     $log = Join-Path $temporal "$Nombre.log"
     $argumentos = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`"") + $Opciones
-    $p = Start-Process -FilePath $Fichero -ArgumentList $argumentos -Wait -PassThru
-    if ($p.ExitCode -ne 0) {
+    $codigo = Invoke-Proceso $Fichero $argumentos
+    if ($codigo -ne 0) {
         if (Test-Path $log) { Get-Content $log -Tail 60 | Write-Host }
-        throw "FALLO: $Nombre ha terminado con codigo $($p.ExitCode)"
+        throw "FALLO: $Nombre ha terminado con codigo $codigo"
     }
 }
 function Invoke-Api {
@@ -155,8 +168,7 @@ try {
 
     Write-Host '== 3. Una sola copia; abrirlo otra vez ensena la ventana'
     $antes = Get-LineasRegistro
-    $segunda = Start-Process -FilePath $exe -PassThru
-    Assert ($segunda.WaitForExit(20000)) 'la segunda copia termina enseguida'
+    Assert ((Invoke-Proceso $exe @() -Segundos 20) -eq 0) 'la segunda copia termina enseguida'
     Assert (Wait-Registro -Patron '\[lanzador\] ventana: http://127\.0\.0\.1:' -Desde $antes) 'y la primera abre la ventana'
     Assert (@(Get-ProcesosTeamit | Where-Object { $_.Name -eq 'Teamit.exe' }).Count -eq 1) 'sigue habiendo un solo Teamit'
     Assert (@(Get-ProcesosTeamit | Where-Object { $_.Name -eq 'node.exe' }).Count -eq 1) 'y un solo servidor'
@@ -197,8 +209,7 @@ try {
     }
 
     Write-Host '== 7. Cierre ordenado'
-    $cierre = Start-Process -FilePath $exe -ArgumentList '--quit' -Wait -PassThru
-    Assert ($cierre.ExitCode -eq 0) 'Teamit.exe --quit espera a que se cierre'
+    Assert ((Invoke-Proceso $exe @('--quit') -Segundos 60) -eq 0) 'Teamit.exe --quit espera a que se cierre'
     Assert (Wait-SinProcesos) 'no queda ningun proceso'
     Assert (-not (Get-Salud)) 'el servidor ya no responde'
     Assert (Wait-Registro -Patron 'Teamit cerrado' -Segundos 5) 'y queda anotado en el registro'
@@ -206,8 +217,7 @@ try {
     Write-Host '== 8. Desinstalar conserva los datos'
     $desinstalador = Join-Path $programa 'unins000.exe'
     Assert (Test-Path $desinstalador) 'hay desinstalador'
-    $p = Start-Process -FilePath $desinstalador -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
-    Assert ($p.ExitCode -eq 0) 'la desinstalacion termina bien'
+    Assert ((Invoke-Proceso $desinstalador @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')) -eq 0) 'la desinstalacion termina bien'
     $fin = (Get-Date).AddSeconds(30)
     while ((Test-Path $exe) -and ((Get-Date) -lt $fin)) { Start-Sleep -Milliseconds 500 }
     Assert (-not (Test-Path $exe)) 'el programa desaparece'
@@ -253,10 +263,8 @@ try {
         Assert (-not $salud.setup) 'con la cuenta que ya existia'
         $entrar = Invoke-Api POST '/api/auth/login' @{ username = 'admin'; password = $clave } -EnPuerto ($Puerto + 1)
         Assert ($entrar.estado -eq 200) 'y se entra con la contrasena de siempre'
-        $cierre = Start-Process -FilePath $exe -ArgumentList '--quit' -Wait -PassThru
-        Assert (($cierre.ExitCode -eq 0) -and (Wait-SinProcesos)) 'cierre ordenado'
-        $p = Start-Process -FilePath (Join-Path $programa 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
-        Assert ($p.ExitCode -eq 0) 'y desinstalacion'
+        Assert (((Invoke-Proceso $exe @('--quit') -Segundos 60) -eq 0) -and (Wait-SinProcesos)) 'cierre ordenado'
+        Assert ((Invoke-Proceso (Join-Path $programa 'unins000.exe') @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')) -eq 0) 'y desinstalacion'
     }
 
     Write-Host ''
@@ -268,7 +276,7 @@ catch {
     Show-Diagnostico
     Get-ChildItem $temporal -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "--- $($_.Name) (final) ---"; Get-Content $_.FullName -Tail 40 | Write-Host }
     # Que no quede nada en marcha ni registrado si la prueba se corta a medias.
-    if (Test-Path $exe) { Start-Process -FilePath $exe -ArgumentList '--quit' -Wait -ErrorAction SilentlyContinue }
+    if (Test-Path $exe) { try { $null = Invoke-Proceso $exe @('--quit') -Segundos 40 } catch { } }
     Get-ProcesosTeamit | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Unregister-ScheduledTask -TaskName 'Teamit' -Confirm:$false -ErrorAction SilentlyContinue
     exit 1

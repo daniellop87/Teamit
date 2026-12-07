@@ -69,7 +69,7 @@ test('un agente real (proceso hijo) no ve el entorno del servidor, pero si su au
     assert.equal(res.sandbox, 'none');
     assert.equal(seen.ANTHROPIC_API_KEY, 'sk-ant-visible-para-el-agente');
     assert.equal(seen.GRAPH_TOKEN, 'token-de-esta-ejecucion');
-    assert.ok(seen.PATH);
+    assert.ok(Object.keys(seen).some((k) => k.toUpperCase() === 'PATH' && seen[k]), 'la ruta de programas (en Windows se llama "Path")');
     assert.ok(!JSON.stringify(seen).includes(SECRET_VALUE), 'ni la clave del vault, ni la contrasena del administrador, ni otros tokens del servidor');
     assert.ok(!Object.keys(seen).some((k) => k.startsWith('TEAMIT_')));
   } finally {
