@@ -15,6 +15,8 @@ export function claudeCommand({ env = process.env, platform = process.platform, 
     return exists(cli) ? { file: node, args: [cli] } : null;
   };
   const custom = env.TEAMIT_CLAUDE_BIN;
+  // Un script de Node (un `cli.js` indicado a mano) se arranca con Node: en Windows un `.js` no es ejecutable.
+  if (custom && /\.[cm]?js$/i.test(custom)) return { file: node, args: [custom] };
   if (custom) return (platform === 'win32' && /\.(cmd|bat)$/i.test(custom) && viaShim(custom)) || { file: custom, args: [] };
   if (platform !== 'win32') return { file: 'claude', args: [] };
 
