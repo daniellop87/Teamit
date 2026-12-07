@@ -4,6 +4,7 @@ import { assertSafeUrl } from './netsafe.js';
 export const DEFAULT_NOTIFY_EVENTS = [
   'approval_requested', 'run_orphaned', 'budget_blocked', 'audit_completed', 'finding_created', 'sla_breached', 'run_failed', 'job_failed', 'login_failed',
   'secret_requested', 'secret_expired', 'secret_expiring', 'secret_stale', 'egress_denied', 'vm_requested', 'vm_failed',
+  'watch_item_urgent',
 ];
 
 // Texto que acaba en un chat compartido: sin saltos de linea, sin menciones masivas ni marcado de enlaces.
@@ -80,6 +81,9 @@ export function createNotifier(db, { url, events = DEFAULT_NOTIFY_EVENTS, public
         return `Credencial CADUCADA: ${clean(e.detail?.secret, 80)}. Los agentes ya no la reciben.`;
       case 'secret_expiring':
         return `Credencial a punto de caducar (menos de 7 dias): ${clean(e.detail?.secret, 80)}.`;
+      case 'watch_item_urgent':
+        // Los avisos son privados y salen de correos y tickets: al canal compartido solo va que hay uno, nunca su contenido.
+        return `Aviso URGENTE del IT Manager (vigilancia "${clean(e.detail?.watch, 60)}"). Abre Avisos en Teamit para verlo.`;
       case 'secret_stale':
         return `Credencial sin rotar mas de lo previsto: ${clean(e.detail?.secret, 80)}.`;
       default:

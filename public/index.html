@@ -313,6 +313,23 @@
   .tool-calls li { margin: 4px 0; } .tool-calls code { font-size: 12px; }
   .cn-ok { color: var(--ok); } .cn-bad { color: var(--bad); }
   @media (max-width: 700px) { .mcp-tool { grid-template-columns: 1fr; } }
+  /* Avisos (vigilancia proactiva), interruptor de escritura y cambios propuestos */
+  .aviso { border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-top: 12px; display: grid; gap: 8px; background: var(--panel); }
+  .aviso.urgent { border-left-color: var(--bad); } .aviso.normal { border-left-color: var(--warn); } .aviso.info { border-left-color: var(--muted); }
+  .aviso.decided { background: var(--soft); border-left-color: var(--line); }
+  .aviso h3 { margin: 0; font-size: 15px; } .aviso .meta { color: var(--muted); font-size: 12px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .aviso details summary { cursor: pointer; color: var(--muted); font-size: 13px; } .aviso details > div { margin-top: 6px; }
+  .aviso .ac-buttons { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 2px; }
+  .aviso ul { margin: 0; padding-left: 20px; } .aviso ul small { color: var(--muted); }
+  .watch-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--line); } .watch-row:first-child { border-top: 0; }
+  .watch-row .grow { flex: 1; min-width: 200px; } .watch-row small { color: var(--muted); display: block; }
+  .empty-box { border: 1px dashed var(--line); border-radius: 12px; padding: 22px; text-align: center; color: var(--muted); }
+  .switch-row { display: flex; gap: 14px; align-items: center; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin: 12px 0; }
+  .switch-row.on { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 9%, var(--panel)); }
+  .switch-row .grow { flex: 1; } .switch-row small { color: var(--muted); display: block; margin-top: 2px; }
+  .switch { position: relative; width: 46px; height: 26px; flex: none; border-radius: 999px; border: 0; background: var(--line); cursor: pointer; padding: 0; transition: background .15s; }
+  .switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: left .15s; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+  .switch[aria-checked="true"] { background: var(--warn); } .switch[aria-checked="true"]::after { left: 23px; }
 </style>
 </head>
 <body>
@@ -347,8 +364,9 @@
 </div>
 <main id="app" class="shell" style="display:none">
   <nav class="sidenav" aria-label="Secciones">
-    <a href="#/inicio" data-nav="inicio" class="navhero"><span class="navhero-ico">IM</span><span><b>Hablar con el IT Manager</b><small>Pide un diseño o un plan</small></span></a>
+    <a href="#/inicio" data-nav="inicio" class="navhero"><span class="navhero-ico">IM</span><span><b>Hablar con el IT Manager</b><small>Pide lo que necesites</small></span></a>
     <div class="navgroup"><span>Tu trabajo</span>
+      <a href="#/avisos" data-nav="avisos">Avisos <b class="count" id="navAvisos"></b></a>
       <a href="#/tickets" data-nav="tickets">Tickets</a>
       <a href="#/disenos" data-nav="disenos">Evaluar diseños</a>
       <a href="#/aprobaciones" data-nav="aprobaciones">Aprobaciones <b class="count" id="navApprovals"></b></a>
@@ -403,6 +421,16 @@
 
     <!-- Resumen del proyecto (el panel de antes) -->
     <div class="view" data-view="resumen" hidden><div id="home"></div></div>
+
+    <!-- Avisos: lo que el equipo detecta por su cuenta -->
+    <div class="view" data-view="avisos" hidden>
+      <div class="view-head"><h1>Avisos</h1><p>Tu equipo vigila por ti: revisa tu correo y tus tickets cada cierto tiempo, investiga en tus sistemas y te propone qué hacer. Tú decides.</p></div>
+      <div class="banner" id="watchDemo" hidden><b>Modo demostración:</b> los avisos son de ejemplo. Con agentes reales, el IT Manager lee tus sistemas de verdad.</div>
+      <div class="err" id="watchError"></div>
+      <section><h2>Pendientes de tu decisión</h2><div id="watchItems"></div></section>
+      <section id="watchConfig"><h2>Qué vigilo</h2><div id="watchList"></div><div class="row" id="watchAdd" style="margin-bottom:0"></div></section>
+      <section id="watchOldBox" hidden><details><summary>Avisos anteriores</summary><div id="watchOld"></div></details></section>
+    </div>
 
     <!-- Evaluar disenos (no depende de tener proyecto) -->
     <div class="view" data-view="disenos" hidden>
@@ -500,6 +528,7 @@
       <!-- Aprobaciones -->
       <div class="view" data-view="aprobaciones" hidden>
         <div class="view-head"><h1>Aprobaciones</h1><p>Los agentes solo leen. Cuando uno quiere cambiar algo, te propone un plan y espera aquí tu decisión.</p></div>
+        <section id="changesBox" hidden><h2>Cambios en tus sistemas</h2><p class="muted" style="margin-top:0">Un agente propone hacer estos cambios en un sistema real. Si lo apruebas, se hace exactamente lo que ves, una sola vez.</p><div id="changes"></div></section>
         <section id="approvalsBox"><div id="approvals"></div></section>
       </div>
 
@@ -568,9 +597,13 @@
       <div class="view" data-view="integraciones" hidden>
         <div class="view-head"><h1>Integraciones</h1><p>Herramientas a las que se conectan los agentes (Microsoft 365, BookStack…). Las compartidas las ven todos los proyectos; las de proyecto, solo el proyecto elegido.</p></div>
         <section class="admin-only" id="mcpBox">
-          <h2>Herramientas de Claude Desktop</h2>
-          <p class="muted" style="margin-top:0">Conecta al IT Manager con tus sistemas (Microsoft 365, CMDB, BookStack, Gestión…) usando las extensiones que ya tienes en Claude Desktop. <b>Consultar es automático; cambiar algo lo aprueba siempre una persona.</b> Cada herramienta se ejecuta en este equipo, con tu usuario: revisa lo que arranca antes de activarla.</p>
-          <div class="row" style="margin-top:0"><button id="mcpScan">Buscar en Claude Desktop</button><button class="secondary" id="mcpAdd">Añadir a mano</button></div>
+          <h2>Conectores de Claude</h2>
+          <p class="muted" style="margin-top:0">Conecta a tu equipo con tus sistemas (correo, tickets, Microsoft 365, CMDB, BookStack…) usando lo que ya tienes en Claude Desktop y en Claude Code. Todos los agentes los usan mientras trabajan. Tú decides, herramienta a herramienta, cuáles son consultas y cuáles son cambios.</p>
+          <div class="switch-row" id="writeRow">
+            <button class="switch" id="writeSwitch" role="switch" aria-checked="false" aria-label="Los agentes pueden hacer cambios sin pedir aprobación"></button>
+            <div class="grow"><b id="writeTitle">Los agentes piden aprobación antes de cambiar nada</b><small id="writeHelp"></small></div>
+          </div>
+          <div class="row" style="margin-top:0"><button id="mcpScan">Buscar en Claude Desktop y Claude Code</button><button class="secondary" id="mcpAccount">Conectores de mi cuenta de Claude</button><button class="secondary" id="mcpAdd">Añadir a mano</button></div>
           <div class="err" id="mcpError"></div>
           <div id="mcpCandidates"></div>
           <div id="mcpList"></div>
@@ -1544,13 +1577,15 @@ function route() {
   if (name === 'resumen') renderHome().catch(() => {});
   if (name === 'disenos') renderReviews().catch(failReview);
   if (name === 'integraciones') renderMcp().catch(() => {});
+  if (name === 'avisos') renderWatch().catch(watchFail);
+  if (name === 'aprobaciones') renderChanges().catch(() => {});
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', route);
 
 // Contador de aprobaciones y visibilidad de "Maquinas virtuales", siguiendo lo que pintan sus funciones.
 function syncNav() {
-  const n = $('#approvals').children.length;
+  const n = $('#approvals').children.length + $('#changes').children.length;
   $('#navApprovals').textContent = n ? String(n) : '';
   const vmOn = $('#vmBox').style.display !== 'none';
   $('#navVms').hidden = !vmOn;
@@ -1564,6 +1599,7 @@ const loadBase = load;
 load = async function () {
   const r = await loadBase();
   if (currentView === 'resumen') renderHome().catch(() => {});
+  refreshBadges();
   return r;
 };
 
@@ -1648,7 +1684,9 @@ async function renderHome() {
 }
 
 // ---- Herramientas de Claude Desktop (MCP): importar, revisar y activar
-const POLICY_LABEL = { off: 'No usar', allow: 'Consultar (automático)', approve: 'Pedir aprobación' };
+const POLICY_LABEL = { off: 'No usar', allow: 'Consulta: la usan solos', approve: 'Cambio: pide aprobación' };
+let mcpAutoWrite = false;
+const LOOKS_READ = /(^|_)(search|list|get|read|find|fetch|query|view|show|lookup|describe|count|check|availability)(_|$)/i;
 const mcpFail = (e) => { $('#mcpError').textContent = e.message; toast(e.message, 'bad'); };
 function mcpStatus(c) {
   if (c.enabled && c.pinned) return ['Activo', 'ok'];
@@ -1661,10 +1699,18 @@ async function renderMcp() {
   $('#mcpError').textContent = '';
   let st;
   try { st = await api('mcp'); } catch (e) { mcpFail(e); return; }
+  mcpAutoWrite = !!st.auto_write;
+  POLICY_LABEL.approve = mcpAutoWrite ? 'Cambio: lo hacen solos' : 'Cambio: pide aprobación';
+  $('#writeSwitch').setAttribute('aria-checked', String(mcpAutoWrite));
+  $('#writeRow').classList.toggle('on', mcpAutoWrite);
+  $('#writeTitle').textContent = mcpAutoWrite ? 'Los agentes pueden hacer cambios sin pedirte aprobación' : 'Los agentes piden aprobación antes de cambiar nada';
+  $('#writeHelp').textContent = mcpAutoWrite
+    ? 'Encendido: usan directamente las herramientas marcadas como «Cambio». Las que borran o destruyen siguen pidiendo aprobación, y las vigilancias nunca cambian nada. Todo lo que hacen queda anotado en el ticket o en la conversación.'
+    : 'Apagado: solo consultan. Cuando hace falta un cambio, lo proponen y lo apruebas tú. Enciéndelo cuando quieras que trabajen solos.';
   const box = $('#mcpList'); box.replaceChildren();
   if (!st.enabled) box.append(el('div', { class: 'banner' }, 'Las herramientas MCP están desactivadas en este servidor (TEAMIT_MCP_DISABLED=1).'));
   if (!st.vault) box.append(el('div', { class: 'banner' }, 'El Vault no está activo: las credenciales de las herramientas no se pueden guardar.'));
-  if (!st.connectors.length) box.append(el('p', { class: 'muted' }, 'Todavía no hay ninguna herramienta conectada. Pulsa «Buscar en Claude Desktop» para importar las que ya tienes.'));
+  if (!st.connectors.length) box.append(el('p', { class: 'muted' }, 'Todavía no hay ningún sistema conectado. Pulsa «Buscar en Claude Desktop y Claude Code» para importar lo que ya tienes, o «Conectores de mi cuenta de Claude» para usar los de claude.ai.'));
   for (const c of st.connectors) box.append(mcpCard(c));
 }
 function mcpCard(c) {
@@ -1672,7 +1718,7 @@ function mcpCard(c) {
   const run = async (btn, fn, busy) => { btn.disabled = true; const t = btn.textContent; btn.textContent = busy; try { await fn(); } catch (e) { mcpFail(e); } finally { btn.disabled = false; btn.textContent = t; await renderMcp(); } };
   const discover = el('button', { class: 'secondary' }, c.tools.length ? 'Volver a listar herramientas' : '1. Listar herramientas');
   discover.addEventListener('click', () => run(discover, async () => { const r = await api('mcp/' + c.id + '/discover', { method: 'POST' }); toast(r.changed.length ? 'Cambiaron ' + r.changed.length + ' herramientas: revísalas' : 'Herramientas actualizadas'); }, 'Consultando…'));
-  const toggle = el('button', { class: c.enabled ? 'secondary' : '' }, c.enabled ? 'Desactivar' : '3. Activar');
+  const toggle = el('button', { class: c.enabled ? 'secondary' : '' }, c.enabled ? 'Desactivar' : c.native ? 'Activar' : '3. Activar');
   toggle.disabled = !c.enabled && !c.pinned;
   toggle.addEventListener('click', () => run(toggle, () => api('mcp/' + c.id + '/enable', { method: 'POST', body: { enabled: !c.enabled } }), '…'));
   const del = el('button', { class: 'ghost', title: 'Quitar esta herramienta' }, 'Quitar');
@@ -1683,9 +1729,13 @@ function mcpCard(c) {
       el('span', { class: 'tag' }, c.scope === 'shared' ? 'Todos los proyectos' : 'Solo un proyecto'), toggle, del),
   ];
   if (c.description) nodes.push(el('div', { class: 'muted' }, c.description));
-  nodes.push(el('details', {}, el('summary', {}, 'Qué ejecuta en este equipo'),
-    el('div', { class: 'mcp-cmd', style: 'margin-top:6px' }, [c.command, ...c.args].join(' ')),
-    Object.keys(c.env).length ? el('div', { class: 'muted', style: 'margin-top:6px' }, 'Variables: ' + Object.entries(c.env).map(([k, v]) => k + '=' + v).join(', ')) : ''));
+  if (c.native) {
+    nodes.push(el('div', { class: 'muted' }, 'Lo usa Claude Code directamente con tu cuenta. Claude Code no dice qué herramientas cambian cosas: clasifícalas tú (las que no conozcas, déjalas en «No usar»).'));
+  } else {
+    nodes.push(el('details', {}, el('summary', {}, 'Qué ejecuta en este equipo'),
+      el('div', { class: 'mcp-cmd', style: 'margin-top:6px' }, [c.command, ...c.args].join(' ')),
+      Object.keys(c.env).length ? el('div', { class: 'muted', style: 'margin-top:6px' }, 'Variables: ' + Object.entries(c.env).map(([k, v]) => k + '=' + v).join(', ')) : ''));
+  }
 
   const missing = c.needs.filter((n) => !n.stored);
   if (c.needs.length) {
@@ -1699,13 +1749,21 @@ function mcpCard(c) {
     nodes.push(el('div', {}, el('strong', {}, 'Credenciales'), ...(missing.length ? [el('div', { class: 'muted' }, 'Se guardan cifradas en el Vault; Teamit nunca las muestra.')] : []), ...rows));
   }
 
-  nodes.push(el('div', { class: 'row', style: 'margin:0' }, discover,
+  const bulk = el('button', { class: 'secondary' }, 'Marcar como consulta las que parecen de consulta');
+  bulk.addEventListener('click', () => {
+    const names = c.tools.filter((t) => t.policy === 'off' && LOOKS_READ.test(t.name)).map((t) => t.name);
+    if (!names.length) { toast('No queda ninguna por marcar'); return; }
+    if (!confirm('Se marcarán como «Consulta» ' + names.length + ' herramientas cuyo nombre parece de solo lectura:\n\n' + names.slice(0, 25).join(', ') + (names.length > 25 ? '…' : '') + '\n\nLos agentes podrán usarlas solos. ¿Continuar?')) return;
+    run(bulk, async () => { for (const n of names) await api('mcp/' + c.id + '/tools/' + encodeURIComponent(n), { method: 'PUT', body: { policy: 'allow', confirm: true } }); toast(names.length + ' herramientas marcadas como consulta'); }, 'Marcando…');
+  });
+  nodes.push(el('div', { class: 'row', style: 'margin:0' }, c.native ? bulk : discover,
+    c.native ? el('small', { class: 'muted' }, c.tools.length + ' herramientas') :
     c.last_discovery ? el('small', { class: 'muted' }, c.last_discovery.ok ? c.last_discovery.tools + ' herramientas · ' + new Date(c.last_discovery.at).toLocaleString() : 'Falló: ' + c.last_discovery.error) : el('small', { class: 'muted' }, 'Arranca la herramienta en este equipo para ver qué ofrece.')));
   if (c.last_discovery && !c.last_discovery.ok) nodes.push(el('div', { class: 'err' }, c.last_discovery.error));
 
   if (c.tools.length) {
-    nodes.push(el('div', {}, el('strong', {}, '2. Elige qué puede hacer el IT Manager con cada herramienta'),
-      el('div', { class: 'muted' }, '«Consultar» solo para las que leen. Las que cambian algo se proponen y las aprueba una persona responsable.')));
+    nodes.push(el('div', {}, el('strong', {}, (c.native ? '' : '2. ') + 'Elige qué pueden hacer los agentes con cada herramienta'),
+      el('div', { class: 'muted' }, '«Consulta» para las que solo leen: las usan solos. «Cambio» para las que modifican algo: piden aprobación, salvo que enciendas el interruptor de arriba.')));
     for (const t of c.tools) {
       const sel = el('select', { ariaLabel: 'Qué puede hacer con ' + t.name }, ...Object.entries(POLICY_LABEL).map(([k, v]) => el('option', { value: k, selected: k === t.policy }, v)));
       sel.addEventListener('change', async () => {
@@ -1719,8 +1777,9 @@ function mcpCard(c) {
         } catch (e) { mcpFail(e); await renderMcp(); }
       });
       nodes.push(el('div', { class: 'mcp-tool' },
-        el('div', {}, el('b', {}, t.name), el('small', {}, t.description || '(sin descripción)'),
-          el('div', { class: 'tags' }, t.read_only ? el('span', { class: 'tag ro' }, 'solo lectura') : el('span', { class: 'tag rw' }, 'puede cambiar cosas'), t.destructive ? el('span', { class: 'tag del' }, 'destructiva') : '')), sel));
+        el('div', {}, el('b', {}, t.name), c.native ? '' : el('small', {}, t.description || '(sin descripción)'),
+          el('div', { class: 'tags' }, c.native ? (LOOKS_READ.test(t.name) ? el('span', { class: 'tag ro' }, 'parece consulta') : el('span', { class: 'tag' }, 'sin clasificar'))
+            : t.read_only ? el('span', { class: 'tag ro' }, 'solo lectura') : el('span', { class: 'tag rw' }, 'puede cambiar cosas'), t.destructive ? el('span', { class: 'tag del' }, 'destructiva: siempre pide aprobación') : '')), sel));
     }
   }
   return el('div', { class: 'mcp-card' + (c.enabled && c.pinned ? '' : ' off') }, ...nodes);
@@ -1729,13 +1788,13 @@ $('#mcpScan').addEventListener('click', async () => {
   const box = $('#mcpCandidates'); box.replaceChildren(); $('#mcpError').textContent = '';
   let r;
   try { r = await api('mcp/desktop'); } catch (e) { mcpFail(e); return; }
-  if (!r.found) { box.append(el('div', { class: 'banner' }, 'No encuentro Claude Desktop en este equipo (busqué en ' + r.dir + '). Si lo tienes en otra carpeta, arranca Teamit con TEAMIT_CLAUDE_DESKTOP_DIR, o usa «Añadir a mano».')); return; }
-  if (!r.candidates.length) { box.append(el('div', { class: 'banner' }, 'Claude Desktop no tiene extensiones ni servidores instalados.')); return; }
+  if (!r.found) { box.append(el('div', { class: 'banner' }, 'No encuentro Claude Desktop (busqué en ' + r.dir + ') ni la configuración de Claude Code en este equipo. Prueba «Conectores de mi cuenta de Claude» o «Añadir a mano».')); return; }
+  if (!r.candidates.length) { box.append(el('div', { class: 'banner' }, 'No hay extensiones ni servidores con comando propio en Claude Desktop ni en Claude Code. Si usas conectores de claude.ai, pulsa «Conectores de mi cuenta de Claude».')); return; }
   const boxes = [];
   const rows = r.candidates.map((c) => {
     const cb = el('input', { type: 'checkbox', disabled: !c.importable || c.already_imported, checked: c.importable && !c.already_imported });
     boxes.push([cb, c]);
-    const lines = [el('b', {}, c.display_name), ' ', el('span', { class: 'tag' }, c.source === 'desktop-extension' ? 'extensión' : 'configuración'), c.already_imported ? el('span', { class: 'status ok', style: 'margin-left:6px' }, 'ya importada') : '', !c.enabled_in_desktop ? el('span', { class: 'status warn', style: 'margin-left:6px' }, 'desactivada en Claude Desktop') : ''];
+    const lines = [el('b', {}, c.display_name), ' ', el('span', { class: 'tag' }, c.source === 'desktop-extension' ? 'extensión de Claude Desktop' : c.source === 'claude-code' ? 'Claude Code' : 'Claude Desktop'), c.already_imported ? el('span', { class: 'status ok', style: 'margin-left:6px' }, 'ya importada') : '', !c.enabled_in_desktop ? el('span', { class: 'status warn', style: 'margin-left:6px' }, 'desactivada en Claude Desktop') : ''];
     return el('div', { class: 'cand' }, cb, el('label', {}, ...lines,
       c.description ? el('div', { class: 'muted' }, c.description) : '',
       c.command ? el('div', { class: 'mcp-cmd', style: 'margin-top:4px' }, [c.command, ...c.args].join(' ')) : '',
@@ -1755,8 +1814,27 @@ $('#mcpScan').addEventListener('click', async () => {
       box.replaceChildren(); await renderMcp();
     } catch (e) { mcpFail(e); go1.disabled = false; }
   });
-  box.append(el('div', { class: 'mcp-card' }, el('b', {}, 'Encontrado en Claude Desktop (' + r.dir + ')'), ...rows, ...r.warnings.map((w) => el('div', { class: 'muted' }, w)),
+  box.append(el('div', { class: 'mcp-card' }, el('b', {}, 'Encontrado en este equipo'), ...rows, ...r.warnings.map((w) => el('div', { class: 'muted' }, w)),
     el('div', { class: 'row', style: 'margin:0' }, scope, go1, el('small', { class: 'muted' }, 'Se importan sin activar: tú las revisas y las activas.'))));
+});
+$('#writeSwitch').addEventListener('click', async () => {
+  const on = !mcpAutoWrite;
+  if (on && !confirm('Vas a dejar que los agentes hagan cambios en tus sistemas reales SIN pedirte aprobación.\n\n· Usarán directamente las herramientas que tengas marcadas como «Cambio».\n· Las que borran o destruyen seguirán pidiendo aprobación.\n· Todo lo que hagan quedará anotado.\n· Puedes apagarlo cuando quieras.\n\n¿Encenderlo?')) return;
+  try { await api('mcp/write', { method: 'POST', body: { on, confirm: on } }); toast(on ? 'Los agentes ya pueden hacer cambios solos' : 'Los agentes vuelven a pedir aprobación'); await renderMcp(); chat.info = null; } catch (e) { mcpFail(e); }
+});
+$('#mcpAccount').addEventListener('click', async () => {
+  const btn = $('#mcpAccount'); const t = btn.textContent; btn.disabled = true; btn.textContent = 'Preguntando a Claude Code…'; $('#mcpError').textContent = '';
+  try {
+    const r = await api('mcp/claude-code', { method: 'POST' });
+    const parts = [];
+    if (r.added.length) parts.push('Nuevos: ' + r.added.join(', '));
+    if (r.updated.length) parts.push('Actualizados: ' + r.updated.join(', '));
+    if (!r.added.length && !r.updated.length) parts.push('Claude Code no tiene ningún conector de cuenta con herramientas disponibles en este equipo');
+    toast(parts.join(' · '));
+    const box = $('#mcpCandidates'); box.replaceChildren();
+    if (r.ignored.length) box.append(el('div', { class: 'banner' }, 'Claude Code conoce estos conectores pero ahora mismo no ofrecen herramientas (revisa que estén conectados en Claude Code): ' + r.ignored.map((x) => x.name + (x.status ? ' (' + x.status + ')' : '')).join(', ') + '.'));
+    await renderMcp();
+  } catch (e) { mcpFail(e); } finally { btn.disabled = false; btn.textContent = t; }
 });
 $('#mcpAdd').addEventListener('click', () => openEditor({
   title: 'Añadir una herramienta a mano',
@@ -1772,6 +1850,124 @@ $('#mcpAdd').addEventListener('click', () => openEditor({
     await renderMcp();
   },
 }));
+
+// ---- Avisos: vigilancia proactiva del correo, los tickets o lo que se le pida al IT Manager
+const SEV = { urgent: 'Urgente', normal: 'Requiere atención', info: 'Para tu información' };
+const watch = { data: null, timer: null };
+const watchFail = (e) => { $('#watchError').textContent = e.message; toast(e.message, 'bad'); };
+const everyText = (m) => (m < 60 ? 'cada ' + m + ' min' : m % 1440 === 0 ? 'cada ' + (m / 1440 === 1 ? 'día' : m / 1440 + ' días') : m % 60 === 0 ? 'cada ' + (m / 60 === 1 ? 'hora' : m / 60 + ' horas') : 'cada ' + m + ' min');
+const whenText = (ts) => { if (!ts) return 'nunca'; const d = Date.now() - ts; if (d < 60_000) return 'hace un momento'; if (d < 3_600_000) return 'hace ' + Math.round(d / 60_000) + ' min'; if (d < 86_400_000) return 'hace ' + Math.round(d / 3_600_000) + ' h'; return new Date(ts).toLocaleDateString(); };
+async function refreshBadges() {
+  if (!me) return;
+  try { const c = await api('watch/count'); $('#navAvisos').textContent = c.new ? String(c.new) : ''; } catch { /* sin conexión: se reintenta */ }
+  if (projects.length) renderChanges().catch(() => {});
+}
+setInterval(refreshBadges, 60_000);
+async function renderWatch() {
+  $('#watchError').textContent = '';
+  const d = watch.data = await api('watch');
+  $('#navAvisos').textContent = d.new_count ? String(d.new_count) : '';
+  $('#watchDemo').hidden = !d.demo;
+  const fresh = d.items.filter((i) => i.status === 'new'), old = d.items.filter((i) => i.status !== 'new');
+  const box = $('#watchItems'); box.replaceChildren();
+  if (!fresh.length) {
+    box.append(el('div', { class: 'empty-box' }, d.watches.length
+      ? (d.watches.some((w) => w.running) ? 'El IT Manager está revisando ahora mismo…' : 'Nada pendiente. Cuando el equipo detecte algo, aparecerá aquí.')
+      : (d.can_manage ? 'Todavía no vigilo nada. Elige abajo qué quieres que revise por ti.' : 'Todavía no hay vigilancias. Un administrador puede crearlas.')));
+  }
+  for (const i of fresh) box.append(avisoCard(i));
+  $('#watchOldBox').hidden = !old.length;
+  $('#watchOld').replaceChildren(...old.slice(0, 60).map(avisoCard));
+
+  $('#watchConfig').hidden = !d.can_manage && !d.watches.length;
+  const list = $('#watchList'); list.replaceChildren();
+  if (d.can_manage && !d.demo && !d.connectors) list.append(el('div', { class: 'banner' }, 'Para vigilar tu correo o tus tickets, primero conecta esos sistemas en ', el('a', { href: '#/integraciones' }, 'Más herramientas → Integraciones'), ' y marca qué herramientas son de consulta.'));
+  for (const w of d.watches) list.append(watchRow(w));
+  const add = $('#watchAdd'); add.replaceChildren();
+  if (d.can_manage) {
+    for (const t of d.templates) if (!d.watches.some((w) => w.name === t.name)) add.append(el('button', { class: 'secondary', onclick: () => editWatch({ name: t.name, instructions: t.instructions, interval_minutes: 30 }) }, '+ Vigilar ' + t.name.toLowerCase()));
+    add.append(el('button', { class: 'secondary', onclick: () => editWatch({ name: '', instructions: '', interval_minutes: 60 }) }, '+ Vigilar otra cosa'));
+  }
+  clearTimeout(watch.timer);
+  if (currentView === 'avisos' && d.watches.some((w) => w.running)) watch.timer = setTimeout(() => renderWatch().catch(() => {}), 4000);
+}
+function avisoCard(i) {
+  const decided = i.status !== 'new';
+  const nodes = [
+    el('div', { class: 'meta' }, el('span', { class: 'status ' + (i.severity === 'urgent' ? 'bad' : i.severity === 'normal' ? 'warn' : '') }, SEV[i.severity]), el('span', {}, i.watch_name), el('span', {}, whenText(i.created_at))),
+    el('h3', {}, i.title),
+  ];
+  if (i.summary) nodes.push(el('div', {}, i.summary));
+  if (i.proposal) nodes.push(el('details', { open: !decided }, el('summary', {}, 'Solución que propone'), el('div', { class: 'md' }, mdNodes(i.proposal))));
+  if (i.research) nodes.push(el('details', {}, el('summary', {}, 'Qué ha comprobado'), el('div', { class: 'md' }, mdNodes(i.research))));
+  if (i.tickets.length) nodes.push(el('div', {}, el('small', { style: 'color:var(--muted)' }, 'Trabajo que encargaría al equipo:'), el('ul', {}, ...i.tickets.map((t) => el('li', {}, t.title, el('small', {}, ' · ' + agentName(t.assignee_id) + ' · ' + PRIO[t.priority]))))));
+  const buttons = el('div', { class: 'ac-buttons' });
+  const act = async (verb, okMsg) => { try { const r = await api('watch/items/' + i.id + '/' + verb, { method: 'POST' }); toast(typeof okMsg === 'function' ? okMsg(r) : okMsg); await renderWatch(); load().catch(() => {}); } catch (e) { watchFail(e); } };
+  if (!decided) {
+    buttons.append(el('button', { onclick: () => act('accept', (r) => (r.result.ticket_ids.length ? (r.result.started ? 'Encargado: el equipo ya está trabajando' : 'Tareas creadas') : 'Marcado como atendido')) }, i.tickets.length ? 'Encargar al equipo' : 'Atendido'),
+      el('button', { class: 'secondary', onclick: () => { const text = 'Sobre este aviso: «' + i.title + '». ' + (i.summary || '') + '\n\nPropuesta: ' + (i.proposal || '(sin propuesta)') + '\n\nAyúdame a decidir qué hacer.'; newChat(); go('inicio'); setTimeout(() => { const inp = $('#chatInput'); inp.value = text; autogrow(); inp.focus(); }, 250); } }, 'Hablarlo con el IT Manager'),
+      el('button', { class: 'ghost', onclick: () => act('dismiss', 'Descartado') }, 'Descartar'));
+  } else if (i.status === 'accepted') {
+    const n = (i.result.ticket_ids || []).length;
+    buttons.append(el('span', { class: 'ok-text' }, n ? '✓ Encargado al equipo (' + n + (n === 1 ? ' tarea)' : ' tareas)') : '✓ Atendido'));
+    if (n) buttons.append(el('button', { class: 'secondary', onclick: () => go('tickets') }, 'Ver en Tickets'));
+    if ((i.result.waiting || []).length) nodes.push(el('small', { style: 'color:var(--muted)' }, 'Alguna tarea no ha podido empezar: ' + i.result.waiting[0].reason));
+  } else buttons.append(el('span', { class: 'muted' }, 'Descartado'));
+  nodes.push(buttons);
+  return el('div', { class: 'aviso ' + (decided ? 'decided' : i.severity) }, ...nodes);
+}
+function watchRow(w) {
+  const state = w.running ? ['Revisando…', 'warn'] : !w.enabled ? ['En pausa', ''] : w.last_status === 'failed' ? ['Falló la última revisión', 'bad'] : ['Activa', 'ok'];
+  const run = el('button', { class: 'secondary', disabled: w.running }, w.running ? 'Revisando…' : 'Revisar ahora');
+  run.addEventListener('click', async () => { run.disabled = true; try { await api('watch/' + w.id + '/run', { method: 'POST' }); toast('Revisando «' + w.name + '»…'); await renderWatch(); } catch (e) { watchFail(e); run.disabled = false; } });
+  const pause = el('button', { class: 'ghost' }, w.enabled ? 'Pausar' : 'Reanudar');
+  pause.addEventListener('click', async () => { try { await api('watch/' + w.id, { method: 'PUT', body: { enabled: !w.enabled } }); await renderWatch(); } catch (e) { watchFail(e); } });
+  return el('div', { class: 'watch-row' },
+    el('div', { class: 'grow' }, el('b', {}, w.name), ' ', el('span', { class: 'status ' + state[1] }, state[0]),
+      el('small', {}, everyText(w.interval_minutes) + ' · última revisión ' + whenText(w.last_run_at) + (w.month_cost_usd ? ' · ' + w.month_cost_usd.toFixed(2) + ' $ este mes' : '')),
+      w.last_status === 'failed' && w.last_error ? el('small', { class: 'cn-bad' }, w.last_error) : ''),
+    run, pause, el('button', { class: 'ghost', onclick: () => editWatch(w) }, 'Cambiar'));
+}
+function editWatch(w) {
+  openEditor({
+    title: w.id ? 'Cambiar vigilancia' : 'Nueva vigilancia',
+    fields: [{ name: 'name', label: 'Nombre' },
+      { name: 'instructions', label: 'Qué tiene que revisar y de qué te tiene que avisar', type: 'textarea', hint: 'Escríbelo con tus palabras. El IT Manager lo revisa con los sistemas conectados, investiga y te propone soluciones; no cambia nada.' },
+      { name: 'interval_minutes', label: 'Cada cuánto', type: 'select', options: [['15', 'Cada 15 minutos'], ['30', 'Cada 30 minutos'], ['60', 'Cada hora'], ['240', 'Cada 4 horas'], ['1440', 'Una vez al día']], hint: 'Cada revisión gasta como una respuesta del chat. Cuenta en tu presupuesto.' }],
+    values: { name: w.name, instructions: w.instructions, interval_minutes: String(w.interval_minutes) },
+    onSave: async (b) => {
+      const body = { name: b.name, instructions: b.instructions, interval_minutes: Number(b.interval_minutes) };
+      if (w.id) await api('watch/' + w.id, { method: 'PUT', body }); else await api('watch', { method: 'POST', body: { ...body, project_id: projects.some((p) => p.id === projectId) ? projectId : null } });
+      await renderWatch();
+    },
+    ...(w.id ? { onDelete: async () => { await api('watch/' + w.id, { method: 'DELETE' }); await renderWatch(); }, deleteLabel: 'Dejar de vigilar' } : {}),
+  });
+}
+
+// ---- Cambios que un agente propone hacer en un sistema real (se aprueban en Aprobaciones)
+async function renderChanges() {
+  const rows = await api('changes?status=proposed');
+  const box = $('#changes');
+  box.replaceChildren(...rows.map((a) => {
+    const args = Object.entries(a.arguments || {});
+    const go1 = el('button', {}, 'Hacer este cambio'), no = el('button', { class: 'secondary' }, 'Descartar');
+    go1.addEventListener('click', async () => {
+      go1.disabled = no.disabled = true; go1.textContent = 'Haciéndolo…';
+      try { const r = await api('changes/' + a.id + '/apply', { method: 'POST' }); toast(r.status === 'applied' ? 'Cambio hecho' : 'No se pudo hacer: ' + r.error, r.status === 'applied' ? '' : 'bad'); } catch (e) { toast(e.message, 'bad'); }
+      await renderChanges(); load().catch(() => {});
+    });
+    no.addEventListener('click', async () => { try { await api('changes/' + a.id + '/dismiss', { method: 'POST' }); } catch (e) { toast(e.message, 'bad'); } await renderChanges(); });
+    return el('div', { class: 'aviso normal' },
+      el('div', { class: 'meta' }, el('span', {}, agentName(a.agent_id) + ' propone'), a.ticket_title ? el('span', {}, 'Ticket: ' + a.ticket_title) : '', el('span', {}, whenText(a.created_at))),
+      el('h3', {}, a.title),
+      a.reason ? el('div', {}, a.reason) : '',
+      el('div', { class: 'muted' }, 'Sistema: ' + a.connector_name + ' · Herramienta: ' + a.tool),
+      args.length ? el('ul', {}, ...args.map(([k, v]) => el('li', {}, k + ': ', el('code', {}, typeof v === 'string' ? v : JSON.stringify(v))))) : '',
+      el('div', { class: 'ac-buttons' }, go1, no));
+  }));
+  $('#changesBox').hidden = !rows.length;
+  syncNav();
+}
 
 // ---- Chat con el IT Manager
 const chat = { conv: null, messages: [], actions: [], tool_calls: [], list: [], info: null, timer: null, busy: false, fails: 0, running: new Set() };
@@ -1859,8 +2055,12 @@ function actionCard(a) {
   if (a.kind === 'create_tickets') {
     body.push(el('h4', {}, 'Crear ' + a.payload.tickets.length + (a.payload.tickets.length === 1 ? ' tarea' : ' tareas') + ': ' + a.title),
       el('ul', { class: 'ac-list' }, ...a.payload.tickets.map((t) => el('li', {}, t.title, el('small', {}, ' · ' + (t.assignee_id ? agentName(t.assignee_id) : 'sin asignar') + ' · ' + PRIO[t.priority])))));
-    if (a.status === 'proposed') buttons.append(el('button', { onclick: () => runChatAction(a, 'apply') }, 'Crear estas tareas'));
-    if (a.status === 'applied') buttons.append(el('span', { class: 'ok-text' }, '✓ ' + a.result.ticket_ids.length + ' tareas creadas'), el('button', { class: 'secondary', onclick: () => go('tickets') }, 'Ver en Tickets'));
+    if (a.status === 'proposed') buttons.append(el('button', { onclick: () => runChatAction(a, 'apply') }, 'Encargar al equipo'));
+    if (a.status === 'applied') {
+      const st = a.result.started || 0, wait = a.result.waiting || [];
+      buttons.append(el('span', { class: 'ok-text' }, '✓ ' + a.result.ticket_ids.length + ' tareas creadas' + (st ? ' · el equipo ya está trabajando' : '')), el('button', { class: 'secondary', onclick: () => go('tickets') }, 'Ver en Tickets'));
+      if (wait.length) body.push(el('small', { style: 'color:var(--muted)' }, wait.length + (wait.length === 1 ? ' tarea no ha podido empezar: ' : ' tareas no han podido empezar: ') + wait[0].reason));
+    }
   } else if (a.kind === 'connector_call') {
     const args = Object.entries(a.payload.arguments || {});
     const busy = chat.running.has(a.id) || a.status === 'running';
@@ -1927,7 +2127,7 @@ function renderChat() {
   const proj = projects.find((p) => p.id === pid);
   $('#chatProject').textContent = 'Proyecto: ' + (proj ? proj.name : 'General');
   const conns = (chat.info && chat.info.connectors) || [];
-  $('#chatConnectors').hidden = !conns.length; $('#chatConnectors').textContent = 'Conectado a: ' + conns.map((c) => c.name).join(', ');
+  $('#chatConnectors').hidden = !conns.length; $('#chatConnectors').textContent = 'Conectado a: ' + conns.map((c) => c.name).join(', ') + (chat.info.auto_write ? ' · puede hacer cambios' : '');
   const list = $('#chatConvList'); list.replaceChildren();
   if (!chat.list.length) list.append(el('small', { class: 'muted', style: 'padding:8px' }, 'Aún no hay conversaciones.'));
   for (const c of chat.list) {
@@ -1992,7 +2192,7 @@ async function runChatAction(a, verb) {
     const r = await api('chat/actions/' + a.id + '/' + verb, { method: 'POST' });
     const k = chat.actions.findIndex((x) => x.id === a.id); if (k >= 0) chat.actions[k] = r;
     renderChat();
-    if (verb === 'apply') { toast(a.kind === 'create_tickets' ? 'Tareas creadas' : a.kind === 'connector_call' ? (r.status === 'applied' ? 'Cambio hecho' : 'No se pudo hacer el cambio') : 'Evaluación en marcha', r.status === 'failed' ? 'bad' : ''); load().catch(() => {}); renderReviews().catch(() => {}); }
+    if (verb === 'apply') { toast(a.kind === 'create_tickets' ? (r.result && r.result.started ? 'Tareas creadas: el equipo ya está trabajando' : 'Tareas creadas') : a.kind === 'connector_call' ? (r.status === 'applied' ? 'Cambio hecho' : 'No se pudo hacer el cambio') : 'Evaluación en marcha', r.status === 'failed' ? 'bad' : ''); load().catch(() => {}); renderReviews().catch(() => {}); }
   } catch (e) { toast(e.message, 'bad'); }
   finally { chat.running.delete(a.id); renderChat(); }
 }

@@ -21,7 +21,7 @@ export function desktopDir({ env = process.env, platform = process.platform, hom
   return join(env.XDG_CONFIG_HOME ?? join(home, '.config'), 'Claude');
 }
 
-function readJson(file, warnings) {
+export function readJson(file, warnings) {
   try {
     if (statSync(file).size > MAX_FILE) throw new Error('fichero demasiado grande');
     return JSON.parse(readFileSync(file, 'utf8').replace(/^﻿/, ''));
@@ -124,10 +124,10 @@ function fromManifest(dirName, dir, manifest, settings, { platform, home }) {
   return candidate;
 }
 
-function fromConfigServer(name, spec) {
+export function fromConfigServer(name, spec, { source = 'desktop-config', prefix = 'cfg' } = {}) {
   const warnings = [];
   const candidate = {
-    key: `cfg:${name}`, source: 'desktop-config', id: name, name, display_name: name, description: '', version: '',
+    key: `${prefix}:${name}`, source, id: name, name, display_name: name, description: '', version: '',
     command: null, args: [], env: {}, needs: [], warnings, importable: true, enabled_in_desktop: true, _secrets: {},
   };
   if (!isObject(spec) || typeof spec.command !== 'string' || !spec.command.trim()) {

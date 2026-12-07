@@ -11,10 +11,14 @@ import { ensureBootstrapAdmin } from './auth.js';
 import { ensureAuditTeam } from './audit.js';
 import { ensureReviewTeam, recoverOrphanReviews } from './review/engine.js';
 import { recoverOrphanChats } from './chat.js';
+import { recoverOrphanWatchRuns, startWatcher } from './watch.js';
+import { recoverOrphanActions } from './connector_actions.js';
 import { actionMode } from './approvals.js';
 import { openVault } from './vault/vault.js';
 import { createVmService } from './vms.js';
 import { cleanupSandboxes, loadSandboxConfig } from './sandbox.js';
+import { execFile } from 'node:child_process';
+import { claudeCommand } from './claudebin.js';
 
 const dbPath = process.env.TEAMIT_DB ?? 'data/teamit.db';
 const db = openDb(dbPath);
@@ -30,6 +34,8 @@ await ensureBootstrapAdmin(db);
 const orphanReviews = recoverOrphanReviews(db);
 if (orphanReviews) console.log(`Evaluaciones de disenos interrumpidas por el ultimo apagado: ${orphanReviews}.`);
 const orphanChats = recoverOrphanChats(db);
+recoverOrphanWatchRuns(db);
+recoverOrphanActions(db);
 if (orphanChats) console.log(`Conversaciones con el IT Manager interrumpidas por el ultimo apagado: ${orphanChats}.`);
 
 // Si el servidor se cayo a mitad de una ejecucion, se cierran las que quedaron colgadas (y su ticket queda Bloqueado).
@@ -97,10 +103,23 @@ if (process.env.TEAMIT_NOTIFY_WEBHOOK_URL) {
 // Vigilante siempre activo: recupera ejecuciones huerfanas, marca SLA vencidos y hace el mantenimiento.
 const stopWatchdog = startWatchdog(db, Number(process.env.TEAMIT_WATCHDOG_MS ?? 60_000), { vault, vms });
 
-if (process.env.TEAMIT_AUTORUN === '1') {
+// El equipo trabaja solo: los tickets con agente asignado (también los que un agente delega en otro) se ponen en marcha
+// sin que nadie los lance a mano. TEAMIT_AUTORUN=0 lo desactiva.
+const autorun = process.env.TEAMIT_AUTORUN !== '0';
+if (autorun) {
   startHeartbeat(db, worker, Number(process.env.TEAMIT_HEARTBEAT_MS ?? 30_000));
-  console.log('Latido automatico activado.');
+  console.log('Trabajo automatico activado: los agentes empiezan solos los tickets que tienen asignados (TEAMIT_AUTORUN=0 lo desactiva).');
 }
+if (runtimeName === 'claude' && sandboxCfg.mode === 'none') {
+  const bin = claudeCommand();
+  execFile(bin.file, [...bin.args, '--version'], { timeout: 20_000, windowsHide: true }, (err, stdout) => {
+    if (err) console.warn(`AVISO: no consigo arrancar Claude Code (${bin.file}): ${err.message}. Los agentes no podran trabajar. Instala Claude Code o indica su ruta con TEAMIT_CLAUDE_BIN.`);
+    else console.log(`Claude Code: ${String(stdout).trim()} (${bin.file})`);
+  });
+}
+
+// Vigilancias proactivas: el IT Manager revisa el correo, los tickets o lo que se le haya pedido, cada cierto tiempo.
+const stopWatcher = process.env.TEAMIT_WATCH_DISABLED === '1' ? () => {} : startWatcher(db, runtime, vault, { intervalMs: Number(process.env.TEAMIT_WATCH_TICK_MS ?? 60_000) });
 
 const server = createApp({
   db,
@@ -118,7 +137,7 @@ const server = createApp({
     sandbox: { mode: sandboxCfg.mode, image: sandboxCfg.image, network: sandboxCfg.network, memory: sandboxCfg.memory, cpus: sandboxCfg.cpus, pids: sandboxCfg.pids, unsandboxed_actions_allowed: sandboxCfg.allowUnsandboxedActions },
     action_mode: actionMode(),
     approval_ttl_hours: Number(process.env.TEAMIT_APPROVAL_TTL_HOURS ?? 24),
-    autorun: process.env.TEAMIT_AUTORUN === '1',
+    autorun,
     heartbeat_ms: Number(process.env.TEAMIT_HEARTBEAT_MS ?? 30_000),
     cookie_secure: process.env.TEAMIT_COOKIE_SECURE === '1',
     audit_required: process.env.TEAMIT_REQUIRE_AUDIT !== '0',
@@ -142,6 +161,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     await worker.shutdown();
     backups.stop();
     stopWatchdog();
+    stopWatcher();
     server.close();
     server.closeAllConnections();
     process.exit(0);

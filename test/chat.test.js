@@ -99,7 +99,11 @@ test('aprobar el plan crea los tickets en el proyecto, asignados a sus agentes, 
   const ids = done.data.result.ticket_ids;
   assert.equal(ids.length, 3);
   const rows = ids.map((id) => db.prepare('SELECT * FROM tickets WHERE id = ?').get(id));
-  assert.ok(rows.every((t) => t.project_id === A.id && t.status === 'todo' && t.assignee_id));
+  assert.ok(rows.every((t) => t.project_id === A.id && t.assignee_id));
+  // Al aprobar, el equipo se pone a trabajar sin esperar a nadie: los tickets salen de «por hacer» y el resultado lo dice.
+  assert.equal(done.data.result.started, 3);
+  assert.deepEqual(done.data.result.waiting, []);
+  assert.ok(rows.every((t) => ['todo', 'in_progress', 'review'].includes(t.status)));
   assert.deepEqual(rows.map((t) => t.assignee_id).sort(), ['backups-monitor', 'seguridad', 'sysadmin']);
   assert.equal((await ana.call('POST', `/api/chat/actions/${action.id}/apply`)).status, 409, 'no se aplica dos veces');
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM tickets WHERE project_id = ? AND title = 'Inventariar sistemas y requisitos'").get(A.id).n >= 1, true);

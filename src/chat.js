@@ -6,6 +6,8 @@ import { createReview, runReview } from './review/engine.js';
 import { assertCallable, checkArgs, createMcpPool, mcpCatalog } from './mcp/registry.js';
 import { availableConnectors } from './connectors.js';
 import { logEvent } from './events.js';
+import { nativeMcp, nativePromptLines } from './mcp/native.js';
+import { startTickets } from './dispatch.js';
 
 export const MANAGER_ID = 'it-manager';
 export const MAX_MESSAGE = 8000;
@@ -84,7 +86,7 @@ const QUERY_EXAMPLE = `\`\`\`consultas
 
 const CALL_EXAMPLE = '{"type": "connector_call", "title": "<qué se va a hacer>", "connector": "<id del conector>", "tool": "<herramienta>", "arguments": {"clave": "valor"}}';
 
-export function buildChatPrompt({ db, conv, history, message, catalog = [], results = '', canQuery = false }) {
+export function buildChatPrompt({ db, conv, history, message, catalog = [], results = '', canQuery = false, native = null }) {
   const team = db
     .prepare("SELECT id, name, title, department FROM agents WHERE retired_at IS NULL AND kind != 'sub' ORDER BY department, name")
     .all()
@@ -109,7 +111,7 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
 
   const out = [
     '[[CHAT]]',
-    'Eres el IT Manager de un equipo de IT formado por agentes de IA. Hablas por chat con una persona de la empresa para ayudarla a diseñar soluciones y a planificar proyectos de IT.',
+    'Eres el IT Manager de un equipo de IT formado por agentes de IA. Hablas por chat con una persona de la empresa para ayudarla en su día a día: resolver dudas e incidencias, investigar en los sistemas, diseñar soluciones, planificar proyectos de IT y encargar el trabajo a tu equipo.',
     '',
     'Cómo respondes:',
     '- En español, claro y directo, sin jerga innecesaria. Mensajes cortos. Usa Markdown (títulos, listas, tablas) solo cuando entregues un diseño o un plan.',
@@ -119,7 +121,7 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     '',
     'Acciones que puedes proponer, solo cuando ya hay algo concreto que hacer y no estás preguntando nada. Ponlas al final de tu mensaje en un bloque con este formato exacto; el sistema lo convierte en botones y no se muestra como texto:',
     ACTION_EXAMPLE,
-    `- create_tickets: crea tareas en el proyecto actual (máximo ${MAX_TICKETS} por acción), cada una para el agente más adecuado de la lista de abajo.`,
+    `- create_tickets: encarga trabajo a tu equipo. Crea tareas en el proyecto actual (máximo ${MAX_TICKETS} por acción), cada una para el agente más adecuado de la lista de abajo; en cuanto la persona lo aprueba, los agentes se ponen a trabajar en ellas. Describe cada tarea con todo el contexto que el agente necesita (no ve esta conversación).`,
     '- start_review: manda un diseño a revisión de cinco especialistas (seguridad, coste, arquitectura, fiabilidad e infraestructura). Pon el diseño completo en "content" como texto o Markdown, sin bloques de código con tres comillas invertidas (rompen el formato) y con las comillas dobles escapadas.',
     `- Máximo ${MAX_ACTIONS} acciones por mensaje.`,
     '',
@@ -131,7 +133,19 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     ...open,
   ];
 
-  if (catalog.length) {
+  if (native) {
+    // Conectores nativos: el IT Manager usa directamente las herramientas permitidas. Lo que no puede hacer así, lo propone.
+    const direct = new Set([...native.index.values()].map((v) => `${v.connector_id}:${v.tool}`));
+    const proposable = catalog.map((k) => ({ ...k, tools: k.tools.filter((t) => t.policy === 'approve' && !direct.has(`${k.id}:${t.name}`)) })).filter((k) => k.tools.length);
+    out.push('', ...nativePromptLines(native));
+    if (proposable.length) {
+      out.push(
+        'Cambios que no puedes hacer directamente pero sí PROPONER (una persona responsable decide si se hacen). Añade una acción dentro del bloque ```acciones con este formato:',
+        `  ${CALL_EXAMPLE}`,
+        ...proposable.flatMap((k) => [`- ${k.slug}: ${k.name}`, ...k.tools.map((t) => `    · ${t.name}: ${t.description}${t.schema ? ` (argumentos: ${t.schema}; * = obligatorio)` : ''}`)]),
+      );
+    }
+  } else if (catalog.length) {
     const ctag = `cat_${randomBytes(8).toString('hex')}`;
     out.push(
       '',
@@ -310,6 +324,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault) {
     }
   };
   let pool = null;
+  let native = null;
   try {
     const manager = db.prepare('SELECT * FROM agents WHERE id = ? AND retired_at IS NULL').get(MANAGER_ID);
     if (!manager) throw new Error('No hay IT Manager en el equipo');
@@ -317,7 +332,10 @@ async function runTurn(db, runtime, conversationId, message, env, vault) {
     const all = db.prepare('SELECT role, body FROM chat_messages WHERE conversation_id = ? ORDER BY created_at, rowid').all(conversationId);
     const history = all.slice(0, -1);
     const catalog = mcpCatalog(db, projectId);
-    if (catalog.length) pool = createMcpPool({ db, vault, projectId, mode: 'plan' });
+    // Con Claude Code de verdad, el IT Manager usa los conectores directamente (incluidos los de la cuenta de Claude Code).
+    // Con otros runtimes (demostración, pruebas) se mantiene el protocolo de consultas que ejecuta Teamit.
+    native = runtime.nativeMcp?.() ? await nativeMcp({ db, vault, projectId, runId: `chat-${turnId}` }) : null;
+    if (!native && catalog.length) pool = createMcpPool({ db, vault, projectId, mode: 'plan' });
 
     let results = '';
     let calls = 0;
@@ -325,12 +343,25 @@ async function runTurn(db, runtime, conversationId, message, env, vault) {
       const canQuery = !!pool && round <= MAX_ROUNDS && calls < MAX_CALLS_PER_TURN;
       const output = await callAgent({
         db, runtime, env, agent: manager, projectId: conv.project_id,
-        text: buildChatPrompt({ db, conv, history, message, catalog, results, canQuery }),
+        text: buildChatPrompt({ db, conv, history, message, catalog, results, canQuery, native }),
         runId: `chat-${conversationId}-${Date.now()}`,
         maxUsd: Number(env.TEAMIT_CHAT_CALL_MAX_USD ?? 1),
         model: env.TEAMIT_CHAT_MODEL ?? null,
-        record: (u) => db.prepare('INSERT INTO chat_costs (id, conversation_id, agent_id, input_tokens, output_tokens, cost_usd, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-          .run(randomUUID(), conversationId, manager.id, u.input_tokens, u.output_tokens, u.cost_usd, u.started_at),
+        mcp: native,
+        record: (u) => {
+          db.prepare('INSERT INTO chat_costs (id, conversation_id, agent_id, input_tokens, output_tokens, cost_usd, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            .run(randomUUID(), conversationId, manager.id, u.input_tokens, u.output_tokens, u.cost_usd, u.started_at);
+          // Lo que el IT Manager usó directamente queda anotado igual que las consultas que ejecuta Teamit.
+          const ins = db.prepare(
+            `INSERT INTO chat_tool_calls (id, conversation_id, turn_id, round, connector_id, connector_name, tool, arguments, status, result_preview, error, duration_ms, created_at)
+             VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+          );
+          for (const t of u.tool_calls.slice(0, 100)) {
+            ins.run(randomUUID(), conversationId, turnId, t.connector_id, t.write ? `${t.connector_name} (cambio)` : t.connector_name, t.tool, t.arguments, t.status, t.status === 'ok' ? t.preview : '', t.status === 'ok' ? '' : t.preview.slice(0, 300), Date.now());
+          }
+          const writes = u.tool_calls.filter((t) => t.write && t.status === 'ok');
+          if (writes.length) logEvent(db, { actor: `agent:${MANAGER_ID}`, type: 'mcp_tools_used', entity_type: 'chat', entity_id: conversationId, project_id: conv.project_id, detail: { calls: u.tool_calls.length, writes: writes.map((t) => `${t.connector_name} › ${t.tool}`).slice(0, 20) } });
+        },
       });
       const queries = canQuery ? parseQueries(output) : [];
       if (!queries.length) {
@@ -350,9 +381,12 @@ async function runTurn(db, runtime, conversationId, message, env, vault) {
   } catch (err) {
     await pool?.closeAll().catch(() => {});
     pool = null;
+    native?.cleanup();
+    native = null;
     finish(`No he podido responder: ${String(err.message).slice(0, 300)}. Puedes volver a intentarlo.`, true);
   } finally {
     await pool?.closeAll();
+    native?.cleanup();
   }
 }
 
@@ -439,7 +473,7 @@ async function applyConnectorCall(db, vault, action, conv, payload, user, access
 }
 
 /** Ejecuta una acción propuesta con los permisos de quien la aprueba. Si falla antes de empezar, la acción sigue pendiente. */
-export async function applyAction(db, runtime, actionId, user, access, env = process.env, vault = null) {
+export async function applyAction(db, runtime, actionId, user, access, env = process.env, vault = null, { worker = null } = {}) {
   const action = db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId);
   const conv = action && db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(action.conversation_id);
   if (!action || !canUseConversation(conv, user)) throw new ChatError('Acción no encontrada', 404);
@@ -470,6 +504,11 @@ export async function applyAction(db, runtime, actionId, user, access, env = pro
     project_id: conv.project_id, detail: { kind: action.kind, ...result },
   });
   if (result.review_id) runReview(db, runtime, result.review_id, env).catch((err) => console.error(err));
+  if (result.ticket_ids?.length && worker) {
+    // El equipo se pone a trabajar ya: no hace falta esperar al latido ni lanzar cada ticket a mano.
+    const started = startTickets(db, worker, result.ticket_ids);
+    db.prepare('UPDATE chat_actions SET result = ? WHERE id = ?').run(JSON.stringify({ ...result, started: started.started, waiting: started.waiting }), actionId);
+  }
   return publicAction(db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId));
 }
 
