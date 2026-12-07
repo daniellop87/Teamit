@@ -253,6 +253,84 @@ export function setMcpEnabled(db, connectorId, enabled, actor = 'system') {
   return getMcp(db, connectorId);
 }
 
+// ------------------------------------------------------------------ acciones en masa
+
+// Verbos que, en el nombre de una herramienta, indican que solo consulta o que cambia algo. Solo sirve para proponer una
+// clasificación de partida a quien administra: ante la duda (ningún verbo, o los dos), la herramienta se trata como cambio.
+const READ_VERB = /(^|[_-])(search|list|get|read|find|fetch|query|view|show|lookup|describe|count|check|availability|status|whoami)([_-]|$)/i;
+const WRITE_VERB = /(^|[_-])(create|update|delete|remove|send|write|set|add|modify|move|copy|rename|trash|untrash|post|reply|forward|upload|respond|batch|edit|patch|put|insert|drop|run|execute|exec|start|stop|restart|approve|reject|assign|close|open|archive|merge|share|unshare|certify|uncertify|generate|import|export|sync|reset|enable|disable|invite|kick|ban|pay|buy|order|cancel|schedule)([_-]|$)/i;
+
+/** ¿Se puede dejar esta herramienta como «consulta» sin preguntar más? Lo que declara el conector manda sobre el nombre. */
+export function looksReadOnly(tool) {
+  if (tool.destructive) return false;
+  if (tool.read_only) return true;
+  return READ_VERB.test(tool.name) && !WRITE_VERB.test(tool.name);
+}
+
+/** Política recomendada: lo que solo consulta lo usan solos; todo lo demás es un cambio (pide aprobación). */
+export const recommendedPolicy = (tool) => (looksReadOnly(tool) ? 'allow' : 'approve');
+
+const PRESETS = ['recommended', 'approve', 'off'];
+
+/** Cambia de una vez la política de todas las herramientas de un conector. `onlyOff`: respeta las ya clasificadas. */
+export function setAllToolPolicies(db, connectorId, preset, { onlyOff = false, actor = 'system' } = {}) {
+  const connector = getMcp(db, connectorId);
+  if (!PRESETS.includes(preset)) throw new McpConfigError('preset debe ser recommended, approve u off', 400);
+  const out = { allow: 0, approve: 0, off: 0, changed: 0 };
+  const update = db.prepare('UPDATE mcp_tools SET policy = ? WHERE connector_id = ? AND name = ?');
+  for (const t of toolsOf(db, connectorId)) {
+    const policy = onlyOff && t.policy !== 'off' ? t.policy : preset === 'recommended' ? recommendedPolicy(t) : preset;
+    if (policy !== t.policy) { update.run(policy, connectorId, t.name); out.changed += 1; }
+    out[policy] += 1;
+  }
+  if (out.changed) logEvent(db, { actor, type: 'mcp_policy_bulk', entity_type: 'connector', entity_id: connectorId, project_id: connector.project_id, detail: { preset, only_off: onlyOff, ...out } });
+  return out;
+}
+
+/**
+ * Acciones sobre varios conectores a la vez (todos, si no se indican):
+ *   activate  lista las herramientas de los que aún no se han revisado, clasifica las que estén sin clasificar con lo
+ *             recomendado (consultas: las usan solos; el resto: cambio, pide aprobación) y activa el conector.
+ *   disable   desactiva los conectores (su clasificación se conserva).
+ *   policy    aplica una clasificación a TODAS sus herramientas: recommended, approve (todo pide aprobación) u off.
+ * Marcar como consulta herramientas que no declaran ser de solo lectura exige confirmación expresa (confirm).
+ * Un conector que falla no detiene a los demás: cada uno lleva su resultado.
+ */
+export async function bulkConnectors(db, vault, { ids = null, action, preset = 'recommended', confirm = false, actor = 'system', discover = discoverTools } = {}) {
+  if (!['activate', 'disable', 'policy'].includes(action)) throw new McpConfigError('action debe ser activate, disable o policy', 400);
+  if (action !== 'disable' && !PRESETS.includes(preset)) throw new McpConfigError('preset debe ser recommended, approve u off', 400);
+  if (ids !== null && (!Array.isArray(ids) || ids.length > 500 || ids.some((x) => typeof x !== 'string'))) throw new McpConfigError('ids debe ser una lista de conectores', 400);
+  const all = listMcp(db);
+  const chosen = ids === null ? all : all.filter((c) => ids.includes(c.id));
+  if (ids !== null && chosen.length !== new Set(ids).size) throw new McpConfigError('Alguno de los conectores indicados no existe', 404);
+  if (action === 'activate' && !mcpEnabled()) throw new McpConfigError('Los conectores MCP están desactivados en este servidor', 409);
+  const results = [];
+  for (const c of chosen) {
+    const r = { id: c.id, name: c.name, ok: true };
+    try {
+      if (action === 'disable') {
+        if (c.enabled) setMcpEnabled(db, c.id, false, actor);
+      } else {
+        // Sin revisar (o con el comando cambiado desde la revisión): hay que arrancarlo y ver qué ofrece antes de activarlo.
+        if (action === 'activate' && !isNative(c) && !isPinned(c)) await discover(db, vault, c.id, { actor });
+        const unknown = toolsOf(db, c.id).filter((t) => !t.read_only && (action === 'activate' ? t.policy === 'off' : true) && preset === 'recommended' && recommendedPolicy(t) === 'allow');
+        if (unknown.length && !confirm) throw new McpConfigError(`Hay ${unknown.length} herramientas que parecen de consulta pero no lo declaran: confirma que quieres que los agentes las usen solos (confirm: true)`, 409);
+        Object.assign(r, setAllToolPolicies(db, c.id, preset, { onlyOff: action === 'activate', actor }));
+        if (action === 'activate') {
+          if (!toolsOf(db, c.id).length) throw new McpConfigError('No ofrece ninguna herramienta', 409);
+          if (!getMcp(db, c.id).enabled) setMcpEnabled(db, c.id, true, actor);
+        }
+      }
+    } catch (err) {
+      r.ok = false;
+      r.error = String(err.message).slice(0, 300);
+    }
+    r.enabled = !!getMcp(db, c.id).enabled;
+    results.push(r);
+  }
+  return { results, done: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length };
+}
+
 // ------------------------------------------------------------------ conectores de la cuenta de Claude Code
 
 /**

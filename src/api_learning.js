@@ -6,6 +6,7 @@ import { KINDS, createMemory, publicMemory, retrieve, sanitize } from './memory.
 import { listSkills, setDeclaredSkills } from './skills.js';
 import { retireAgent } from './subagents.js';
 import { stats } from './stats.js';
+import { billingView } from './billing.js';
 
 /**
  * Rutas de memoria, grafo, estadisticas, auditoria, habilidades, subagentes y veredictos.
@@ -25,7 +26,8 @@ export async function learningApi({ db, req, res, url, user, parts, env, h, acce
     return true;
   }
   if (resource === 'stats' && req.method === 'GET') {
-    h.send(res, 200, stats(db, { projectId: q('project_id'), env, restricted: !access.admin }));
+    // Con suscripción, el panel enseña el uso del plan en lugar de dólares.
+    h.send(res, 200, { ...stats(db, { projectId: q('project_id'), env, restricted: !access.admin }), billing: billingView(env) });
     return true;
   }
   if (resource === 'events' && req.method === 'GET') {

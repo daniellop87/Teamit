@@ -358,7 +358,8 @@ async function runTurn(db, runtime, conversationId, message, env, vault) {
         db, runtime, env, agent: manager, projectId: conv.project_id,
         text: buildChatPrompt({ db, conv, history, message, catalog, results, canQuery, native }),
         runId: `chat-${conversationId}-${Date.now()}`,
-        maxUsd: Number(env.TEAMIT_CHAT_CALL_MAX_USD ?? 1),
+        // Solo con pago por uso (con suscripción no hay topes en dólares). Es un freno de emergencia, no un presupuesto.
+        maxUsd: Number(env.TEAMIT_CHAT_CALL_MAX_USD ?? 3),
         model: env.TEAMIT_CHAT_MODEL ?? null,
         mcp: native,
         record: (u) => {

@@ -187,7 +187,7 @@ test('claudeRuntime pasa modelo, esfuerzo, tope de gasto y herramientas, y lee t
     assert.equal(flag('--model'), 'sonnet');
     assert.equal(flag('--effort'), 'medium');
     assert.equal(flag('--max-budget-usd'), '0.5000');
-    assert.equal(flag('--output-format'), 'json');
+    assert.equal(flag('--output-format'), 'stream-json', 'siempre en modo stream: ahí cuenta Claude Code el uso del plan');
     assert.equal(flag('--allowedTools'), 'WebSearch');
     assert.equal(flag('--permission-mode'), 'plan');
     assert.equal(res.cost_usd, 0.0123);

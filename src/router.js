@@ -7,6 +7,8 @@
  * complejidad se usa, y si el nivel actual falla de forma sostenida se escala.
  */
 
+import { billingMode, planLeft } from './billing.js';
+
 export const TIERS = ['haiku', 'sonnet', 'opus'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 // Solo los modelos que admiten --effort reciben la opcion.
@@ -138,6 +140,8 @@ export function monthSpend(db, { agentId = null, projectId = null } = {}, now = 
  * Devuelve { limited, remaining, ratio, scope }. Sin ningun limite configurado: limited = false.
  */
 export function budgetStatus(db, agent, projectId, env = process.env, now = Date.now()) {
+  // Con una suscripción de Claude no se gasta dinero por llamada: los presupuestos en dólares no aplican (manda el uso del plan).
+  if (billingMode(env) === 'subscription') return { limited: false, remaining: Infinity, ratio: 1, scope: null };
   const scopes = [];
   const push = (scope, limit, spent) => {
     if (limit === null || limit === undefined) return;
@@ -200,6 +204,12 @@ export function route(db, { agent, ticket, projectId, hasReports = false, commen
       if (budget.ratio < 0.05 && tierIdx > 0) { tierIdx = 0; effort = 'low'; reasons.push(`presupuesto casi agotado (${budget.scope}): nivel minimo`); }
       else if (budget.ratio < 0.2 && tierIdx > 1) { tierIdx = 1; if (EFFORTS.indexOf(effort) > 1) effort = 'medium'; reasons.push(`presupuesto bajo (${budget.scope}): limitado a sonnet`); }
     }
+  }
+  // Con suscripción, lo que escasea es el uso del plan: cuando queda poco, el reparto automático ahorra (un modelo fijado se respeta).
+  const left = billingMode(env) === 'subscription' ? planLeft() : null;
+  if (left && tierIdx !== null) {
+    if (left.ratio < 0.05 && tierIdx > 0) { tierIdx = 0; effort = 'low'; reasons.push(`plan de Claude casi agotado (${left.window}): nivel minimo`); }
+    else if (left.ratio < 0.2 && tierIdx > 1) { tierIdx = 1; if (EFFORTS.indexOf(effort) > 1) effort = 'medium'; reasons.push(`queda poco uso del plan de Claude (${left.window}): limitado a sonnet`); }
   }
   const tier = tierIdx === null ? agent.model : TIERS[tierIdx];
   const runCap = Number(env.TEAMIT_RUN_MAX_USD ?? 1);

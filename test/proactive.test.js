@@ -221,7 +221,8 @@ test('lo que recibe Claude Code de verdad: configuración estricta, solo lo perm
   assert.ok(!t.args.includes('--tools'));
   const plain = JSON.parse((await claudeRuntime('hola', { system_prompt: 's' }, { permissionMode: 'plan', project: { workdir: '.teamit-review' } })).text);
   assert.equal(plain.args[plain.args.indexOf('--permission-mode') + 1], 'plan');
-  assert.ok(!plain.args.includes('--mcp-config') && !plain.args.includes('--strict-mcp-config'));
+  assert.ok(!plain.args.includes('--mcp-config'));
+  assert.ok(plain.args.includes('--strict-mcp-config'), 'sin conectores que usar, los de la cuenta de Claude Code no se cargan (solo ocuparían contexto)');
 });
 
 test('en Windows se encuentra el Claude Code real aunque esté instalado con npm (un .cmd no se puede ejecutar directamente)', () => {

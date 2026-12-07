@@ -2,7 +2,8 @@ import { join } from 'node:path';
 import { publicCandidate, scanDesktop } from './mcp/desktop.js';
 import { discoverAccount, scanClaudeCode } from './mcp/claudecode.js';
 import {
-  McpConfigError, autoWrite, discoverTools, getMcp, listMcp, mcpEnabled, publicMcp, registerMcp, setAutoWrite, setMcpEnabled, setToolPolicy, storeSecrets, syncNative,
+  McpConfigError, autoWrite, bulkConnectors, discoverTools, getMcp, listMcp, mcpEnabled, publicMcp, recommendedPolicy, registerMcp, setAllToolPolicies, setAutoWrite, setMcpEnabled,
+  setToolPolicy, storeSecrets, syncNative,
 } from './mcp/registry.js';
 import { projectWorkdir } from './runner.js';
 import { AGENT_SANDBOX_DIR } from './agentcall.js';
@@ -10,6 +11,8 @@ import { AGENT_SANDBOX_DIR } from './agentcall.js';
 /**
  * Administración de los conectores MCP (los de Claude Desktop). Solo administradores: registrar uno es poder
  * ejecutar un programa en este equipo. Devuelve true si atendió la petición.
+ *   POST /api/mcp/bulk         { action: activate|disable|policy, ids?, preset?, confirm? }  varios conectores a la vez
+ *   PUT  /api/mcp/:id/tools    { preset: recommended|approve|off, only_off?, confirm? }      todas sus herramientas
  */
 export async function mcpApi({ db, vault, req, res, user, parts, h, access }) {
   const [resource, id, sub, subId] = parts;
@@ -121,6 +124,24 @@ export async function mcpApi({ db, vault, req, res, user, parts, h, access }) {
     const [r] = storeSecrets(vault, connector, { [b.env]: b.value }, actor);
     if (!r.stored) throw new h.HttpError(400, r.reason);
     send(201, { stored: true, name: r.name, connector: publicMcp(db, connector, vault) });
+    return true;
+  }
+
+  // Varios conectores a la vez: activarlos todos con la clasificación recomendada, desactivarlos o reclasificarlos.
+  if (id === 'bulk' && !sub && req.method === 'POST') {
+    const b = await h.readJson(req);
+    const r = await bulkConnectors(db, vault, { ids: Array.isArray(b.ids) ? b.ids : null, action: b.action, preset: b.preset ?? 'recommended', confirm: b.confirm === true, actor });
+    send(200, { ...r, connectors: listMcp(db).map((c) => publicMcp(db, c, vault)) });
+    return true;
+  }
+
+  // Todas las herramientas de un conector de una vez.
+  if (id && sub === 'tools' && !subId && req.method === 'PUT') {
+    const b = await h.readJson(req);
+    const unknown = getMcp(db, id) && b.preset === 'recommended' ? publicMcp(db, getMcp(db, id), vault).tools.filter((t) => !t.read_only && recommendedPolicy(t) === 'allow') : [];
+    if (unknown.length && b.confirm !== true) throw new h.HttpError(409, `Hay ${unknown.length} herramientas que parecen de consulta pero no lo declaran: confirma que quieres que los agentes las usen solos (confirm: true)`);
+    const summary = setAllToolPolicies(db, id, b.preset, { onlyOff: b.only_off === true, actor });
+    send(200, { ...summary, connector: publicMcp(db, getMcp(db, id), vault) });
     return true;
   }
 

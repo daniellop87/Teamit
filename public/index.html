@@ -331,6 +331,9 @@
   /* Herramientas de Claude Desktop (MCP) */
   .mcp-card { border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-top: 12px; display: grid; gap: 10px; background: var(--panel); }
   .mcp-card.off { background: var(--soft); }
+  .mcp-bulk { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); }
+  .mcp-bulk select { width: auto; max-width: 100%; } .mcp-pick { display: flex; gap: 6px; align-items: center; font-weight: 600; } .mcp-pick input { width: auto; }
+  .plan-usage { display: grid; gap: 4px; margin-top: 8px; }
   .mcp-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; } .mcp-head b { font-size: 15px; } .mcp-head .grow { flex: 1; }
   .status { font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: var(--soft); color: var(--muted); }
   .status.ok { background: color-mix(in srgb, var(--ok) 15%, var(--panel)); color: var(--ok); }
@@ -676,6 +679,18 @@
           <div class="row" style="margin-top:0"><button id="mcpScan">Buscar en Claude Desktop y Claude Code</button><button class="secondary" id="mcpAccount">Conectores de mi cuenta de Claude</button><button class="secondary" id="mcpAdd">Añadir a mano</button></div>
           <div class="err" id="mcpError"></div>
           <div id="mcpCandidates"></div>
+          <div class="mcp-bulk" id="mcpBulk" hidden>
+            <label class="mcp-pick"><input type="checkbox" id="mcpPickAll" aria-label="Seleccionar todos los conectores"><span id="mcpPickCount">Todos</span></label>
+            <button id="mcpBulkOn" title="Activa los conectores y clasifica sus herramientas: las de consulta las usan solos; las demás quedan como cambio y piden aprobación">Activar todo</button>
+            <button class="secondary" id="mcpBulkOff">Desactivar</button>
+            <select id="mcpBulkPolicy" aria-label="Clasificar todas las herramientas de los conectores elegidos">
+              <option value="">Clasificar sus herramientas…</option>
+              <option value="recommended">Lo recomendado: consultas solos, el resto pide aprobación</option>
+              <option value="approve">Todo como cambio: siempre pide aprobación</option>
+              <option value="off">No usar ninguna</option>
+            </select>
+            <small class="muted" id="mcpBulkNote"></small>
+          </div>
           <div id="mcpList"></div>
         </section>
         <section>
@@ -786,6 +801,7 @@ function showAgent(id) {
       meta('Estado', el('span', { style: 'display:flex;align-items:center;gap:6px' }, el('span', { class: 'dot' + (w.busy ? ' on' : '') }), w.busy ? 'Trabajando ahora' : 'Disponible')),
       meta('Departamento', DEPT[a.department] || a.department),
       meta('Depende de', boss ? el('a', { href: '#', onclick: (e) => { e.preventDefault(); showAgent(boss.id); } }, boss.name) : 'Nadie: dirige el equipo'),
+      meta('Modelo de IA', modelLabel(a) + (a.effort ? ' · esfuerzo ' + a.effort : '')),
       ...(a.budget_usd_month != null ? [meta('Presupuesto', a.budget_usd_month + ' USD al mes')] : []),
       ...(a.kind === 'expert' ? [meta('Tecnología', a.technology || '—')] : []),
       ...(a.kind === 'sub' ? [meta('Tipo', 'Subagente temporal')] : [])),
@@ -1005,18 +1021,34 @@ const num = (v) => (String(v).trim() === '' ? null : Number(v));
 const skillsText = (a) => a.skills.filter((x) => x.source === 'declared').map((x) => x.skill + ':' + Number(x.level).toFixed(2)).join('\n');
 const parseSkills = (t) => t.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const [skill, lv] = l.split(':'); return lv !== undefined && lv.trim() !== '' && !isNaN(Number(lv)) ? { skill: skill.trim(), level: Number(lv) } : skill.trim(); });
 const learnedHint = (a) => { const l = a.skills.filter((x) => x.source === 'learned'); return 'Una por línea, opcionalmente con nivel 0-1 (ej. vpn:0.8). ' + (l.length ? 'Aprendidas por el sistema: ' + l.map((x) => x.skill + ' ' + x.level.toFixed(2)).join(', ') + '.' : ''); };
-const tuningFields = [
-  { name: 'model_mode', label: 'Elección de modelo', type: 'select', options: [['auto', 'Automática (barato si basta, potente si hace falta)'], ['fixed', 'Fijar un modelo']] },
-  { name: 'model', label: 'Modelo fijo (solo si lo fijas)', hint: 'Ej.: haiku, sonnet, opus o un identificador completo.' },
-  { name: 'effort', label: 'Esfuerzo', type: 'select', options: EFFORT_OPTS },
-  { name: 'budget_usd_month', label: 'Presupuesto mensual (USD, vacío = sin límite)', hint: 'Cuenta también lo que gasten sus subagentes.' },
+// Modelo de IA de cada agente: automático (calidad con el menor consumo) o uno concreto.
+const MODEL_CHOICES = [
+  ['auto', 'Automático (recomendado): el más ligero que resuelve bien cada tarea, y sube solo cuando hace falta'],
+  ['haiku', 'Haiku: el más rápido y el que menos consume. Tareas sencillas y repetitivas'],
+  ['sonnet', 'Sonnet: equilibrado. El trabajo del día a día'],
+  ['opus', 'Opus: máxima calidad. Diseño, incidentes y decisiones difíciles (consume más)'],
+  ['other', 'Otro modelo (escribe su identificador)'],
 ];
-const tuningBody = (b) => ({ model_mode: b.model_mode, model: b.model.trim() || null, effort: b.effort || null, budget_usd_month: num(b.budget_usd_month) });
+const modelChoice = (a) => (a.model_mode !== 'fixed' || !a.model ? 'auto' : ['haiku', 'sonnet', 'opus'].includes(a.model) ? a.model : 'other');
+const modelLabel = (a) => (a.model_mode === 'fixed' && a.model ? a.model : 'automático');
+const tuningValues = (a) => ({ model_choice: modelChoice(a), model: modelChoice(a) === 'other' ? a.model : '' });
+const tuningFields = [
+  { name: 'model_choice', label: 'Modelo de IA', type: 'select', options: MODEL_CHOICES, hint: 'En automático, Teamit elige según la dificultad de cada tarea y aprende de tus valoraciones: si un modelo más ligero acierta, lo usa; si falla, sube. Fijar uno vale también para sus conversaciones.' },
+  { name: 'model', label: 'Identificador del modelo (solo con «Otro modelo»)', hint: 'El nombre que acepta Claude Code con --model.' },
+  { name: 'effort', label: 'Esfuerzo', type: 'select', options: EFFORT_OPTS },
+  { name: 'budget_usd_month', label: 'Presupuesto mensual (USD, vacío = sin límite)', hint: 'Solo con pago por uso; con suscripción no se aplica. Cuenta también lo que gasten sus subagentes.' },
+];
+const tuningBody = (b) => {
+  const custom = b.model.trim();
+  if (b.model_choice === 'other' && !custom) throw new Error('Escribe el identificador del modelo o elige otra opción');
+  const fixed = b.model_choice === 'other' ? custom : b.model_choice === 'auto' ? null : b.model_choice;
+  return { model_mode: fixed ? 'fixed' : 'auto', model: fixed, effort: b.effort || null, budget_usd_month: num(b.budget_usd_month) };
+};
 
 function editAgent(a) {
   const isRoot = a.manager_id === null;
   if (a.kind === 'expert') {
-    return openEditor({ title: 'Experto: ' + a.name, values: { ...a, sources: a.sources.map((x) => x.url).join('\n'), skills: skillsText(a), budget_usd_month: a.budget_usd_month ?? '', effort: a.effort ?? '', model: a.model ?? '' },
+    return openEditor({ title: 'Experto: ' + a.name, values: { ...a, sources: a.sources.map((x) => x.url).join('\n'), skills: skillsText(a), budget_usd_month: a.budget_usd_month ?? '', effort: a.effort ?? '', ...tuningValues(a) },
       fields: [{ name: 'name', label: 'Nombre' }, { name: 'technology', label: 'Tecnología' },
         { name: 'sources', label: 'Fuentes oficiales (una URL https por línea)', type: 'textarea', hint: 'Es lo único que el experto puede leer en la web.' },
         { name: 'web_search', label: 'Puede además buscar en la web', type: 'checkbox' },
@@ -1025,7 +1057,7 @@ function editAgent(a) {
       onSave: (b) => api('experts/' + a.id, { method: 'PATCH', body: { name: b.name, technology: b.technology, web_search: b.web_search, manager_id: b.manager_id, skills: parseSkills(b.skills), ...tuningBody(b), sources: b.sources.split('\n').map((x) => x.trim()).filter(Boolean) } }),
       onDelete: () => api('experts/' + a.id, { method: 'DELETE' }) });
   }
-  openEditor({ title: (a.kind === 'sub' ? 'Subagente: ' : 'Agente: ') + a.name, values: { ...a, skills: skillsText(a), budget_usd_month: a.budget_usd_month ?? '', effort: a.effort ?? '', model: a.model ?? '' },
+  openEditor({ title: (a.kind === 'sub' ? 'Subagente: ' : 'Agente: ') + a.name, values: { ...a, skills: skillsText(a), budget_usd_month: a.budget_usd_month ?? '', effort: a.effort ?? '', ...tuningValues(a) },
     fields: [{ name: 'name', label: 'Nombre' }, { name: 'title', label: 'Cargo' },
       { name: 'department', label: 'Departamento', type: 'select', options: DEPT_OPTS },
       ...(isRoot ? [] : [{ name: 'manager_id', label: 'Responsable', type: 'select', options: managerOptions(a.id) }]),
@@ -1035,7 +1067,7 @@ function editAgent(a) {
     deleteLabel: a.kind === 'sub' ? 'Retirar' : 'Borrar',
     onDelete: isRoot ? null : a.kind === 'sub' ? () => api('agents/' + a.id + '/retire', { method: 'POST' }) : () => api('agents/' + a.id, { method: 'DELETE' }) });
 }
-$('#newAgent').addEventListener('click', () => openEditor({ title: 'Nuevo agente', values: { department: 'infraestructura', manager_id: 'it-manager', model_mode: 'auto', effort: '', budget_usd_month: '', model: '' },
+$('#newAgent').addEventListener('click', () => openEditor({ title: 'Nuevo agente', values: { department: 'infraestructura', manager_id: 'it-manager', model_choice: 'auto', effort: '', budget_usd_month: '', model: '' },
   fields: [{ name: 'name', label: 'Nombre' }, { name: 'title', label: 'Cargo' },
     { name: 'department', label: 'Departamento', type: 'select', options: DEPT_OPTS },
     { name: 'manager_id', label: 'Responsable', type: 'select', options: managerOptions(null) },
@@ -1086,9 +1118,23 @@ async function saveSystem(body) {
     if (r.restarting) await waitRestart(); else { toast(r.note); renderSystem().catch(() => {}); }
   } catch (e) { toast(e.message, 'bad'); }
 }
+// Uso del plan de Claude (suscripción): una barra por ventana, con cuándo se renueva.
+function planUsage(b) {
+  const box = el('div', { class: 'plan-usage' });
+  if (b.hold) box.append(el('div', { class: 'banner' }, b.hold.message.charAt(0).toUpperCase() + b.hold.message.slice(1) + '. Hasta entonces el equipo espera.'));
+  const u = b.usage;
+  if (!u || !u.windows.length) { box.append(el('div', { class: 'muted' }, 'Uso del plan: se sabrá en cuanto un agente haga su primera llamada.')); return box; }
+  for (const w of u.windows) {
+    const pct = w.utilization == null ? null : Math.round(w.utilization * 100);
+    const when = w.resets_at ? ' · se renueva ' + new Date(w.resets_at).toLocaleString('es-ES', { weekday: 'long', hour: '2-digit', minute: '2-digit' }) : '';
+    box.append(el('div', {}, w.name.charAt(0).toUpperCase() + w.name.slice(1) + ': ', el('b', {}, pct == null ? (w.status === 'rejected' ? 'agotada' : 'disponible') : pct + ' % usado'), when, pct == null ? '' : bar(pct, 100)));
+  }
+  box.append(el('small', { class: 'muted' }, 'Según Claude Code, ' + new Date(u.at).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + (u.overage ? ' · usando uso adicional' : '') + '.'));
+  return box;
+}
 async function renderSystem() {
   if (!me || me.role !== 'admin') return;
-  let s; try { s = await api('system'); } catch { $('#appSettingsBox').hidden = true; return; }
+  let s; try { s = await api('system', { headers: { 'x-fresh': '1' } }); } catch { $('#appSettingsBox').hidden = true; return; }
   $('#appSettingsBox').hidden = false;
   const lock = (k) => !s.can_save || s.locked.includes(k);
   let runtime = s.settings.runtime === 'claude' ? 'claude' : 'mock';
@@ -1101,6 +1147,23 @@ async function renderSystem() {
   const c = s.claude;
   const claudeLine = !c ? '' : c.found ? 'Claude Code está instalado en este equipo (' + c.version + ').' : 'No encuentro Claude Code en este equipo: instálalo, ábrelo una vez para iniciar sesión y vuelve aquí.';
   const budget = el('input', { type: 'number', min: '0', step: '1', placeholder: 'Sin límite', value: s.settings.budget_usd_month ?? '', disabled: lock('budget_usd_month'), ariaLabel: 'Presupuesto mensual en dólares' });
+  // Suscripción o pago por uso: con suscripción no hay dinero que limitar, solo el uso del plan.
+  const b = s.billing || { mode: 'api', known: false };
+  const billing = el('select', { disabled: lock('billing'), ariaLabel: 'Cómo usas Claude' },
+    ...[['auto', 'Detectarlo solo (recomendado)'], ['subscription', 'Suscripción de Claude (Pro, Max, Team…)'], ['api', 'Pago por uso (clave de API)']].map(([v, t]) => el('option', { value: v, selected: (s.settings.billing || 'auto') === v }, t)));
+  const subscription = () => (billing.value === 'auto' ? b.mode === 'subscription' : billing.value === 'subscription');
+  const budgetBox = el('label', {}, el('b', {}, 'Presupuesto mensual de todo el equipo (USD)'), el('div', { class: 'muted', style: 'margin:2px 0 6px' }, 'Al agotarse, los agentes dejan de trabajar hasta el mes siguiente. Vacío = sin límite.'), budget);
+  const billingNote = el('div', { class: 'muted', style: 'margin:6px 0 0' });
+  const paintBilling = () => {
+    budgetBox.hidden = subscription();
+    const auth = b.auth && b.auth.logged_in === false ? ' Claude Code no tiene la sesión iniciada: abre una terminal, ejecuta «claude» y entra con /login.' : '';
+    billingNote.style.color = auth ? 'var(--bad)' : '';
+    billingNote.textContent = (subscription()
+      ? 'Con suscripción no se ponen topes en dólares: lo que cuenta es el uso de tu plan, que vigila Claude Code. Si se agota, el equipo espera a que se renueve.'
+      : 'Con pago por uso mandan los presupuestos en dólares (el del equipo, los de cada proyecto y los de cada agente).')
+      + (billing.value === 'auto' ? (b.known ? ' Detectado por ' + b.source + '.' : ' Todavía no se sabe qué usa este equipo: se sabrá en la primera llamada a Claude Code.') : '') + auth;
+  };
+  billing.addEventListener('change', paintBilling); paintBilling();
   const auto = el('input', { type: 'checkbox', checked: s.settings.autorun, disabled: lock('autorun'), style: 'width:auto' });
   const lockedNote = s.locked.length && s.can_save ? el('p', { class: 'muted', style: 'margin:0' }, 'Lo que aparece desactivado está fijado al arrancar con una variable de entorno.') : null;
   $('#appSettings').replaceChildren(
@@ -1108,7 +1171,8 @@ async function renderSystem() {
       choice('mock', 'Demostración', 'Respuestas de ejemplo para ver cómo funciona. No gasta nada.'),
       choice('claude', 'Reales, con Claude Code', 'Los agentes razonan y trabajan de verdad con la sesión de Claude Code de este equipo.')),
       el('p', { class: 'muted', style: 'margin:6px 0 0' + (c && !c.found ? ';color:var(--bad)' : '') }, claudeLine)),
-    el('label', {}, el('b', {}, 'Presupuesto mensual de todo el equipo (USD)'), el('div', { class: 'muted', style: 'margin:2px 0 6px' }, 'Al agotarse, los agentes dejan de trabajar hasta el mes siguiente. Vacío = sin límite.'), budget),
+    el('div', {}, el('label', {}, el('b', {}, 'Cómo usas Claude'), el('div', { style: 'margin-top:6px' }, billing)), billingNote, ...(b.mode === 'subscription' ? [planUsage(b)] : [])),
+    budgetBox,
     el('label', { style: 'display:flex;gap:8px;align-items:center' }, auto, el('span', {}, 'Los agentes empiezan solos los tickets que tienen pendientes')),
     ...(lockedNote ? [lockedNote] : []),
     el('div', { class: 'row' },
@@ -1117,7 +1181,8 @@ async function renderSystem() {
         if (!lock('runtime')) body.runtime = runtime;
         if (!lock('budget_usd_month')) body.budget_usd_month = budget.value === '' ? null : Number(budget.value);
         if (!lock('autorun')) body.autorun = auto.checked;
-        if (body.runtime === 'claude' && s.settings.runtime !== 'claude' && body.budget_usd_month == null && !confirm('Vas a activar los agentes reales sin presupuesto mensual: trabajarán (y gastarán) sin límite. ¿Continuar?')) return;
+        if (!lock('billing')) body.billing = billing.value;
+        if (!subscription() && body.runtime === 'claude' && s.settings.runtime !== 'claude' && body.budget_usd_month == null && !confirm('Vas a activar los agentes reales con pago por uso y sin presupuesto mensual: trabajarán (y gastarán) sin límite. ¿Continuar?')) return;
         saveSystem(body);
       } }, s.supervised ? 'Guardar y reiniciar' : 'Guardar')] : []),
       ...(s.supervised ? [el('button', { class: 'secondary', onclick: async () => { try { await api('system/restart', { method: 'POST' }); await waitRestart(); } catch (e) { toast(e.message, 'bad'); } } }, 'Reiniciar Teamit')] : [])),
@@ -1684,12 +1749,15 @@ function bar(spent, limit) {
 async function renderStats() {
   const st = await api('stats?project_id=' + projectId); const box = $('#stats'); box.replaceChildren();
   const q = st.quality;
-  box.append(el('p', {}, 'Este mes (' + (projects.find((p) => p.id === projectId) || {}).name + '): ', el('b', {}, usd(st.cost_usd)), ' · ' + st.runs + ' ejecuciones (' + st.failed + ' fallidas) · ' + (st.input_tokens + st.output_tokens).toLocaleString() + ' tokens · coste medio ' + usd(st.avg_cost_per_run),
+  // Con suscripción lo que importa es el uso del plan; los dólares solo son el equivalente a precio de API.
+  const plan = st.billing && st.billing.mode === 'subscription';
+  if (plan) box.append(el('h3', { style: 'margin:0 0 6px' }, 'Uso de tu suscripción de Claude'), planUsage(st.billing));
+  box.append(el('p', {}, 'Este mes (' + (projects.find((p) => p.id === projectId) || {}).name + '): ', el('b', {}, plan ? (st.input_tokens + st.output_tokens).toLocaleString() + ' tokens' : usd(st.cost_usd)), ' · ' + st.runs + ' ejecuciones (' + st.failed + ' fallidas)' + (plan ? ' · equivaldría a ' + usd(st.cost_usd) + ' a precio de API' : ' · ' + (st.input_tokens + st.output_tokens).toLocaleString() + ' tokens · coste medio ' + usd(st.avg_cost_per_run)),
     ' · valoradas ' + q.rated + ': ' + q.good + ' aprobadas, ' + q.bad + ' devueltas'));
-  if (st.by_model.length) box.append(el('p', {}, 'Modelos usados: ' + st.by_model.map((m) => m.model + ' ' + m.runs + ' (' + usd(m.cost_usd) + (m.good + m.bad ? ', ' + m.good + '/' + (m.good + m.bad) + ' bien' : '') + ')').join(' · ')));
+  if (st.by_model.length) box.append(el('p', {}, 'Modelos usados: ' + st.by_model.map((m) => m.model + ' ' + m.runs + ' (' + (plan ? '' : usd(m.cost_usd) + (m.good + m.bad ? ', ' : '')) + (m.good + m.bad ? m.good + '/' + (m.good + m.bad) + ' bien' : plan ? 'sin valorar' : '') + ')').join(' · ')));
   const pr = projects.find((x) => x.id === projectId), spent = (st.by_project.find((x) => x.project_id === projectId) || {}).cost_usd || 0;
-  if (pr && pr.budget_usd_month != null) box.append(el('div', {}, 'Presupuesto del proyecto: ' + usd(spent) + ' de ' + usd(pr.budget_usd_month), bar(spent, pr.budget_usd_month || 0.0001)));
-  for (const a of st.by_agent.filter((x) => x.budget_usd_month != null)) box.append(el('div', {}, a.name + ': ' + usd(a.cost_usd) + ' de ' + usd(a.budget_usd_month), bar(a.cost_usd, a.budget_usd_month || 0.0001)));
+  if (!plan && pr && pr.budget_usd_month != null) box.append(el('div', {}, 'Presupuesto del proyecto: ' + usd(spent) + ' de ' + usd(pr.budget_usd_month), bar(spent, pr.budget_usd_month || 0.0001)));
+  if (!plan) for (const a of st.by_agent.filter((x) => x.budget_usd_month != null)) box.append(el('div', {}, a.name + ': ' + usd(a.cost_usd) + ' de ' + usd(a.budget_usd_month), bar(a.cost_usd, a.budget_usd_month || 0.0001)));
   box.append(el('p', { style: 'color:var(--muted)' }, 'Memoria: ' + st.memory.active + ' recuerdos activos, ' + st.memory.archived + ' archivados' + (st.subagents ? ' · Subagentes activos: ' + st.subagents.active : '') + ' · Consultas entre agentes pendientes: ' + st.pending_consultas + ' · Proyectos pendientes de auditar: ' + st.audits.pending + ' · Riesgos altos/críticos abiertos: ' + st.audits.open_critical + ' · Aprobaciones pendientes: ' + st.approvals.pending + ' · SLA vencidos: ' + st.sla.overdue + ' (vencen en 24 h: ' + st.sla.due_soon + ')'));
 }
 async function renderEvents() {
@@ -2077,7 +2145,10 @@ async function renderHome() {
 // ---- Herramientas de Claude Desktop (MCP): importar, revisar y activar
 const POLICY_LABEL = { off: 'No usar', allow: 'Consulta: la usan solos', approve: 'Cambio: pide aprobación' };
 let mcpAutoWrite = false;
-const LOOKS_READ = /(^|_)(search|list|get|read|find|fetch|query|view|show|lookup|describe|count|check|availability)(_|$)/i;
+// La misma regla que aplica el servidor al clasificar en masa: verbo de consulta y ninguno de cambio. Ante la duda, cambio.
+const LOOKS_READ = /(^|[_-])(search|list|get|read|find|fetch|query|view|show|lookup|describe|count|check|availability|status|whoami)([_-]|$)/i;
+const LOOKS_WRITE = /(^|[_-])(create|update|delete|remove|send|write|set|add|modify|move|copy|rename|trash|untrash|post|reply|forward|upload|respond|batch|edit|patch|put|insert|drop|run|execute|exec|start|stop|restart|approve|reject|assign|close|open|archive|merge|share|unshare|certify|uncertify|generate|import|export|sync|reset|enable|disable|invite|kick|ban|pay|buy|order|cancel|schedule)([_-]|$)/i;
+const looksRead = (t) => !t.destructive && (t.read_only || (LOOKS_READ.test(t.name) && !LOOKS_WRITE.test(t.name)));
 const mcpFail = (e) => { $('#mcpError').textContent = e.message; toast(e.message, 'bad'); };
 function mcpStatus(c) {
   if (c.enabled && c.pinned) return ['Activo', 'ok'];
@@ -2103,7 +2174,60 @@ async function renderMcp() {
   if (!st.vault) box.append(el('div', { class: 'banner' }, 'El Vault no está activo: las credenciales de las herramientas no se pueden guardar.'));
   if (!st.connectors.length) box.append(el('p', { class: 'muted' }, 'Todavía no hay ningún sistema conectado. Pulsa «Buscar en Claude Desktop y Claude Code» para importar lo que ya tienes, o «Conectores de mi cuenta de Claude» para usar los de claude.ai.'));
   for (const c of st.connectors) box.append(mcpCard(c));
+  mcpConnectors = st.connectors;
+  for (const id of [...mcpPicked]) if (!st.connectors.some((c) => c.id === id)) mcpPicked.delete(id);
+  paintMcpBulk();
 }
+// ---- Varios conectores a la vez: sin nada marcado, las acciones valen para todos.
+let mcpConnectors = [];
+const mcpPicked = new Set();
+function paintMcpBulk() {
+  const n = mcpConnectors.length, k = mcpPicked.size;
+  $('#mcpBulk').hidden = !n;
+  $('#mcpPickAll').checked = n > 0 && k === n; $('#mcpPickAll').indeterminate = k > 0 && k < n;
+  $('#mcpPickCount').textContent = k ? k + ' de ' + n + ' elegidos' : 'Todos (' + n + ')';
+  $('#mcpBulkOn').textContent = k ? 'Activar los elegidos' : 'Activar todo';
+  $('#mcpBulkOff').textContent = k ? 'Desactivar los elegidos' : 'Desactivar todo';
+  const on = mcpConnectors.filter((c) => c.enabled).length, tools = mcpConnectors.reduce((a, c) => a + c.tools.length, 0), used = mcpConnectors.reduce((a, c) => a + c.tools.filter((t) => t.policy !== 'off').length, 0);
+  $('#mcpBulkNote').textContent = on + ' de ' + n + ' activos · ' + used + ' de ' + tools + ' herramientas en uso';
+  document.querySelectorAll('.mcp-card input[data-pick]').forEach((i) => { i.checked = mcpPicked.has(i.dataset.pick); });
+}
+$('#mcpPickAll').addEventListener('change', (e) => { mcpPicked.clear(); if (e.target.checked) for (const c of mcpConnectors) mcpPicked.add(c.id); paintMcpBulk(); });
+async function mcpBulk(action, preset) {
+  const chosen = mcpPicked.size ? mcpConnectors.filter((c) => mcpPicked.has(c.id)) : mcpConnectors;
+  if (!chosen.length) return;
+  const names = chosen.length + (chosen.length === 1 ? ' conector' : ' conectores');
+  const body = { action, ...(mcpPicked.size ? { ids: chosen.map((c) => c.id) } : {}), ...(preset ? { preset } : {}) };
+  if (action === 'disable') { if (!confirm('Se desactivarán ' + names + ': los agentes dejarán de usarlos (su clasificación se conserva). ¿Continuar?')) return; }
+  else if (preset === 'off') { if (!confirm('Todas las herramientas de ' + names + ' quedarán en «No usar». ¿Continuar?')) return; }
+  else if (preset === 'approve') { if (!confirm('Todas las herramientas de ' + names + ' quedarán como «Cambio»: los agentes pedirán aprobación antes de usar cualquiera. ¿Continuar?')) return; }
+  else {
+    // Lo recomendado: las que solo consultan las usan solos. Para las que no lo declaran, decide el nombre, y eso hay que confirmarlo.
+    const pending = chosen.flatMap((c) => c.tools.filter((t) => action !== 'activate' || t.policy === 'off').map((t) => ({ c, t })));
+    const reads = pending.filter((x) => looksRead(x.t)), guessed = reads.filter((x) => !x.t.read_only);
+    const unlisted = action === 'activate' ? chosen.filter((c) => !c.pinned).length : 0;
+    const lines = [(action === 'activate' ? 'Se activarán ' : 'Se reclasificarán ') + names + '.', '',
+      '· ' + reads.length + ' herramientas como «Consulta»: los agentes las usan solos.',
+      '· ' + (pending.length - reads.length) + ' como «Cambio»: piden tu aprobación antes de hacer nada' + (mcpAutoWrite ? ' (ahora mismo NO la piden: tienes encendidos los cambios sin aprobación)' : '') + '.'];
+    if (action === 'activate') lines.push('· Lo que ya habías clasificado a mano se respeta.');
+    if (unlisted) lines.push('· ' + unlisted + ' sin revisar: se arrancarán en este equipo para ver qué herramientas ofrecen.');
+    if (guessed.length) lines.push('', guessed.length + ' de las consultas no declaran ser de solo lectura; se deduce de su nombre:', guessed.slice(0, 30).map((x) => x.t.name).join(', ') + (guessed.length > 30 ? '…' : ''));
+    lines.push('', '¿Continuar?');
+    if (!confirm(lines.join('\n'))) return;
+    body.confirm = true;
+  }
+  const btns = [$('#mcpBulkOn'), $('#mcpBulkOff'), $('#mcpBulkPolicy')]; btns.forEach((x) => { x.disabled = true; });
+  try {
+    const r = await api('mcp/bulk', { method: 'POST', body });
+    const bad = r.results.filter((x) => !x.ok);
+    toast(action === 'disable' ? r.done + ' desactivados' : action === 'activate' ? r.done + ' activados' + (bad.length ? ', ' + bad.length + ' con problemas' : '') : r.done + ' reclasificados', bad.length ? 'bad' : undefined);
+    $('#mcpError').textContent = bad.map((x) => x.name + ': ' + x.error).join(' · ');
+    mcpPicked.clear();
+  } catch (e) { mcpFail(e); } finally { btns.forEach((x) => { x.disabled = false; }); $('#mcpBulkPolicy').value = ''; await renderMcp(); }
+}
+$('#mcpBulkOn').addEventListener('click', () => mcpBulk('activate', 'recommended'));
+$('#mcpBulkOff').addEventListener('click', () => mcpBulk('disable'));
+$('#mcpBulkPolicy').addEventListener('change', (e) => { if (e.target.value) mcpBulk('policy', e.target.value); });
 function mcpCard(c) {
   const [label, kind] = mcpStatus(c);
   const run = async (btn, fn, busy) => { btn.disabled = true; const t = btn.textContent; btn.textContent = busy; try { await fn(); } catch (e) { mcpFail(e); } finally { btn.disabled = false; btn.textContent = t; await renderMcp(); } };
@@ -2115,13 +2239,16 @@ function mcpCard(c) {
   const del = el('button', { class: 'ghost', title: 'Quitar esta herramienta' }, 'Quitar');
   del.addEventListener('click', async () => { if (!confirm('¿Quitar «' + c.name + '»? Sus credenciales del Vault no se borran.')) return; try { await api('connectors/' + c.id, { method: 'DELETE' }); await renderMcp(); } catch (e) { mcpFail(e); } });
 
+  const pick = el('input', { type: 'checkbox', checked: mcpPicked.has(c.id), ariaLabel: 'Elegir ' + c.name, style: 'width:auto' });
+  pick.dataset.pick = c.id;
+  pick.addEventListener('change', () => { if (pick.checked) mcpPicked.add(c.id); else mcpPicked.delete(c.id); paintMcpBulk(); });
   const nodes = [
-    el('div', { class: 'mcp-head' }, el('b', {}, c.name), el('span', { class: 'tag' }, c.slug), el('span', { class: 'status ' + kind }, label), el('span', { class: 'grow' }),
+    el('div', { class: 'mcp-head' }, pick, el('b', {}, c.name), el('span', { class: 'tag' }, c.slug), el('span', { class: 'status ' + kind }, label), el('span', { class: 'grow' }),
       el('span', { class: 'tag' }, c.scope === 'shared' ? 'Todos los proyectos' : 'Solo un proyecto'), toggle, del),
   ];
   if (c.description) nodes.push(el('div', { class: 'muted' }, c.description));
   if (c.native) {
-    nodes.push(el('div', { class: 'muted' }, 'Lo usa Claude Code directamente con tu cuenta. Claude Code no dice qué herramientas cambian cosas: clasifícalas tú (las que no conozcas, déjalas en «No usar»).'));
+    nodes.push(el('div', { class: 'muted' }, 'Lo usa Claude Code directamente con tu cuenta. Claude Code no dice qué herramientas cambian cosas: clasifícalas una a una o todas de una vez (ante la duda, una herramienta se trata como cambio y pide aprobación).'));
   } else {
     nodes.push(el('details', {}, el('summary', {}, 'Qué ejecuta en este equipo'),
       el('div', { class: 'mcp-cmd', style: 'margin-top:6px' }, [c.command, ...c.args].join(' ')),
@@ -2140,15 +2267,20 @@ function mcpCard(c) {
     nodes.push(el('div', {}, el('strong', {}, 'Credenciales'), ...(missing.length ? [el('div', { class: 'muted' }, 'Se guardan cifradas en el Vault; Teamit nunca las muestra.')] : []), ...rows));
   }
 
-  const bulk = el('button', { class: 'secondary' }, 'Marcar como consulta las que parecen de consulta');
-  bulk.addEventListener('click', () => {
-    const names = c.tools.filter((t) => t.policy === 'off' && LOOKS_READ.test(t.name)).map((t) => t.name);
-    if (!names.length) { toast('No queda ninguna por marcar'); return; }
-    if (!confirm('Se marcarán como «Consulta» ' + names.length + ' herramientas cuyo nombre parece de solo lectura:\n\n' + names.slice(0, 25).join(', ') + (names.length > 25 ? '…' : '') + '\n\nLos agentes podrán usarlas solos. ¿Continuar?')) return;
-    run(bulk, async () => { for (const n of names) await api('mcp/' + c.id + '/tools/' + encodeURIComponent(n), { method: 'PUT', body: { policy: 'allow', confirm: true } }); toast(names.length + ' herramientas marcadas como consulta'); }, 'Marcando…');
+  // Todas las herramientas de este conector de una vez.
+  const bulk = el('select', { ariaLabel: 'Clasificar todas las herramientas de ' + c.name },
+    ...[['', 'Clasificarlas todas…'], ['recommended', 'Lo recomendado: consultas solos, el resto pide aprobación'], ['approve', 'Todas como cambio: siempre piden aprobación'], ['off', 'No usar ninguna']].map(([v, t]) => el('option', { value: v }, t)));
+  bulk.addEventListener('change', async () => {
+    const preset = bulk.value; bulk.value = '';
+    if (!preset) return;
+    const guessed = preset === 'recommended' ? c.tools.filter((t) => looksRead(t) && !t.read_only) : [];
+    if (guessed.length && !confirm(guessed.length + ' herramientas de «' + c.name + '» parecen de consulta por su nombre, pero no lo declaran:\n\n' + guessed.slice(0, 30).map((t) => t.name).join(', ') + (guessed.length > 30 ? '…' : '') + '\n\nLos agentes podrán usarlas solos. El resto quedará como «Cambio». ¿Continuar?')) return;
+    if (preset === 'off' && !confirm('Todas las herramientas de «' + c.name + '» quedarán en «No usar». ¿Continuar?')) return;
+    try { const r = await api('mcp/' + c.id + '/tools', { method: 'PUT', body: { preset, confirm: true } }); toast(r.allow + ' consultas · ' + r.approve + ' cambios · ' + r.off + ' sin usar'); } catch (e) { mcpFail(e); }
+    await renderMcp();
   });
-  nodes.push(el('div', { class: 'row', style: 'margin:0' }, c.native ? bulk : discover,
-    c.native ? el('small', { class: 'muted' }, c.tools.length + ' herramientas') :
+  nodes.push(el('div', { class: 'row', style: 'margin:0' }, ...(c.native ? [] : [discover]), ...(c.tools.length ? [bulk] : []),
+    c.native ? el('small', { class: 'muted' }, c.tools.filter((t) => t.policy !== 'off').length + ' de ' + c.tools.length + ' herramientas en uso') :
     c.last_discovery ? el('small', { class: 'muted' }, c.last_discovery.ok ? c.last_discovery.tools + ' herramientas · ' + new Date(c.last_discovery.at).toLocaleString() : 'Falló: ' + c.last_discovery.error) : el('small', { class: 'muted' }, 'Arranca la herramienta en este equipo para ver qué ofrece.')));
   if (c.last_discovery && !c.last_discovery.ok) nodes.push(el('div', { class: 'err' }, c.last_discovery.error));
 
@@ -2169,7 +2301,7 @@ function mcpCard(c) {
       });
       nodes.push(el('div', { class: 'mcp-tool' },
         el('div', {}, el('b', {}, t.name), c.native ? '' : el('small', {}, t.description || '(sin descripción)'),
-          el('div', { class: 'tags' }, c.native ? (LOOKS_READ.test(t.name) ? el('span', { class: 'tag ro' }, 'parece consulta') : el('span', { class: 'tag' }, 'sin clasificar'))
+          el('div', { class: 'tags' }, c.native ? (looksRead(t) ? el('span', { class: 'tag ro' }, 'parece consulta') : el('span', { class: 'tag' }, 'se trata como cambio'))
             : t.read_only ? el('span', { class: 'tag ro' }, 'solo lectura') : el('span', { class: 'tag rw' }, 'puede cambiar cosas'), t.destructive ? el('span', { class: 'tag del' }, 'destructiva: siempre pide aprobación') : '')), sel));
     }
   }

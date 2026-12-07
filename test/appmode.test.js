@@ -76,8 +76,19 @@ test('los ajustes se validan, se guardan en un fichero y una variable de entorno
   const r = applySettings(file, env);
   assert.deepEqual(r.locked, ['port'], 'el puerto viene del entorno: no se puede cambiar desde el panel');
   assert.deepEqual(env, { PORT: '4000', TEAMIT_RUNTIME: 'claude', TEAMIT_BUDGET_USD_MONTH: '40', TEAMIT_AUTORUN: '0' });
-  assert.deepEqual(effectiveSettings(env), { runtime: 'claude', port: 4000, budget_usd_month: 40, autorun: false });
-  assert.deepEqual(effectiveSettings({}), { runtime: 'mock', port: 3000, budget_usd_month: null, autorun: true });
+  assert.deepEqual(effectiveSettings(env), { runtime: 'claude', port: 4000, budget_usd_month: 40, autorun: false, billing: 'auto' });
+  assert.deepEqual(effectiveSettings({}), { runtime: 'mock', port: 3000, budget_usd_month: null, autorun: true, billing: 'auto' });
+
+  // Cómo se usa Claude: en automático no se fija nada (se le pregunta a Claude Code); elegido a mano, manda.
+  assert.throws(() => validateSettings({ billing: 'gratis' }), /subscription/);
+  writeSettingsFile(file, { billing: 'auto' });
+  const e3 = {};
+  applySettings(file, e3);
+  assert.deepEqual(e3, {}, 'automático no fija la variable');
+  writeSettingsFile(file, { billing: 'subscription' });
+  applySettings(file, e3);
+  assert.deepEqual(e3, { TEAMIT_BILLING: 'subscription' });
+  assert.equal(effectiveSettings(e3).billing, 'subscription');
 
   writeFileSync(file, '﻿{ "runtime": "mock" }'); // Windows escribe a veces la marca de orden de bytes
   assert.deepEqual(readSettingsFile(file), { runtime: 'mock' });

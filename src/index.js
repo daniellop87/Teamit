@@ -20,6 +20,7 @@ import { cleanupSandboxes, loadSandboxConfig } from './sandbox.js';
 import { execFile } from 'node:child_process';
 import { claudeCommand } from './claudebin.js';
 import { PORT_BUSY_CODE, applySettings, createClaudeProbe, superviseStdin } from './appmode.js';
+import { attachBillingStore, billingMode, probeAuth } from './billing.js';
 
 const dbPath = process.env.TEAMIT_DB ?? 'data/teamit.db';
 // Ajustes guardados desde el panel (data/ajustes.json). Una variable de entorno manda sobre el fichero.
@@ -118,11 +119,19 @@ if (autorun) {
   startHeartbeat(db, worker, Number(process.env.TEAMIT_HEARTBEAT_MS ?? 30_000));
   console.log('Trabajo automatico activado: los agentes empiezan solos los tickets que tienen asignados (TEAMIT_AUTORUN=0 lo desactiva).');
 }
+// Uso de Claude: lo aprendido en arranques anteriores (suscripción o pago por uso, y cuánto queda del plan).
+attachBillingStore(db);
 if (runtimeName === 'claude' && sandboxCfg.mode === 'none') {
   const bin = claudeCommand();
   execFile(bin.file, [...bin.args, '--version'], { timeout: 20_000, windowsHide: true }, (err, stdout) => {
     if (err) console.warn(`AVISO: no consigo arrancar Claude Code (${bin.file}): ${err.message}. Los agentes no podran trabajar. Instala Claude Code o indica su ruta con TEAMIT_CLAUDE_BIN.`);
     else console.log(`Claude Code: ${String(stdout).trim()} (${bin.file})`);
+  });
+  // Con qué cuenta está Claude Code: si es una suscripción, Teamit se guía por el uso del plan y no por dólares.
+  probeAuth().then((a) => {
+    if (!a.ok) return;
+    if (!a.logged_in) console.warn('AVISO: Claude Code no tiene la sesion iniciada en este equipo. Abre una terminal, ejecuta "claude" y entra con /login: hasta entonces los agentes no pueden trabajar.');
+    else console.log(`Uso de Claude: ${billingMode() === 'subscription' ? `suscripcion${a.plan ? ` (${a.plan})` : ''}: sin topes en dolares, manda el uso del plan` : 'pago por uso (API): mandan los presupuestos en dolares'}.`);
   });
 }
 
@@ -140,6 +149,7 @@ const server = createApp({
     setupToken,
     localToken: process.env.TEAMIT_LOCAL_TOKEN || null,
     probeClaude: createClaudeProbe(),
+    probeAuth: () => probeAuth(),
     // Se responde primero a quien lo pidió y después se sale: el lanzador vuelve a arrancar con los ajustes nuevos.
     restart: (code) => setTimeout(() => shutdown('reinicio', code), 300),
   },

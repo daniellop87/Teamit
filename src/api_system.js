@@ -1,5 +1,6 @@
 import { cookieHeader, createSession, createUser, publicUser } from './auth.js';
 import { logEvent } from './events.js';
+import { billingView } from './billing.js';
 import {
   RESTART_CODE, SETTING_KEYS, appVersion, effectiveSettings, isLoopback, readSettingsFile, sameToken, validateSettings, writeSettingsFile,
 } from './appmode.js';
@@ -80,6 +81,11 @@ export async function systemApi({ db, app, req, res, user, parts, env, h }) {
     locked: app?.locked ?? SETTING_KEYS,
     can_save: !!app?.settingsFile,
     claude: app?.probeClaude ? await app.probeClaude({ fresh: !!extra.fresh }) : null,
+    // Cómo se usa Claude aquí (suscripción o pago por uso) y, con suscripción, cuánto queda del plan.
+    billing: await (async () => {
+      if (extra.fresh && app?.probeAuth && effectiveSettings(env).runtime === 'claude') await app.probeAuth();
+      return billingView(env);
+    })(),
     ...extra,
   });
 
