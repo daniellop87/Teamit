@@ -1,0 +1,78 @@
+name: windows-app
+
+# Construye el instalador de Teamit para Windows, lo prueba de principio a fin en un Windows de verdad
+# y, cuando el cambio llega a main con una version nueva en package.json, lo publica como version descargable.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Version
+        id: version
+        shell: bash
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Construir el instalador
+        shell: powershell
+        run: .\install\windows\app\construir.ps1 -InstalarInnoSetup
+      - name: Construir una version posterior (solo para probar la actualizacion)
+        shell: powershell
+        run: .\install\windows\app\construir.ps1 -Version 99.0.0 -Salida build-nueva
+      - name: Probar el instalador (instalar, primer arranque, reinicio, actualizar, desinstalar, migrar)
+        shell: powershell
+        run: .\install\windows\app\probar-instalador.ps1 -Instalador build\TeamitSetup.exe -InstaladorNuevo build-nueva\TeamitSetup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TeamitSetup
+          path: |
+            build/TeamitSetup.exe
+            build/TeamitSetup.exe.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TeamitSetup
+          path: dist
+      - name: Publicar la version (solo si aun no existe)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "La version v$VERSION ya esta publicada: para publicar otra, sube el numero de version en package.json."
+            exit 0
+          fi
+          cat > notas.md <<EOF
+          Instalador de Teamit $VERSION para Windows (64 bits).
+
+          Descarga **TeamitSetup.exe** y ejecutalo. No pide permisos de administrador y trae todo lo necesario.
+          Si ya tienes Teamit instalado, se actualiza conservando tus datos.
+
+          El instalador no esta firmado: Windows puede mostrar el aviso de SmartScreen ("Mas informacion" > "Ejecutar de todas formas").
+          La huella SHA-256 esta en TeamitSetup.exe.sha256.
+          EOF
+          sed -i 's/^          //' notas.md
+          gh release create "v$VERSION" dist/TeamitSetup.exe dist/TeamitSetup.exe.sha256 \
+            --target "$GITHUB_SHA" --title "Teamit $VERSION" --notes-file notas.md --latest

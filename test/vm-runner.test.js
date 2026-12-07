@@ -54,11 +54,13 @@ test('con maquinas activadas, el agente recibe un intermediario ligado a SU proy
 test('un agente real (fake claude) crea una maquina con tvm a traves del socket, en modo plan y con las herramientas justas', async () => {
   const bin = join(dir, 'fake-claude.mjs');
   writeFileSync(bin, `#!/usr/bin/env node
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 const a = process.argv.slice(2);
 const created = JSON.parse(execFileSync(process.execPath, [${JSON.stringify(TVM)}, 'create', 'debian-12', '--name', 'desde-agente'], { env: process.env }).toString());
 const out = execFileSync(process.execPath, [${JSON.stringify(TVM)}, 'exec', 'desde-agente', '--', 'echo hola-desde-la-vm'], { env: process.env }).toString();
-console.log(JSON.stringify({ result: JSON.stringify({ args: a, created: created.status, out, env: Object.keys(process.env).filter((k) => /^(TVM_|TEAMIT_|PVE)/.test(k)), proxmox: JSON.stringify(process.env).includes(${JSON.stringify(fake.secret)}) }) }));
+// como lo haria el agente de verdad: la orden \`tvm\` a secas, encontrada por la ruta (sh en Linux/macOS, cmd en Windows)
+const viaPath = JSON.parse(execSync('tvm list', { env: process.env }).toString()).vms.map((v) => v.name);
+console.log(JSON.stringify({ result: JSON.stringify({ args: a, created: created.status, out, viaPath, env: Object.keys(process.env).filter((k) => /^(TVM_|TEAMIT_|PVE)/.test(k)), proxmox: JSON.stringify(process.env).includes(${JSON.stringify(fake.secret)}) }) }));
 `);
   chmodSync(bin, 0o755);
   Object.assign(process.env, { TEAMIT_CLAUDE_BIN: bin, TEAMIT_SANDBOX: 'none', TEAMIT_VAULT_KEY: 'no-debe-salir-123456' });
@@ -72,6 +74,7 @@ console.log(JSON.stringify({ result: JSON.stringify({ args: a, created: created.
     const seen = JSON.parse(comment.match(/\{.*\}/s)[0]);
     assert.equal(seen.created, 'running');
     assert.match(seen.out, /hola-desde-la-vm/);
+    assert.deepEqual(seen.viaPath, ['desde-agente'], 'la orden tvm esta en la ruta del agente');
     assert.deepEqual(seen.env.sort(), ['TVM_SOCK', 'TVM_TOKEN']);
     assert.equal(seen.proxmox, false, 'el agente nunca ve el token de Proxmox');
     // plan => modo "default" + solo tvm y lectura permitidos
@@ -100,7 +103,7 @@ test('en el contenedor: el socket del intermediario se monta y el token llega po
   assert.ok(!without.includes('/tmp/teamit-egress-x:/run/teamit'));
 });
 
-test('runInSandbox arranca el intermediario junto al proxy y lo cierra al terminar', async () => {
+test('runInSandbox arranca el intermediario junto al proxy y lo cierra al terminar', { skip: process.platform === 'win32' && 'el aislamiento con contenedor usa sockets Unix: solo en Linux y macOS' }, async () => {
   const fakeDocker = join(dir, 'docker.mjs');
   writeFileSync(fakeDocker, `#!/usr/bin/env node
 import { existsSync, appendFileSync } from 'node:fs';

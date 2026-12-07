@@ -10,6 +10,7 @@ import { seedDefaultTeam } from '../src/seed.js';
 import { heartbeatOnce, recoverOrphans, runTicket } from '../src/runner.js';
 import { backupName, backupTo, listBackups, pruneBackups, startBackups, validateBackup } from '../src/backups.js';
 import { createApp } from '../src/server.js';
+import { POSIX, assertMode } from './helpers/perms.mjs';
 
 process.env.TEAMIT_REQUIRE_AUDIT = '0';
 
@@ -319,7 +320,7 @@ test('copia en caliente: consistente, sin sesiones, con permisos 0600 y validabl
   db.prepare("INSERT OR REPLACE INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('tok', 'u1', 1, 9999999999999)").run();
   const file = backupTo(db, join(dir, 'c.db'));
   assert.equal((readFileSync(file).subarray(0, 15)).toString(), 'SQLite format 3');
-  assert.equal(statModeOk(file), true);
+  assertMode(file, 0o600);
   const copy = new DatabaseSync(file, { readOnly: true });
   assert.equal(copy.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 0, 'las sesiones no viajan en la copia');
   assert.equal(copy.prepare('SELECT COUNT(*) AS n FROM users').get().n, 1);
@@ -333,10 +334,6 @@ test('copia en caliente: consistente, sin sesiones, con permisos 0600 y validabl
   new DatabaseSync(vacia).exec('CREATE TABLE x (a)');
   assert.match(validateBackup(vacia).reason, /no parece una base de Teamit/);
 });
-
-function statModeOk(file) {
-  return (execFileSync('stat', ['-c', '%a', file]).toString().trim() === '600');
-}
 
 test('copias automaticas: crean una si hace falta, no repiten, y solo conservan las ultimas', () => {
   const dir = mkdtempSync(join(tmpdir(), 'bk-auto-'));

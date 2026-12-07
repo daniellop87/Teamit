@@ -16,6 +16,13 @@ const ENV_NAMES = new Set([
   'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
   'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'REQUESTS_CA_BUNDLE',
 ]);
+// En Windows hacen falta ademas las variables con las que el sistema encuentra sus programas y la carpeta del usuario (sin ellas ni
+// Claude Code ni Git Bash arrancan). Ninguna lleva secretos. Alli los nombres no distinguen mayusculas: la ruta suele llamarse "Path".
+const WINDOWS_ENV_NAMES = new Set([
+  'PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP', 'USERPROFILE', 'USERNAME', 'USERDOMAIN',
+  'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432',
+  'COMMONPROGRAMFILES', 'COMMONPROGRAMFILES(X86)', 'COMMONPROGRAMW6432', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS',
+]);
 // Claude Code necesita su autenticacion y su configuracion: ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, CLAUDE_CONFIG_DIR...
 const ENV_PREFIXES = ['LC_', 'ANTHROPIC_', 'CLAUDE_'];
 
@@ -23,12 +30,22 @@ const ENV_PREFIXES = ['LC_', 'ANTHROPIC_', 'CLAUDE_'];
  * Entorno con el que se lanza al agente: una lista de nombres permitidos mas lo que decida el vault para esta ejecucion.
  * Es un cambio de fondo: antes el agente heredaba TODO el entorno del servidor, incluida la clave maestra del vault.
  */
-export function agentEnv(hostEnv, extra = {}, { pass = [] } = {}) {
+export function agentEnv(hostEnv, extra = {}, { pass = [], platform = process.platform } = {}) {
   const out = {};
-  const allowed = (k) => !k.startsWith('TEAMIT_') && (ENV_NAMES.has(k) || ENV_PREFIXES.some((p) => k.startsWith(p)) || pass.includes(k));
+  const win = platform === 'win32';
+  const own = (k) => (win ? k.toUpperCase() : k).startsWith('TEAMIT_');
+  const allowed = (k) => !own(k) && (ENV_NAMES.has(k) || ENV_PREFIXES.some((p) => k.startsWith(p)) || pass.includes(k)
+    || (win && (WINDOWS_ENV_NAMES.has(k.toUpperCase()) || ENV_PREFIXES.some((p) => k.toUpperCase().startsWith(p)))));
   for (const [k, v] of Object.entries(hostEnv)) if (v !== undefined && allowed(k)) out[k] = v;
-  for (const [k, v] of Object.entries(extra)) if (!k.startsWith('TEAMIT_')) out[k] = v;
+  for (const [k, v] of Object.entries(extra)) if (!own(k)) out[k] = v;
   return out;
+}
+
+/** Pone una carpeta al principio de la ruta de busqueda de programas de un entorno (en Windows la variable suele llamarse "Path"). */
+export function prependPath(env, dir, { platform = process.platform } = {}) {
+  const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  env[key] = env[key] ? `${dir}${platform === 'win32' ? ';' : ':'}${env[key]}` : dir;
+  return env;
 }
 
 // ------------------------------------------------------------------ configuracion

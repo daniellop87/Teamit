@@ -6,6 +6,9 @@ import { existsSync, mkdtempSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createEgressProxy, matchRule, parseRules, summarizeEgress } from '../src/egress.js';
+import { brokerEndpoint } from '../src/vm-broker.js';
+
+const POSIX = process.platform !== 'win32'; // Windows no tiene bits de permisos: alli manda la ACL de la carpeta del usuario
 
 const closers = [];
 after(async () => { for (const c of closers.reverse()) await c(); }); // primero los proxies, luego los servidores
@@ -27,7 +30,7 @@ async function httpTarget(handler) {
 async function proxyOn(opts, onSocket = true) {
   const proxy = createEgressProxy(opts);
   const dir = mkdtempSync(join(tmpdir(), 'egress-'));
-  const sock = join(dir, 'egress.sock');
+  const sock = POSIX ? join(dir, 'egress.sock') : brokerEndpoint(dir, { name: 'egress' });
   if (onSocket) await proxy.listen(sock); else await proxy.listen({ port: 0 });
   closers.push(() => proxy.close());
   return { proxy, sock };
@@ -142,10 +145,11 @@ test('limites: conexiones simultaneas, bytes totales y silencio prolongado', asy
 test('el socket solo lo puede usar quien lo creo, y al cerrar se destruyen las conexiones y se borra el fichero', async () => {
   const port = await echoServer();
   const { proxy, sock } = await proxyOn({ allow: [`127.0.0.1:${port}`] });
-  assert.equal(statSync(sock).mode & 0o777, 0o600);
+  if (POSIX) assert.equal(statSync(sock).mode & 0o777, 0o600);
   const live = await connectVia(sock, `127.0.0.1:${port}`);
   const closed = new Promise((r) => live.socket.on('close', r));
   await proxy.close();
   await closed;
   assert.equal(existsSync(sock), false);
+  await assert.rejects(connectVia(sock, `127.0.0.1:${port}`), 'ya no escucha nadie');
 });

@@ -2,6 +2,7 @@
 process.env.TEAMIT_REQUIRE_AUDIT = '0';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
 import { openDb, migrate } from '../src/db.js';
 import { seedDefaultTeam, DEFAULT_TEAM } from '../src/seed.js';
 import { mockRuntime, parseDelegation, projectWorkdir } from '../src/runner.js';
@@ -210,7 +211,7 @@ test('workdir de proyecto: relativo y nunca fuera de la base', async () => {
   assert.equal((await call('POST', '/api/projects', { name: 'W', workdir: '../fuera' })).status, 400);
   assert.equal((await call('POST', '/api/projects', { name: 'W', workdir: '/etc' })).status, 400);
   assert.equal((await call('POST', '/api/projects', { name: 'W', workdir: 'cliente-a/web' })).status, 201);
-  assert.equal(projectWorkdir({ workdir: 'a/b' }, '/base'), '/base/a/b');
+  assert.equal(projectWorkdir({ workdir: 'a/b' }, '/base'), resolve('/base', 'a', 'b'));
   assert.throws(() => projectWorkdir({ workdir: '../x' }, '/base'));
 });
 

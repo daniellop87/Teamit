@@ -1,8 +1,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { exec, execFile } from 'node:child_process';
 import { request } from 'node:http';
-import { mkdtempSync, rmSync, statSync, writeFileSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,8 +11,9 @@ import { seedDefaultTeam } from '../src/seed.js';
 import { createVault, makeRedactor } from '../src/vault/vault.js';
 import { newKey, parseKey } from '../src/vault/crypto.js';
 import { createVmService } from '../src/vms.js';
-import { createBroker } from '../src/vm-broker.js';
+import { brokerEndpoint, createBroker, writeTvmShim } from '../src/vm-broker.js';
 import { normalizePolicy } from '../src/vm-policy.js';
+import { agentEnv, prependPath } from '../src/sandbox.js';
 import { startFakeProxmox } from './helpers/fake-proxmox.mjs';
 
 const MIGRATIONS = fileURLToPath(new URL('../src/vault/migrations', import.meta.url));
@@ -31,14 +32,14 @@ before(async () => {
   for (const id of ['p1', 'p2']) db.prepare('INSERT INTO projects (id, name, created_at, vm_policy) VALUES (?, ?, ?, ?)').run(id, id, Date.now(), JSON.stringify(pol));
   svc = createVmService({ db, vault, pollMs: 5, agentTimeoutMs: { linux: 2000, windows: 2000 }, redactFor: () => makeRedactor([{ name: 'tok', values: ['valor-super-secreto-123'] }]) });
   dir = mkdtempSync(join(tmpdir(), 'tvm-'));
-  sock = join(dir, 'broker.sock');
+  sock = brokerEndpoint(dir);
   broker = createBroker({ vms: svc, ctx: { projectId: 'p1', runId: 'r1', agentId: 'dev', mode: 'act' } });
   await broker.listen(sock);
-  otherSock = join(dir, 'other.sock');
+  otherSock = brokerEndpoint(dir, { name: 'other' });
   otherBroker = createBroker({ vms: svc, ctx: { projectId: 'p2', runId: 'r2', agentId: 'dev', mode: 'act' } });
   await otherBroker.listen(otherSock);
 });
-after(async () => { await broker.close(); await otherBroker.close(); await fake.close(); rmSync(dir, { recursive: true, force: true }); });
+after(async () => { await broker?.close(); await otherBroker?.close(); await fake?.close(); if (dir) rmSync(dir, { recursive: true, force: true }); });
 
 const raw = (path, { token, method = 'GET', body } = {}) => new Promise((resolve, reject) => {
   const req = request({ socketPath: sock, path, method, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}) } }, (res) => { const c = []; res.on('data', (d) => c.push(d)); res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(c).toString() })); });
@@ -46,7 +47,7 @@ const raw = (path, { token, method = 'GET', body } = {}) => new Promise((resolve
 });
 
 test('el socket es solo del propietario y exige el token', async () => {
-  assert.equal(statSync(sock).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(statSync(sock).mode & 0o777, 0o600);
   assert.equal((await raw('/v1/vms')).status, 401);
   assert.equal((await raw('/v1/vms', { token: 'otro-token' })).status, 401);
   assert.equal((await raw('/v1/vms', { token: broker.token })).status, 200);
@@ -94,6 +95,40 @@ test('tvm: plantillas, crear, listar, exec (codigo de salida y flujos), ficheros
   assert.equal(JSON.parse((await tvm(['stop', 'lab'])).stdout).status, 'stopped');
   assert.equal(JSON.parse((await tvm(['start', 'lab'])).stdout).status, 'running');
   assert.equal(JSON.parse((await tvm(['destroy', 'lab'])).stdout).status, 'destroyed');
+});
+
+const shell = (file, args, env) => new Promise((resolve) => execFile(file, args, { env, cwd: dir }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr })));
+const GIT_BASH = ['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files (x86)\\Git\\bin\\bash.exe'].find((p) => existsSync(p));
+
+test('sin contenedor, la orden `tvm` se deja en la ruta del agente: funciona a secas desde la consola del sistema, con el entorno minimo', async () => {
+  const bin = writeTvmShim(join(dir, 'bin'));
+  assert.match(readFileSync(join(bin, 'tvm'), 'utf8'), /^#!\/bin\/sh\nexec '.+' '.+tvm\.mjs' "\$@"\n$/);
+  // el entorno es el que recibe un agente de verdad (agentEnv), no el del servidor
+  const env = prependPath(agentEnv(process.env, { TVM_SOCK: sock, TVM_TOKEN: broker.token }), bin);
+  const r = await new Promise((resolve) => exec('tvm templates', { env, cwd: dir }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr })));
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).templates.map((x) => x.name), ['debian-12', 'win-2022']);
+  // el codigo de salida de la orden llega tal cual (4 = denegado por la politica)
+  const denied = await new Promise((resolve) => exec('tvm create kali', { env, cwd: dir }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stderr })));
+  assert.equal(denied.code, 4);
+  assert.match(denied.stderr, /Plantilla no permitida/);
+
+  // Windows: rutas con barras normales en el guion de sh (Git Bash) y un .cmd para cmd y PowerShell; el canal es una tuberia con nombre
+  const w = writeTvmShim(join(dir, 'bin-win'), { platform: 'win32', node: 'C:\\Program Files\\Teamit\\node\\node.exe', script: 'C:\\Program Files\\Teamit\\app\\bin\\tvm.mjs' });
+  assert.equal(readFileSync(join(w, 'tvm'), 'utf8'), '#!/bin/sh\nexec \'C:/Program Files/Teamit/node/node.exe\' \'C:/Program Files/Teamit/app/bin/tvm.mjs\' "$@"\n');
+  assert.equal(readFileSync(join(w, 'tvm.cmd'), 'utf8'), '@echo off\r\n"C:\\Program Files\\Teamit\\node\\node.exe" "C:\\Program Files\\Teamit\\app\\bin\\tvm.mjs" %*\r\n');
+  assert.match(brokerEndpoint(dir, { platform: 'win32' }), /^\\\\\.\\pipe\\teamit-broker-[0-9a-f]{32}$/);
+  assert.notEqual(brokerEndpoint(dir, { platform: 'win32' }), brokerEndpoint(dir, { platform: 'win32' }), 'irrepetible');
+  assert.equal(brokerEndpoint(dir, { platform: 'linux' }), join(dir, 'broker.sock'));
+});
+
+test('en Windows, `tvm` funciona tambien desde Git Bash, que es la consola que usa Claude Code alli', { skip: !GIT_BASH && 'solo en Windows con Git Bash' }, async () => {
+  const bin = writeTvmShim(join(dir, 'bin-bash'));
+  const env = prependPath(agentEnv(process.env, { TVM_SOCK: sock, TVM_TOKEN: broker.token }), bin);
+  const r = await shell(GIT_BASH, ['-c', 'tvm templates'], env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).templates.map((x) => x.name), ['debian-12', 'win-2022']);
+  assert.equal((await shell(GIT_BASH, ['-c', 'tvm create kali'], env)).code, 4);
 });
 
 test('tvm: los errores de politica salen con codigo distinto de cero y un motivo claro', async () => {

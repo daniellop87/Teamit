@@ -19,8 +19,14 @@ import { createVmService } from './vms.js';
 import { cleanupSandboxes, loadSandboxConfig } from './sandbox.js';
 import { execFile } from 'node:child_process';
 import { claudeCommand } from './claudebin.js';
+import { PORT_BUSY_CODE, applySettings, createClaudeProbe, superviseStdin } from './appmode.js';
 
 const dbPath = process.env.TEAMIT_DB ?? 'data/teamit.db';
+// Ajustes guardados desde el panel (data/ajustes.json). Una variable de entorno manda sobre el fichero.
+const fileSettings = applySettings(process.env.TEAMIT_SETTINGS_FILE ?? join(dirname(dbPath), 'ajustes.json'));
+// Con lanzador de escritorio (Teamit.exe): la primera cuenta se crea desde el navegador y el lanzador reinicia el proceso.
+const supervised = process.env.TEAMIT_SUPERVISED === '1';
+const setupToken = process.env.TEAMIT_SETUP_TOKEN || null;
 const db = openDb(dbPath);
 migrate(db);
 const created = seedDefaultTeam(db);
@@ -28,7 +34,7 @@ if (created) console.log(`Equipo IT creado: ${created} agentes.`);
 
 ensureAuditTeam(db);
 ensureReviewTeam(db);
-await ensureBootstrapAdmin(db);
+if (!setupToken) await ensureBootstrapAdmin(db);
 
 // Evaluaciones de disenos que quedaron a medias por un apagado: se cierran como fallidas.
 const orphanReviews = recoverOrphanReviews(db);
@@ -46,6 +52,8 @@ if (recovered) console.log(`Recuperadas ${recovered} ejecuciones interrumpidas p
 let sandboxCfg;
 try {
   sandboxCfg = loadSandboxConfig();
+  // El aislamiento monta sockets Unix dentro del contenedor: Windows no puede. Mejor decirlo al arrancar que fallar en cada ejecucion.
+  if (sandboxCfg.mode !== 'none' && process.platform === 'win32') throw new Error(`TEAMIT_SANDBOX=${sandboxCfg.mode} no esta disponible en Windows; usa none, o instala Teamit en Linux para aislar a los agentes en contenedores`);
 } catch (err) {
   console.error(`Aislamiento: ${err.message}`);
   process.exit(1);
@@ -121,9 +129,20 @@ if (runtimeName === 'claude' && sandboxCfg.mode === 'none') {
 // Vigilancias proactivas: el IT Manager revisa el correo, los tickets o lo que se le haya pedido, cada cierto tiempo.
 const stopWatcher = process.env.TEAMIT_WATCH_DISABLED === '1' ? () => {} : startWatcher(db, runtime, vault, { intervalMs: Number(process.env.TEAMIT_WATCH_TICK_MS ?? 60_000) });
 
+let shutdown = () => {};
 const server = createApp({
   db,
   runtime,
+  app: {
+    supervised,
+    settingsFile: fileSettings.file,
+    locked: fileSettings.locked,
+    setupToken,
+    localToken: process.env.TEAMIT_LOCAL_TOKEN || null,
+    probeClaude: createClaudeProbe(),
+    // Se responde primero a quien lo pidió y después se sale: el lanzador vuelve a arrancar con los ajustes nuevos.
+    restart: (code) => setTimeout(() => shutdown('reinicio', code), 300),
+  },
   worker,
   bus,
   lastBackup: backups.last,
@@ -147,23 +166,31 @@ const server = createApp({
   },
 });
 
+server.on('error', (err) => {
+  if (err.code !== 'EADDRINUSE') throw err;
+  console.error(`El puerto ${port} ya lo usa otro programa (¿otra copia de Teamit?). Ciérralo o cambia el puerto.`);
+  process.exit(PORT_BUSY_CODE);
+});
 server.listen(port, host, () => {
   console.log(`Teamit en http://${host}:${port} (runtime: ${runtimeName}, concurrencia: ${concurrency})`);
 });
 
 // Apagado ordenado: aborta lo que esta en marcha (queda registrado como cancelado, no como huerfano) y cierra.
 let closing = false;
-for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, async () => {
-    if (closing) return;
-    closing = true;
-    console.log(`\nApagando (${sig})...`);
-    await worker.shutdown();
-    backups.stop();
-    stopWatchdog();
-    stopWatcher();
-    server.close();
-    server.closeAllConnections();
-    process.exit(0);
-  });
-}
+shutdown = async (reason, code = 0) => {
+  if (closing) return;
+  closing = true;
+  console.log(`\nApagando (${reason})...`);
+  // Si algo se queda colgado al cerrar, se sale igualmente: el lanzador espera este proceso.
+  setTimeout(() => process.exit(code), 8000).unref();
+  await worker.shutdown();
+  backups.stop();
+  stopWatchdog();
+  stopWatcher();
+  server.close();
+  server.closeAllConnections();
+  process.exit(code);
+};
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => shutdown(sig));
+// El lanzador manda por la entrada estándar: apagar, reiniciar; y si desaparece, Teamit no se queda huérfano.
+if (supervised) superviseStdin(process.stdin, (cmd) => shutdown(cmd === 'restart' ? 'reinicio pedido por el lanzador' : 'cierre de la aplicación', cmd === 'restart' ? 75 : 0));

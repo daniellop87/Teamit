@@ -18,6 +18,8 @@ import { approvalsApi } from './api_approvals.js';
 import { vaultApi } from './api_vault.js';
 import { vmsApi } from './api_vms.js';
 import { VmError } from './vms.js';
+import { setupNeeded, systemApi, systemPublicApi } from './api_system.js';
+import { appVersion } from './appmode.js';
 import { ProxmoxError } from './proxmox.js';
 import { VaultError } from './vault/vault.js';
 import { ApprovalError } from './approvals.js';
@@ -45,7 +47,11 @@ import { ConnectorError, availableConnectors, publicConnector, validateConnector
 const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const STATUSES = ['backlog', 'todo', 'in_progress', 'review', 'done', 'blocked'];
 const PRIORITIES = ['low', 'medium', 'high', 'urgent'];
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' };
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png',
+  '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json',
+};
+const VERSION = appVersion();
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -118,6 +124,8 @@ const ADMIN_RESOURCES = new Set(['projects', 'connectors', 'experts', 'agents', 
 export function createApp({
   db, runtime, fetch: fetchImpl, insecureNoAuth = false, secureCookie = false, settings = {},
   bus, worker, concurrency, lastBackup = () => null, streamPingMs = 25_000, notifier = null, vault = null, vms = null,
+  // Modo aplicación (lanzador de escritorio): ajustes en fichero, reinicio supervisado y alta de la primera cuenta. Ver appmode.js.
+  app = null,
 }) {
   // `bus` reparte los avisos de cambio a los paneles abiertos (flujo /api/stream); `worker` es la cola de ejecuciones.
   const events = bus ?? new EventEmitter();
@@ -272,6 +280,7 @@ export function createApp({
         return page(e.status && e.status < 500 ? e.status : 502, 'No se pudo autorizar', e.message);
       }
     }
+    if (await systemPublicApi({ db, app, req, res, parts, h: { send, readJson, HttpError }, limiter: ipLimiter, secureCookie })) return undefined;
     if (resource === 'auth') return authApi(req, res, user, id);
     if (!user) throw new HttpError(401, 'No has iniciado sesión');
     const isAdmin = user.role === 'admin';
@@ -313,6 +322,7 @@ export function createApp({
       if (await chatApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await vmsApi({ db, vault, vms, req, res, url, user, parts, h: helpers, access })) return undefined;
+      if (await systemApi({ db, app, req, res, user, parts, env: process.env, h: helpers })) return undefined;
     }
 
     if (resource === 'agents') {
@@ -798,7 +808,8 @@ export function createApp({
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
-      if (url.pathname === '/api/health' && req.method === 'GET') return send(res, 200, { ok: true });
+      // `app` permite al lanzador distinguir Teamit de otro programa que esté usando el puerto; `setup`, saber si falta crear la cuenta.
+      if (url.pathname === '/api/health' && req.method === 'GET') return send(res, 200, { ok: true, app: 'teamit', version: VERSION, ...(setupNeeded(db, app) ? { setup: true } : {}) });
       if (url.pathname.startsWith('/api/')) {
         // Defensa extra contra CSRF (ademas de SameSite=Strict): en peticiones que cambian datos, el Origin debe ser este servidor.
         const origin = req.headers.origin;

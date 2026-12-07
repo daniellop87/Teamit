@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Teamit</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="alternate icon" href="/favicon.ico">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#e8590c">
 <style>
   :root {
     --bg: #f6f6f7; --panel: #fff; --text: #1b1d22; --muted: #6b7079; --line: #e7e8eb; --soft: #f1f2f4;
@@ -183,9 +187,17 @@
   #toast.bad { background: var(--bad); color: #fff; }
 
   /* Login */
-  #login { max-width: 380px; margin: 12vh auto; padding: 0 16px; }
-  #login section { padding: 28px; }
-  #login .brand { margin-bottom: 6px; }
+  #login, #setup { max-width: 380px; margin: 12vh auto; padding: 0 16px; }
+  #login section, #setup section { padding: 28px; }
+  #login .brand, #setup .brand { margin-bottom: 6px; }
+  #setup { max-width: 440px; }
+  #restarting { position: fixed; inset: 0; background: var(--bg); display: grid; place-items: center; z-index: 200; text-align: center; padding: 24px; }
+  #restarting[hidden] { display: none; }
+  .sys-grid { display: grid; gap: 14px; max-width: 640px; }
+  .sys-choice { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer; }
+  .sys-choice input { margin-top: 3px; flex: none; width: auto; }
+  .sys-choice.on { border-color: var(--accent); background: var(--accent-soft); }
+  .sys-choice small { display: block; color: var(--muted); }
 
   /* Dialogo del editor */
   dialog { border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; box-shadow: 0 20px 50px rgba(0,0,0,.2); }
@@ -362,6 +374,22 @@
     </form>
   </section>
 </div>
+<div id="setup" style="display:none">
+  <section>
+    <div class="brand"><span class="logo">T</span>Teamit</div>
+    <h2 style="margin:8px 0 4px">Bienvenido</h2>
+    <div id="setupNoToken" hidden><p class="muted">Teamit está instalado pero todavía no tiene ninguna cuenta. Para crearla, abre Teamit desde su icono (menú Inicio o junto al reloj): así se comprueba que eres tú quien está delante de este equipo.</p></div>
+    <form id="setupForm" style="display:grid;gap:10px" hidden>
+      <p class="muted" style="margin:0">Crea tu cuenta de administrador. Solo se guarda en este equipo.</p>
+      <input name="username" placeholder="Usuario" autocomplete="username" value="admin" required pattern="[A-Za-z0-9._-]{3,32}" title="Entre 3 y 32 letras, números, punto, guion o guion bajo">
+      <input name="password" type="password" placeholder="Contraseña (mínimo 12 caracteres)" autocomplete="new-password" minlength="12" required>
+      <input name="password2" type="password" placeholder="Repite la contraseña" autocomplete="new-password" minlength="12" required>
+      <button>Crear la cuenta y entrar</button>
+      <div class="err" id="setupError"></div>
+    </form>
+  </section>
+</div>
+<div id="restarting" hidden><div><div class="brand" style="justify-content:center"><span class="logo">T</span>Teamit</div><p id="restartMsg">Reiniciando para aplicar los cambios…</p></div></div>
 <main id="app" class="shell" style="display:none">
   <nav class="sidenav" aria-label="Secciones">
     <a href="#/inicio" data-nav="inicio" class="navhero"><span class="navhero-ico">IM</span><span><b>Hablar con el IT Manager</b><small>Pide lo que necesites</small></span></a>
@@ -408,7 +436,7 @@
             <span class="chip-info" id="chatProject"></span>
             <button class="secondary" id="chatToggle" type="button">Conversaciones</button>
           </div>
-          <div class="chat-demo" id="chatDemo" hidden><b>Modo demostración:</b> respuestas de ejemplo. Para que el IT Manager razone de verdad, arranca Teamit con agentes reales.</div>
+          <div class="chat-demo" id="chatDemo" hidden><b>Modo demostración:</b> respuestas de ejemplo. Para que el IT Manager razone de verdad hacen falta agentes reales. <a href="#/entorno" class="admin-only">Activarlos</a></div>
           <div id="chatMessages" role="log" aria-live="polite"></div>
           <form class="chat-composer" id="chatForm">
             <textarea id="chatInput" rows="1" maxlength="8000" placeholder="Escribe lo que necesitas, p. ej. «Quiero montar un servidor de ficheros»" aria-label="Mensaje para el IT Manager"></textarea>
@@ -425,7 +453,7 @@
     <!-- Avisos: lo que el equipo detecta por su cuenta -->
     <div class="view" data-view="avisos" hidden>
       <div class="view-head"><h1>Avisos</h1><p>Tu equipo vigila por ti: revisa tu correo y tus tickets cada cierto tiempo, investiga en tus sistemas y te propone qué hacer. Tú decides.</p></div>
-      <div class="banner" id="watchDemo" hidden><b>Modo demostración:</b> los avisos son de ejemplo. Con agentes reales, el IT Manager lee tus sistemas de verdad.</div>
+      <div class="banner" id="watchDemo" hidden><b>Modo demostración:</b> los avisos son de ejemplo. Con agentes reales, el IT Manager lee tus sistemas de verdad. <a href="#/entorno" class="admin-only">Activarlos</a></div>
       <div class="err" id="watchError"></div>
       <section><h2>Pendientes de tu decisión</h2><div id="watchItems"></div></section>
       <section id="watchConfig"><h2>Qué vigilo</h2><div id="watchList"></div><div class="row" id="watchAdd" style="margin-bottom:0"></div></section>
@@ -502,8 +530,9 @@
       </section>
     </div>
     <div class="view" data-view="entorno" hidden>
-      <div class="view-head"><h1>Entorno</h1><p>Cómo está arrancado el servidor. Solo lectura: se cambia con variables de entorno al arrancar (ver README).</p></div>
-      <section><div id="settings"></div></section>
+      <div class="view-head"><h1>Entorno</h1><p>Cómo funciona esta instalación de Teamit: si los agentes son reales, cuánto pueden gastar y cómo está arrancado el servidor.</p></div>
+      <section id="appSettingsBox" hidden><h2 style="margin-top:0">Esta instalación</h2><div id="appSettings" class="sys-grid"></div></section>
+      <section><h2 style="margin-top:0">Detalles técnicos</h2><div id="settings"></div></section>
     </div>
 
     <div id="workArea">
@@ -1001,8 +1030,61 @@ async function testNotify() {
   try { await api('notifications/test', { method: 'POST' }); alert('Mensaje de prueba enviado.'); } catch (e) { fail(e); }
   renderSettings().catch(() => {});
 }
+// ---- Ajustes de la instalación (modo aplicación): agentes reales o de demostración, presupuesto y trabajo automático
+async function waitRestart() {
+  $('#restarting').hidden = false; stopLive();
+  const up = async () => { try { return (await fetch('/api/health', { cache: 'no-store' })).ok; } catch { return false; } };
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  for (let i = 0; i < 24 && await up(); i++) await pause(500); // primero tiene que caer el servidor antiguo
+  for (let i = 0; i < 120; i++) { if (await up()) { location.reload(); return; } await pause(1000); }
+  $('#restartMsg').textContent = 'Teamit no ha vuelto a arrancar. Ábrelo de nuevo desde su icono y, si sigue sin funcionar, mira el registro (icono junto al reloj → Ver el registro).';
+}
+async function saveSystem(body) {
+  try {
+    const r = await api('system/settings', { method: 'PUT', body });
+    if (r.restarting) await waitRestart(); else { toast(r.note); renderSystem().catch(() => {}); }
+  } catch (e) { toast(e.message, 'bad'); }
+}
+async function renderSystem() {
+  if (!me || me.role !== 'admin') return;
+  let s; try { s = await api('system'); } catch { $('#appSettingsBox').hidden = true; return; }
+  $('#appSettingsBox').hidden = false;
+  const lock = (k) => !s.can_save || s.locked.includes(k);
+  let runtime = s.settings.runtime === 'claude' ? 'claude' : 'mock';
+  const choice = (value, title, help) => {
+    const input = el('input', { type: 'radio', name: 'sysRuntime', value, checked: runtime === value, disabled: lock('runtime') });
+    const box = el('label', { class: 'sys-choice' + (runtime === value ? ' on' : '') }, input, el('span', {}, el('b', {}, title), el('small', {}, help)));
+    input.addEventListener('change', () => { runtime = value; box.parentNode.querySelectorAll('.sys-choice').forEach((c) => c.classList.toggle('on', c === box)); });
+    return box;
+  };
+  const c = s.claude;
+  const claudeLine = !c ? '' : c.found ? 'Claude Code está instalado en este equipo (' + c.version + ').' : 'No encuentro Claude Code en este equipo: instálalo, ábrelo una vez para iniciar sesión y vuelve aquí.';
+  const budget = el('input', { type: 'number', min: '0', step: '1', placeholder: 'Sin límite', value: s.settings.budget_usd_month ?? '', disabled: lock('budget_usd_month'), ariaLabel: 'Presupuesto mensual en dólares' });
+  const auto = el('input', { type: 'checkbox', checked: s.settings.autorun, disabled: lock('autorun'), style: 'width:auto' });
+  const lockedNote = s.locked.length && s.can_save ? el('p', { class: 'muted', style: 'margin:0' }, 'Lo que aparece desactivado está fijado al arrancar con una variable de entorno.') : null;
+  $('#appSettings').replaceChildren(
+    el('div', {}, el('b', {}, 'Agentes'), el('div', { style: 'display:grid;gap:8px;margin-top:6px' },
+      choice('mock', 'Demostración', 'Respuestas de ejemplo para ver cómo funciona. No gasta nada.'),
+      choice('claude', 'Reales, con Claude Code', 'Los agentes razonan y trabajan de verdad con la sesión de Claude Code de este equipo.')),
+      el('p', { class: 'muted', style: 'margin:6px 0 0' + (c && !c.found ? ';color:var(--bad)' : '') }, claudeLine)),
+    el('label', {}, el('b', {}, 'Presupuesto mensual de todo el equipo (USD)'), el('div', { class: 'muted', style: 'margin:2px 0 6px' }, 'Al agotarse, los agentes dejan de trabajar hasta el mes siguiente. Vacío = sin límite.'), budget),
+    el('label', { style: 'display:flex;gap:8px;align-items:center' }, auto, el('span', {}, 'Los agentes empiezan solos los tickets que tienen pendientes')),
+    ...(lockedNote ? [lockedNote] : []),
+    el('div', { class: 'row' },
+      ...(s.can_save ? [el('button', { onclick: () => {
+        const body = {};
+        if (!lock('runtime')) body.runtime = runtime;
+        if (!lock('budget_usd_month')) body.budget_usd_month = budget.value === '' ? null : Number(budget.value);
+        if (!lock('autorun')) body.autorun = auto.checked;
+        if (body.runtime === 'claude' && s.settings.runtime !== 'claude' && body.budget_usd_month == null && !confirm('Vas a activar los agentes reales sin presupuesto mensual: trabajarán (y gastarán) sin límite. ¿Continuar?')) return;
+        saveSystem(body);
+      } }, s.supervised ? 'Guardar y reiniciar' : 'Guardar')] : []),
+      ...(s.supervised ? [el('button', { class: 'secondary', onclick: async () => { try { await api('system/restart', { method: 'POST' }); await waitRestart(); } catch (e) { toast(e.message, 'bad'); } } }, 'Reiniciar Teamit')] : [])),
+    el('p', { class: 'muted', style: 'margin:0' }, 'Teamit ' + s.version + (s.supervised ? ' · aplicación de escritorio' : '') + (s.can_save ? '' : ' · los ajustes de esta instalación se cambian con variables de entorno')));
+}
 async function renderSettings() {
   if (!me || me.role !== 'admin') return;
+  renderSystem().catch(() => {});
   const st = await api('settings');
   const bk = st.last_backup ? new Date(st.last_backup).toLocaleString() : (st.backups_every_hours ? 'aun ninguna' : 'desactivadas');
   $('#settings').replaceChildren(document.createTextNode(`Aislamiento de agentes: ${st.sandbox.mode === 'none' ? 'DESACTIVADO (corren en el servidor con entorno minimo; las acciones aprobadas se rechazan' + (st.sandbox.unsandboxed_actions_allowed ? ' salvo que se permitan sin aislamiento: PERMITIDAS SIN AISLAMIENTO' : ' hasta activarlo: TEAMIT_SANDBOX=docker, ver sandbox/README.md') + ')' : st.sandbox.mode + ' · imagen ' + st.sandbox.image + ' · red ' + (st.sandbox.network === 'proxy' ? 'sin red + proxy filtrado' : st.sandbox.network === 'open' ? 'LIBRE (inseguro)' : 'ninguna') + ' · ' + st.sandbox.memory + ' / ' + st.sandbox.cpus + ' CPU / ' + st.sandbox.pids + ' procesos'}\n` + `Acciones de agentes: solo con plan aprobado (modo ${st.action_mode}, la aprobación caduca a las ${st.approval_ttl_hours} h) · Cola: ${st.queue.running} ejecutandose, ${st.queue.queued} en espera (max. ${st.queue.concurrency} a la vez) · Tiempo máximo por ejecución: ${st.run_timeout_min} min · Última copia automática: ${bk} · `),
@@ -1404,10 +1486,26 @@ function startLive() {
 function stopLive() { if (live) { live.close(); live = null; } }
 
 let me = null;
-function showLogin() { stopLive(); clearTimeout(rvTimer); clearTimeout(chat.timer); chat.conv = null; chat.messages = []; chat.actions = []; chat.list = []; closeDrawers(); me = null; $('#app').style.display = 'none'; $('#login').style.display = 'block'; document.querySelector('header').style.visibility = 'hidden'; }
+// Primer arranque de la aplicación instalada: el lanzador abre la página con un código de un solo uso en la dirección.
+let setupToken = null;
+{ const m = /^#instalar=([A-Za-z0-9_-]{16,200})$/.exec(location.hash); if (m) { setupToken = m[1]; history.replaceState(null, '', location.pathname); } }
+function showSetup() {
+  $('#app').style.display = 'none'; $('#login').style.display = 'none'; $('#setup').style.display = 'block'; document.querySelector('header').style.visibility = 'hidden';
+  $('#setupForm').hidden = !setupToken; $('#setupNoToken').hidden = !!setupToken;
+}
+$('#setupForm').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('#setupError').textContent = '';
+  const f = new FormData(e.target);
+  if (f.get('password') !== f.get('password2')) { $('#setupError').textContent = 'Las dos contraseñas no coinciden.'; return; }
+  try {
+    const r = await api('setup', { method: 'POST', body: { token: setupToken, username: f.get('username'), password: f.get('password') } });
+    setupToken = null; e.target.reset(); await showApp(r.user); await renderUsers(); toast('Cuenta creada. Bienvenido a Teamit.');
+  } catch (err) { $('#setupError').textContent = err.message; }
+});
+function showLogin() { $('#setup').style.display = 'none'; stopLive(); clearTimeout(rvTimer); clearTimeout(chat.timer); chat.conv = null; chat.messages = []; chat.actions = []; chat.list = []; closeDrawers(); me = null; $('#app').style.display = 'none'; $('#login').style.display = 'block'; document.querySelector('header').style.visibility = 'hidden'; }
 async function showApp(user) {
   me = user; startLive(); document.body.classList.toggle('member', user.role !== 'admin'); const gopt = document.querySelector('#newMemory [name=scope] option[value=global]'); if (gopt) gopt.hidden = user.role !== 'admin';
-  $('#login').style.display = 'none'; $('#app').style.display = ''; document.querySelector('header').style.visibility = '';
+  $('#login').style.display = 'none'; $('#setup').style.display = 'none'; $('#app').style.display = ''; document.querySelector('header').style.visibility = '';
   $('#who').textContent = user.username + ' (' + (user.role === 'admin' ? 'admin' : 'miembro') + ')';
   await load();
   renderReviews().catch(failReview);
@@ -2204,7 +2302,12 @@ $('#chatNew').addEventListener('click', newChat);
 $('#chatToggle').addEventListener('click', () => $('#chatList').classList.toggle('show'));
 
 (async () => {
-  try { const r = await api('auth/me'); await showApp(r.user); await renderUsers(); } catch { showLogin(); }
+  try { const r = await api('auth/me'); await showApp(r.user); await renderUsers(); }
+  catch {
+    let s = null;
+    try { s = await (await fetch('/api/setup')).json(); } catch { /* servidor sin modo aplicación */ }
+    if (s && s.needed) showSetup(); else showLogin();
+  }
 })();
 </script>
 </body>
