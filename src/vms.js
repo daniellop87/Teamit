@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { logEvent } from './events.js';
-import { createProxmox, ProxmoxError } from './proxmox.js';
+import { createProxmox, isInsecureTls, ProxmoxError } from './proxmox.js';
 import { parsePolicy } from './vm-policy.js';
 
 /**
@@ -47,7 +47,7 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
   function client(connection, purpose) {
     if (clientFactory) return clientFactory(connection);
     const { params, fields } = vault.internal(connection, { purpose });
-    return createProxmox({ url: params.url, tokenId: params.token_id, secret: fields.secret, fingerprint: params.fingerprint ?? null, insecureTls: !!params.insecure_tls });
+    return createProxmox({ url: params.url, tokenId: params.token_id, secret: fields.secret, fingerprint: params.fingerprint ?? null, insecureTls: isInsecureTls(params.insecure_tls) });
   }
   const nodeOf = (connection, policy) => {
     if (policy.node) return policy.node;

@@ -16,6 +16,9 @@ import { AgentError, createAgent, validateAgent } from './agents.js';
 import { makeAccess, targetOf } from './access.js';
 import { approvalsApi } from './api_approvals.js';
 import { vaultApi } from './api_vault.js';
+import { labApi } from './api_lab.js';
+import { createLabTests } from './lab.js';
+import { createProxmox } from './proxmox.js';
 import { vmsApi } from './api_vms.js';
 import { VmError } from './vms.js';
 import { setupNeeded, systemApi, systemPublicApi } from './api_system.js';
@@ -126,11 +129,14 @@ export function createApp({
   bus, worker, concurrency, lastBackup = () => null, streamPingMs = 25_000, notifier = null, vault = null, vms = null,
   // Modo aplicación (lanzador de escritorio): ajustes en fichero, reinicio supervisado y alta de la primera cuenta. Ver appmode.js.
   app = null,
+  // Laboratorio: en las pruebas se puede sustituir el cliente de Proxmox y el sondeo del certificado.
+  lab = {},
 }) {
   // `bus` reparte los avisos de cambio a los paneles abiertos (flujo /api/stream); `worker` es la cola de ejecuciones.
   const events = bus ?? new EventEmitter();
   events.setMaxListeners(0);
   const jobs = worker ?? createWorker(db, runtime, { fetch: fetchImpl, bus: events, concurrency, vault, vms });
+  const labTests = vault && vms ? createLabTests({ db, vault, vms, createClient: lab.createClient ?? createProxmox }) : null;
   const limiter = createLimiter({ max: 5 });
   const ipLimiter = createLimiter({ max: 30 });
   const agentExists = (id) => !!db.prepare('SELECT 1 AS x FROM agents WHERE id = ? AND retired_at IS NULL').get(id);
@@ -288,7 +294,9 @@ export function createApp({
       if (!isAdmin) throw new HttpError(403, 'Solo para administradores');
       return usersApi(req, res, user, id);
     }
-    if (!isAdmin && ((ADMIN_RESOURCES.has(resource) && req.method !== 'GET') || sub === 'deliver')) {
+    // Excepcion: pedir que se valide una hipotesis es encargar trabajo (como crear un ticket), no configurar el proyecto.
+    const asksHypothesis = resource === 'projects' && sub === 'lab' && parts[3] === 'hypotheses' && parts.length === 4;
+    if (!isAdmin && !asksHypothesis && ((ADMIN_RESOURCES.has(resource) && req.method !== 'GET') || sub === 'deliver')) {
       throw new HttpError(403, 'Solo los administradores pueden cambiar la configuración');
     }
 
@@ -321,6 +329,7 @@ export function createApp({
       if (await watchApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await chatApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      if (await labApi({ db, vault, vms, labTests, worker: jobs, req, res, user, parts, h: helpers, access, ...lab })) return undefined;
       if (await vmsApi({ db, vault, vms, req, res, url, user, parts, h: helpers, access })) return undefined;
       if (await systemApi({ db, app, req, res, user, parts, env: process.env, h: helpers })) return undefined;
     }
@@ -837,6 +846,7 @@ export function createApp({
     }
   });
   server.worker = jobs;
+  server.labTests = labTests;
   server.bus = events;
   return server;
 }

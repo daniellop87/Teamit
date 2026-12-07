@@ -19,6 +19,7 @@ import { budgetStatus, route } from './router.js';
 import { learnSkills, matchSkills, skillsLine } from './skills.js';
 import { createSubagents, expireIdleSubagents } from './subagents.js';
 import { brokerEndpoint, createBroker, writeTvmShim } from './vm-broker.js';
+import { HYPOTHESIS_METHOD } from './lab.js';
 import { agentEnv, egressAllowList, loadSandboxConfig, prependPath, runInSandbox, sandboxPreflight } from './sandbox.js';
 import { RunError } from './errors.js';
 import { nativeMcp, nativePromptLines } from './mcp/native.js';
@@ -500,6 +501,8 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
         `Limites: ${cat.quotas.max_vms} maquinas a la vez, ${cat.quotas.max_creates_per_run} nuevas por ejecucion, caducan a las ${cat.ttl_hours.default} h (maximo ${cat.ttl_hours.max} h; amplia con tvm extend si hace falta).`,
         mine.length ? `Maquinas actuales: ${mine.map((v) => `${v.name} [${v.os}, ${v.status}${v.ip ? `, ${v.ip}` : ''}]`).join('; ')}.` : 'Ahora no hay ninguna maquina creada.',
         'Normas: crea solo lo que necesites, prueba dentro de la maquina (no en el servidor), destruyela con `tvm destroy` al terminar, haz `tvm snapshot` antes de cambios arriesgados. No metas credenciales en comandos: se registran (tapadas) y quedan en el historial. Si algo es denegado por la politica, no intentes rodearlo: explicalo en tu informe.',
+        // El laboratorio existe para esto: que una duda se resuelva con una prueba y no con una opinion.
+        ...HYPOTHESIS_METHOD,
         '',
       ];
     }

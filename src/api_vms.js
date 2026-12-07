@@ -1,5 +1,5 @@
 import { logEvent } from './events.js';
-import { createProxmox } from './proxmox.js';
+import { createProxmox, isInsecureTls } from './proxmox.js';
 import { checkProxmox } from './vm-check.js';
 import { normalizePolicy, parsePolicy } from './vm-policy.js';
 
@@ -45,7 +45,7 @@ export async function vmsApi({ db, vault, vms, req, res, user, parts, url, h, ac
       let px;
       try {
         const { params, fields } = vault.internal(policy.connection, { purpose: 'test', actor });
-        px = createProxmox({ url: params.url, tokenId: params.token_id, secret: fields.secret, fingerprint: params.fingerprint ?? null, insecureTls: !!params.insecure_tls });
+        px = createProxmox({ url: params.url, tokenId: params.token_id, secret: fields.secret, fingerprint: params.fingerprint ?? null, insecureTls: isInsecureTls(params.insecure_tls) });
         h.send(res, 200, await checkProxmox({ px, policy, node: policy.node ?? params.node }));
       } catch (e) {
         h.send(res, 200, { ok: false, results: [{ name: 'credencial', ok: false, level: 'fail', detail: e.message }] });

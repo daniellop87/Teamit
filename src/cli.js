@@ -6,7 +6,7 @@ import { backupName, backupTo, validateBackup } from './backups.js';
 import { newKey } from './vault/crypto.js';
 import { loadSandboxConfig, runSandboxCheck } from './sandbox.js';
 import { openVault } from './vault/vault.js';
-import { createProxmox } from './proxmox.js';
+import { createProxmox, isInsecureTls } from './proxmox.js';
 import { checkProxmox } from './vm-check.js';
 import { createVmService } from './vms.js';
 import { parsePolicy } from './vm-policy.js';
@@ -61,7 +61,7 @@ try {
     if (!policy.enabled) throw new Error(`El proyecto "${proj.name}" no tiene las máquinas activadas: configura su política primero.`);
     const vault = openVault({ dir: process.env.TEAMIT_VAULT_DIR ?? join(dirname(dbPath), 'vault') });
     const { params, fields } = vault.internal(policy.connection, { purpose: 'check', actor: 'cli' });
-    const px = createProxmox({ url: params.url, tokenId: params.token_id, secret: fields.secret, fingerprint: params.fingerprint ?? null, insecureTls: !!params.insecure_tls });
+    const px = createProxmox({ url: params.url, tokenId: params.token_id, secret: fields.secret, fingerprint: params.fingerprint ?? null, insecureTls: isInsecureTls(params.insecure_tls) });
     const { ok, results } = await checkProxmox({ px, policy, node: policy.node ?? params.node });
     const icon = { ok: 'OK    ', warn: 'AVISO ', fail: 'FALLA ' };
     for (const r of results) console.log(`${icon[r.level]} ${r.name}${r.detail ? ` — ${r.detail}` : ''}`);

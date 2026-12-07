@@ -7,6 +7,7 @@ import { assertCallable, checkArgs, createMcpPool, mcpCatalog } from './mcp/regi
 import { availableConnectors } from './connectors.js';
 import { logEvent } from './events.js';
 import { nativeMcp, nativePromptLines } from './mcp/native.js';
+import { parsePolicy } from './vm-policy.js';
 import { startTickets } from './dispatch.js';
 
 export const MANAGER_ID = 'it-manager';
@@ -86,6 +87,17 @@ const QUERY_EXAMPLE = `\`\`\`consultas
 
 const CALL_EXAMPLE = '{"type": "connector_call", "title": "<qué se va a hacer>", "connector": "<id del conector>", "tool": "<herramienta>", "arguments": {"clave": "valor"}}';
 
+/** Si el proyecto tiene laboratorio (máquinas virtuales desechables), el IT Manager lo usa para comprobar las cosas en vez de suponerlas. */
+function labLines(project) {
+  const lab = parsePolicy(project?.vm_policy);
+  if (!lab.enabled) return [];
+  return [
+    '',
+    `Este proyecto tiene un LABORATORIO: máquinas virtuales desechables y aisladas (${lab.templates.map((t) => `${t.name}, ${t.os === 'windows' ? 'Windows' : 'Linux'}`).join('; ')}) donde el equipo puede montar lo que haga falta para probar algo de verdad.`,
+    'Cuando la persona quiera comprobar, reproducir o validar algo (¿funcionará este cambio?, ¿por qué falla esto?, ¿es compatible con…?), no especules: propón con create_tickets una tarea de validación para el agente adecuado. En la descripción escribe la HIPÓTESIS con claridad y qué resultado la confirmaría y cuál la refutaría. El agente lo probará en una máquina y responderá con hipótesis, prueba, evidencia y conclusión (confirmada, refutada o no concluyente).',
+  ];
+}
+
 export function buildChatPrompt({ db, conv, history, message, catalog = [], results = '', canQuery = false, native = null }) {
   const team = db
     .prepare("SELECT id, name, title, department FROM agents WHERE retired_at IS NULL AND kind != 'sub' ORDER BY department, name")
@@ -131,6 +143,7 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     `Proyecto actual: ${project ? project.name : projectId}`,
     open.length ? 'Tickets abiertos en el proyecto (no los dupliques):' : 'No hay tickets abiertos en el proyecto.',
     ...open,
+    ...labLines(project),
   ];
 
   if (native) {
