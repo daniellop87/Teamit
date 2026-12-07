@@ -19,7 +19,9 @@ import { claudeCommand } from './claudebin.js';
 export const RESTART_CODE = 75;
 export const PORT_BUSY_CODE = 76;
 
-const ENV_OF = { runtime: 'TEAMIT_RUNTIME', port: 'PORT', budget_usd_month: 'TEAMIT_BUDGET_USD_MONTH', autorun: 'TEAMIT_AUTORUN' };
+const ENV_OF = { runtime: 'TEAMIT_RUNTIME', port: 'PORT', budget_usd_month: 'TEAMIT_BUDGET_USD_MONTH', autorun: 'TEAMIT_AUTORUN', billing: 'TEAMIT_BILLING' };
+// Cómo se usa Claude: 'auto' (lo que diga Claude Code), 'subscription' (plan: cuenta el uso, no el dinero) o 'api' (pago por uso).
+export const BILLING_CHOICES = ['auto', 'subscription', 'api'];
 export const SETTING_KEYS = Object.keys(ENV_OF);
 
 export class SettingsError extends Error {
@@ -52,6 +54,10 @@ export function validateSettings(raw) {
     }
   }
   if ('autorun' in r) out.autorun = !!r.autorun;
+  if ('billing' in r) {
+    if (!BILLING_CHOICES.includes(r.billing)) throw new SettingsError('billing debe ser "auto", "subscription" (suscripción de Claude) o "api" (pago por uso)');
+    out.billing = r.billing;
+  }
   return out;
 }
 
@@ -84,6 +90,7 @@ export function applySettings(file, env = process.env) {
     if (env[name] !== undefined && env[name] !== '') { locked.push(key); continue; }
     const v = saved[key];
     if (v === undefined || v === null) continue;
+    if (key === 'billing' && v === 'auto') continue; // automático: se le pregunta a Claude Code
     env[name] = key === 'autorun' ? (v ? '1' : '0') : String(v);
   }
   return { file, saved, locked };
@@ -97,6 +104,7 @@ export function effectiveSettings(env = process.env) {
     port: Number(env.PORT ?? 3000),
     budget_usd_month: budget === undefined || budget === '' || !Number.isFinite(Number(budget)) ? null : Number(budget),
     autorun: env.TEAMIT_AUTORUN !== '0',
+    billing: ['subscription', 'api'].includes(String(env.TEAMIT_BILLING ?? '').toLowerCase()) ? String(env.TEAMIT_BILLING).toLowerCase() : 'auto',
   };
 }
 

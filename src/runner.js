@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { availableConnectors, connectorEnv } from './connectors.js';
@@ -25,6 +25,7 @@ import { RunError } from './errors.js';
 import { nativeMcp, nativePromptLines } from './mcp/native.js';
 import { proposableCatalog, proposalPromptLines, recordProposals } from './connector_actions.js';
 import { claudeCommand } from './claudebin.js';
+import { billingMode, holdMessage, noteApiKeySource, noteLimitReached, noteRateLimit, subscriptionHold } from './billing.js';
 
 export { parseDelegation };
 
@@ -110,8 +111,15 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
   // Conectores MCP nativos (solo sin contenedor): Claude Code arranca los conectores y el agente usa las herramientas permitidas.
   // Igual que con `tvm`, se usa el modo "default": lo que no está en --allowedTools se deniega.
   const mcp = cfg.mode === 'none' && mode === 'plan' ? (ctx.mcp ?? null) : null;
-  const noBuiltins = !!mcp && ctx.builtinTools === 'none'; // el chat y las vigilancias no tocan ficheros: solo conectores
-  const restricted = !!ctx.broker || !!mcp;
+  // El chat, las vigilancias y las evaluaciones solo piensan y responden: sin herramientas internas de Claude Code. Cargarlas
+  // (decenas de miles de tokens en cada llamada) gastaba el uso del plan, o el dinero, en algo que no pueden usar.
+  const noBuiltins = ctx.builtinTools === 'none';
+  const restricted = !!ctx.broker || !!mcp || noBuiltins;
+  // Los conectores de la cuenta de Claude Code solo se cargan cuando el agente va a usarlos. En modo plan, además, Claude Code
+  // no deja usar ninguno que no esté permitido expresamente, así que cargarlos solo ocupaba contexto.
+  const strictMcp = mcp ? mcp.strict : (noBuiltins || mode === 'plan');
+  // Con suscripción no hay topes en dólares: lo que cuenta es el uso del plan, y eso lo vigila Claude Code.
+  const capUsd = ctx.maxBudgetUsd && billingMode() === 'api' ? Number(ctx.maxBudgetUsd) : null;
   const tools = [
     ...(ctx.tools ?? []),
     ...(ctx.broker ? ['Bash(tvm:*)'] : []),
@@ -121,17 +129,22 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
   const cliMode = restricted && mode === 'plan' ? 'default' : mode;
   const claudeArgs = [
     '-p', prompt, '--append-system-prompt', agent.system_prompt, '--permission-mode', cliMode,
-    ...(mcp ? ['--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']),
+    // Siempre en modo "stream": además del resultado, Claude Code cuenta ahí el uso del plan y qué herramientas se usaron.
+    '--output-format', 'stream-json', '--verbose',
     ...(mcp && mcp.config !== '{"mcpServers":{}}' ? ['--mcp-config', mcp.config] : []),
-    ...(mcp?.strict ? ['--strict-mcp-config'] : []),
+    ...(strictMcp ? ['--strict-mcp-config'] : []),
     ...(noBuiltins ? ['--tools', ''] : []),
     ...(ctx.model ? ['--model', ctx.model] : []),
     ...(ctx.effort && ctx.passEffort ? ['--effort', ctx.effort] : []),
-    ...(ctx.maxBudgetUsd ? ['--max-budget-usd', String(Number(ctx.maxBudgetUsd).toFixed(4))] : []),
+    ...(capUsd ? ['--max-budget-usd', capUsd.toFixed(4)] : []),
     // Expertos: solo pueden leer la web en los dominios de sus fuentes oficiales (y buscar si esta activado).
     ...(tools.length ? ['--allowedTools', tools.join(',')] : []),
   ];
   const workdir = projectWorkdir(ctx.project);
+  const timeoutMs = ctx.timeoutMs ?? runTimeoutMs();
+  // Plan agotado: no se arranca nada hasta que se renueve (cada intento fallaría igual).
+  const hold = subscriptionHold();
+  if (hold) throw new RunError(holdMessage(hold), 429);
   if (cfg.mode === 'none') {
     // Sin contenedor: el agente corre en el servidor, pero SIN heredar el entorno del servidor (claves, contrasenas, vault...).
     let brokerDir = null;
@@ -148,14 +161,12 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
       // Sin contenedor no hay una orden `tvm` instalada: se deja una dentro de la carpeta de esta ejecucion y se pone en la ruta.
       if (ctx.broker) prependPath(env, writeTvmShim(join(brokerDir, 'bin')));
       const bin = claudeCommand();
-      const { stdout } = await execFileAsync(bin.file, [...bin.args, ...claudeArgs], {
-        timeout: ctx.timeoutMs ?? runTimeoutMs(),
-        signal: ctx.signal,
-        maxBuffer: (mcp ? 64 : 10) * 1024 * 1024,
-        cwd: workdir,
-        env,
-      });
-      return { ...(mcp ? parseClaudeStream(stdout, mcp) : parseClaudeOutput(stdout)), sandbox: 'none' };
+      // windowsHide: en Windows no se abre una ventana de consola por cada llamada.
+      const running = execFileAsync(bin.file, [...bin.args, ...claudeArgs], { timeout: timeoutMs, signal: ctx.signal, maxBuffer: CLAUDE_MAX_BUFFER, cwd: workdir, env, windowsHide: true });
+      // Sin nada que leer por la entrada estándar: si queda abierta, Claude Code espera 3 segundos por si le llega algo.
+      running.child?.stdin?.end();
+      const { stdout } = await running.catch((err) => { throw claudeFailure(err, { timeoutMs, signal: ctx.signal, mcp, cwd: workdir }); });
+      return { ...parseClaudeStream(stdout, mcp), sandbox: 'none' };
     } finally {
       await ctx.broker?.close();
       if (brokerDir) rmSync(brokerDir, { recursive: true, force: true });
@@ -165,9 +176,9 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
   const writable = mode !== 'plan';
   const r = await runInSandbox(cfg, {
     runId: ctx.runId ?? 'run', claudeArgs, workdir, writable, env: ctx.env ?? {}, secretsDir: ctx.secretsDir,
-    egressAllow: ctx.egressAllow ?? [], broker: ctx.broker ?? null, signal: ctx.signal, timeoutMs: ctx.timeoutMs ?? runTimeoutMs(),
-  }).catch((err) => { err.sandbox = cfg.mode; throw err; });
-  return { ...parseClaudeOutput(r.stdout), egress: r.egress, sandbox: cfg.mode };
+    egressAllow: ctx.egressAllow ?? [], broker: ctx.broker ?? null, signal: ctx.signal, timeoutMs, maxBuffer: CLAUDE_MAX_BUFFER,
+  }).catch((err) => { throw Object.assign(claudeFailure(err, { timeoutMs, signal: ctx.signal }), { sandbox: cfg.mode, egress: err.egress ?? null }); });
+  return { ...parseClaudeStream(r.stdout), egress: r.egress, sandbox: cfg.mode };
 }
 
 /**
@@ -177,7 +188,33 @@ claudeRuntime.preflight = (ctx) => sandboxPreflight(loadSandboxConfig(process.en
 /** ¿Puede este runtime entregar los conectores a los agentes? (Con contenedor todavía no: los conectores viven en el servidor.) */
 claudeRuntime.nativeMcp = () => loadSandboxConfig(process.env).mode === 'none';
 
-/** Interpreta la salida JSON de `claude -p --output-format json`; si no es JSON, la trata como texto. */
+const CLAUDE_MAX_BUFFER = 128 * 1024 * 1024;
+const oneLine = (t, n = 300) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+const LOGIN_HINT = 'Claude Code no tiene la sesión iniciada en este equipo: abre una terminal, ejecuta «claude», entra con /login y vuelve a intentarlo';
+
+/**
+ * Por qué un resultado de Claude Code es un fallo, dicho para una persona. null si no lo es.
+ * `limited` indica que la propia llamada informó de que el plan está agotado.
+ */
+export function resultProblem(data, { limited = false, now = Date.now() } = {}) {
+  if (!data?.is_error) return null;
+  const text = oneLine(data.result ?? (Array.isArray(data.errors) ? data.errors.join('; ') : '') ?? '', 400);
+  // El aviso de uso del plan manda. Por el texto solo se deduce si ya se sabe que aquí hay una suscripción: con una clave
+  // de API, «rate limit» es otra cosa (demasiadas peticiones por minuto) y se cuenta tal cual.
+  if (limited || (billingMode() === 'subscription' && /usage limit|hit your .{0,20}limit|session limit|weekly limit|out of extra usage/i.test(text))) {
+    if (!subscriptionHold(now)) noteLimitReached(now);
+    const hold = subscriptionHold(now);
+    return hold ? holdMessage(hold, now) : `has agotado el uso de tu suscripción de Claude (${text})`;
+  }
+  if (data.subtype === 'error_max_budget_usd' || data.terminal_reason === 'budget_exhausted') {
+    return `la llamada superó su tope de gasto (llevaba ${Number(data.total_cost_usd ?? 0).toFixed(2)} USD). Con una suscripción de Claude, elige «Suscripción» en Ajustes y no se aplican topes en dólares; con pago por uso, sube TEAMIT_RUN_MAX_USD (tickets) o TEAMIT_CHAT_CALL_MAX_USD (chat)`;
+  }
+  if (data.subtype === 'error_max_turns') return 'Claude Code paró por haber dado demasiados pasos sin terminar';
+  if (/\/login|not logged in|invalid api key|oauth token|authentication_error|unauthorized/i.test(text)) return `${LOGIN_HINT} (Claude Code dice: «${oneLine(text, 160)}»)`;
+  return text || oneLine(data.subtype ?? data.terminal_reason ?? 'error del agente');
+}
+
+/** Interpreta un resultado de Claude Code (el JSON final); si no es JSON, lo trata como texto. */
 export function parseClaudeOutput(stdout) {
   let data;
   try {
@@ -185,7 +222,8 @@ export function parseClaudeOutput(stdout) {
   } catch {
     return { text: stdout.trim() };
   }
-  if (data.is_error) throw new Error(String(data.result ?? data.subtype ?? 'error del agente').slice(0, 500));
+  const problem = resultProblem(data);
+  if (problem) throw new Error(problem.slice(0, 500));
   const u = data.usage ?? {};
   return {
     text: String(data.result ?? '').trim(),
@@ -195,22 +233,25 @@ export function parseClaudeOutput(stdout) {
   };
 }
 
-/** Carpeta de trabajo de un proyecto: subcarpeta de TEAMIT_WORKDIR; nunca fuera de ella. */
-/**
- * Interpreta la salida de `claude -p --output-format stream-json`: el resultado final y, además, qué herramientas
- * de conectores usó el agente por el camino (para dejar constancia). `mcp.index` traduce el nombre de Claude Code
- * (mcp__servidor__herramienta) al conector y la herramienta de Teamit.
- */
-export function parseClaudeStream(stdout, mcp = null) {
+/** Lee la salida "stream" de Claude Code línea a línea: resultado, herramientas usadas, cuenta y uso del plan. */
+function readClaudeStream(stdout, mcp = null) {
   let final = null;
+  let lastText = '';
+  let pendingTool = false;
+  let limited = false;
   const calls = new Map();
   for (const line of String(stdout).split('\n')) {
     if (!line.startsWith('{')) continue;
     let d;
     try { d = JSON.parse(line); } catch { continue; }
     if (d.type === 'result') final = d;
+    else if (d.type === 'system' && d.subtype === 'init') noteApiKeySource(d.apiKeySource);
+    else if (d.type === 'rate_limit_event') { const u = noteRateLimit(d.rate_limit_info); if (u) limited = u.status === 'rejected'; }
     const content = Array.isArray(d.message?.content) ? d.message.content : [];
     if (d.type === 'assistant') {
+      const text = content.filter((c) => c?.type === 'text').map((c) => c.text).join('').trim();
+      if (text) lastText = text;
+      pendingTool = content.some((c) => c?.type === 'tool_use');
       for (const c of content) {
         if (c?.type !== 'tool_use' || typeof c.name !== 'string' || !c.name.startsWith('mcp__')) continue;
         const known = mcp?.index?.get(c.name);
@@ -229,12 +270,76 @@ export function parseClaudeStream(stdout, mcp = null) {
       }
     }
   }
-  if (!final) throw new Error('Claude Code no devolvió un resultado');
-  const redact = mcp?.redact ?? ((t) => t);
-  const tool_calls = [...calls.values()].slice(0, 200).map((c) => ({ ...c, arguments: redact(JSON.stringify(c.arguments)).slice(0, 2000), preview: redact(c.preview) }));
-  return { ...parseClaudeOutput(JSON.stringify(final)), tool_calls };
+  return { final, lastText, pendingTool, limited, calls };
 }
 
+/**
+ * Interpreta la salida de `claude -p --output-format stream-json`: el resultado final y, además, qué herramientas
+ * de conectores usó el agente por el camino (para dejar constancia). `mcp.index` traduce el nombre de Claude Code
+ * (mcp__servidor__herramienta) al conector y la herramienta de Teamit. De paso toma nota del uso del plan.
+ */
+export function parseClaudeStream(stdout, mcp = null) {
+  const { final, lastText, pendingTool, limited, calls } = readClaudeStream(stdout, mcp);
+  if (!final) {
+    // Un único JSON (o texto) en vez de una secuencia de mensajes: se interpreta como el resultado.
+    const whole = String(stdout).trim();
+    if (whole && !/^\{"type":/m.test(whole)) return { ...parseClaudeOutput(whole), tool_calls: [] };
+    throw new Error('Claude Code no devolvió un resultado');
+  }
+  const redact = mcp?.redact ?? ((t) => t);
+  const tool_calls = [...calls.values()].slice(0, 200).map((c) => ({ ...c, arguments: redact(JSON.stringify(c.arguments)).slice(0, 2000), preview: redact(c.preview) }));
+  // El tope de gasto se comprueba al acabar cada paso: si saltó con la respuesta ya escrita, la respuesta vale (ya está pagada).
+  const answered = final.subtype === 'error_max_budget_usd' && final.stop_reason === 'end_turn' && lastText && !pendingTool;
+  if (!answered) {
+    const problem = resultProblem(final, { limited });
+    if (problem) throw new Error(problem.slice(0, 500));
+  }
+  const u = final.usage ?? {};
+  const fromModels = Object.values(final.modelUsage ?? {}).reduce((acc, m) => ({
+    input: acc.input + (m.inputTokens ?? 0) + (m.cacheReadInputTokens ?? 0) + (m.cacheCreationInputTokens ?? 0), output: acc.output + (m.outputTokens ?? 0),
+  }), { input: 0, output: 0 });
+  const input = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
+  return {
+    text: String(answered ? lastText : (final.result ?? '')).trim(),
+    input_tokens: input || fromModels.input,
+    output_tokens: (u.output_tokens ?? 0) || fromModels.output,
+    cost_usd: Number(final.total_cost_usd ?? 0),
+    tool_calls,
+  };
+}
+
+/**
+ * Claude Code terminó mal (código de salida distinto de cero, tiempo agotado, no arrancó…): devuelve un error que dice
+ * POR QUÉ. Node, por su cuenta, solo dice «Command failed» y repite la orden entera con el encargo dentro, que es lo que
+ * acababa viendo la persona. Lo que cuenta está en lo que Claude Code escribió antes de salir.
+ */
+export function claudeFailure(err, { timeoutMs = null, signal = null, mcp = null, cwd = null } = {}) {
+  if (signal?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR') return err; // cancelada a propósito: lo cuenta quien la canceló
+  const fail = (message) => Object.assign(new Error(message), { code: err?.code ?? null, killed: !!err?.killed, egress: err?.egress ?? null });
+  // Node da el mismo error si falta el programa que si falta la carpeta desde la que se arranca.
+  if (err?.code === 'ENOENT' && cwd && !existsSync(cwd)) return fail(`la carpeta de trabajo no existe: ${cwd}`);
+  if (err?.code === 'ENOENT') return fail('no encuentro Claude Code en este equipo (el programa «claude»). Instálalo, ábrelo una vez para iniciar sesión y vuelve a intentarlo');
+  if (err?.code === 'ENAMETOOLONG' || err?.code === 'E2BIG') return fail('el encargo es demasiado largo para pasárselo a Claude Code (acorta la conversación o empieza una nueva)');
+  if (err?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return fail('Claude Code devolvió demasiados datos');
+  const stdout = String(err?.stdout ?? '');
+  const stderr = String(err?.stderr ?? '');
+  // Lo que Claude Code dejó dicho antes de salir manda sobre todo lo demás.
+  try {
+    const { final, limited } = readClaudeStream(stdout, mcp);
+    const data = final ?? (() => { try { const d = JSON.parse(stdout.trim()); return d && typeof d === 'object' ? d : null; } catch { return null; } })();
+    const problem = data ? resultProblem({ ...data, is_error: true }, { limited }) : null;
+    if (problem) return fail(problem.slice(0, 500));
+  } catch { /* salida ilegible: se sigue con lo demás */ }
+  if (err?.killed && timeoutMs) return fail(`Claude Code no terminó en ${Math.max(1, Math.round(timeoutMs / 60_000))} minutos y se ha parado`);
+  const said = oneLine(stderr.split('\n').filter((l) => l.trim() && !/no stdin data received/i.test(l)).slice(-4).join(' '), 300);
+  if (/requires git-bash|git bash/i.test(said)) return fail(`a Claude Code le falta Git para Windows en este equipo: instálalo (git-scm.com) y vuelve a intentarlo (Claude Code dice: «${oneLine(said, 160)}»)`);
+  if (/\/login|not logged in|invalid api key|oauth token/i.test(said)) return fail(`${LOGIN_HINT} (Claude Code dice: «${oneLine(said, 160)}»)`);
+  if (said) return fail(`Claude Code terminó con un error: ${said}`);
+  const how = err?.signal ? `lo paró la señal ${err.signal}` : `código de salida ${err?.code ?? 'desconocido'}`;
+  return fail(`Claude Code terminó sin explicar por qué (${how})`);
+}
+
+/** Carpeta de trabajo de un proyecto: subcarpeta de TEAMIT_WORKDIR; nunca fuera de ella. */
 export function projectWorkdir(project, base = process.env.TEAMIT_WORKDIR ?? process.cwd()) {
   if (!project?.workdir) return base;
   const dir = resolve(base, project.workdir);
@@ -754,6 +859,9 @@ export function runnable(db, ticket, env = process.env) {
   }
   const agent = db.prepare('SELECT * FROM agents WHERE id = ?').get(ticket.assignee_id);
   if (!agent || agent.retired_at) return { ok: false, reason: 'agente retirado o inexistente' };
+  // Plan de Claude agotado: el trabajo automático espera a que se renueve en vez de fallar ticket a ticket.
+  const hold = subscriptionHold(Date.now(), env);
+  if (hold) return { ok: false, reason: holdMessage(hold) };
   const b = budgetStatus(db, agent, ticket.project_id ?? 'general', env);
   if (b.limited && b.remaining <= 0.0001) return { ok: false, reason: `presupuesto agotado (${b.scope})` };
   return { ok: true };

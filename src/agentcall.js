@@ -22,9 +22,12 @@ export async function callAgent({ db, runtime, agent, projectId = null, text, ru
     project: { workdir: AGENT_SANDBOX_DIR },
     runId,
     maxBudgetUsd: budget.limited ? Math.min(maxUsd, budget.remaining) : maxUsd,
-    ...(model ? { model } : {}),
-    // Con conectores, el agente solo tiene las herramientas de los conectores permitidas (ninguna de ficheros ni de sistema).
-    ...(mcp ? { mcp, builtinTools: 'none' } : {}),
+    // El modelo que se haya fijado en el agente también vale cuando conversa o evalúa (no solo en los tickets).
+    ...(model || (agent.model_mode === 'fixed' && agent.model) ? { model: model || agent.model } : {}),
+    // Solo piensa y responde: ninguna herramienta de ficheros ni de sistema (cargarlas gasta decenas de miles de tokens por
+    // llamada). Con conectores, además, las herramientas de los conectores permitidas.
+    builtinTools: 'none',
+    ...(mcp ? { mcp } : {}),
   });
   const result = typeof out === 'string' ? { text: out } : (out ?? {});
   record?.({

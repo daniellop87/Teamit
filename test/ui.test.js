@@ -42,3 +42,20 @@ test('el resumen de actividad no da por hecho datos que un miembro no recibe (lo
   assert.ok(uses > 0 && uses === guarded, 'st.subagents puede ser null: hay que comprobarlo antes de leerlo');
   assert.match(readFileSync(join(import.meta.dirname, '..', 'src', 'stats.js'), 'utf8'), /subagents: restricted \? null/);
 });
+
+test('conectores en masa, uso del plan y modelo por agente: la pantalla llama a rutas que el servidor atiende', () => {
+  const mcp = readFileSync(join(import.meta.dirname, '..', 'src', 'api_mcp.js'), 'utf8');
+  assert.ok(html.includes("api('mcp/bulk'"), 'la barra de conectores usa mcp/bulk');
+  assert.match(mcp, /id === 'bulk'/);
+  assert.ok(html.includes("api('mcp/' + c.id + '/tools', { method: 'PUT'"), 'cada conector puede clasificar todas sus herramientas');
+  assert.match(mcp, /sub === 'tools' && !subId && req\.method === 'PUT'/);
+  // La regla para proponer «consulta» es la misma en la pantalla (lo que se enseña al confirmar) y en el servidor (lo que se aplica).
+  const registry = readFileSync(join(import.meta.dirname, '..', 'src', 'mcp', 'registry.js'), 'utf8');
+  const verbs = (text, name) => new RegExp(name + ' = /\\(\\^\\|\\[_-\\]\\)\\(([^)]+)\\)').exec(text)?.[1];
+  assert.ok(verbs(html, 'LOOKS_READ') && verbs(html, 'LOOKS_READ') === verbs(registry, 'READ_VERB'), 'los verbos de consulta no coinciden');
+  assert.ok(verbs(html, 'LOOKS_WRITE') && verbs(html, 'LOOKS_WRITE') === verbs(registry, 'WRITE_VERB'), 'los verbos de cambio no coinciden');
+  // El uso del plan llega con las estadísticas y con los ajustes; el modelo se elige de una lista.
+  assert.match(readFileSync(join(import.meta.dirname, '..', 'src', 'api_learning.js'), 'utf8'), /billing: billingView\(env\)/);
+  assert.match(readFileSync(join(import.meta.dirname, '..', 'src', 'api_system.js'), 'utf8'), /billingView\(env\)/);
+  assert.ok(html.includes("name: 'model_choice'") && html.includes('st.billing && st.billing.mode'));
+});
