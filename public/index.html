@@ -1690,7 +1690,7 @@ async function renderStats() {
   const pr = projects.find((x) => x.id === projectId), spent = (st.by_project.find((x) => x.project_id === projectId) || {}).cost_usd || 0;
   if (pr && pr.budget_usd_month != null) box.append(el('div', {}, 'Presupuesto del proyecto: ' + usd(spent) + ' de ' + usd(pr.budget_usd_month), bar(spent, pr.budget_usd_month || 0.0001)));
   for (const a of st.by_agent.filter((x) => x.budget_usd_month != null)) box.append(el('div', {}, a.name + ': ' + usd(a.cost_usd) + ' de ' + usd(a.budget_usd_month), bar(a.cost_usd, a.budget_usd_month || 0.0001)));
-  box.append(el('p', { style: 'color:var(--muted)' }, 'Memoria: ' + st.memory.active + ' recuerdos activos, ' + st.memory.archived + ' archivados · Subagentes activos: ' + st.subagents.active + ' · Consultas entre agentes pendientes: ' + st.pending_consultas + ' · Proyectos pendientes de auditar: ' + st.audits.pending + ' · Riesgos altos/críticos abiertos: ' + st.audits.open_critical + ' · Aprobaciones pendientes: ' + st.approvals.pending + ' · SLA vencidos: ' + st.sla.overdue + ' (vencen en 24 h: ' + st.sla.due_soon + ')'));
+  box.append(el('p', { style: 'color:var(--muted)' }, 'Memoria: ' + st.memory.active + ' recuerdos activos, ' + st.memory.archived + ' archivados' + (st.subagents ? ' · Subagentes activos: ' + st.subagents.active : '') + ' · Consultas entre agentes pendientes: ' + st.pending_consultas + ' · Proyectos pendientes de auditar: ' + st.audits.pending + ' · Riesgos altos/críticos abiertos: ' + st.audits.open_critical + ' · Aprobaciones pendientes: ' + st.approvals.pending + ' · SLA vencidos: ' + st.sla.overdue + ' (vencen en 24 h: ' + st.sla.due_soon + ')'));
 }
 async function renderEvents() {
   if (!me || me.role !== 'admin') return;

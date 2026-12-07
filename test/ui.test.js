@@ -34,3 +34,11 @@ test('laboratorio: la pantalla llama a rutas que el servidor atiende', () => {
     assert.match(server, new RegExp(`sub2 === '${s}'`));
   }
 });
+
+test('el resumen de actividad no da por hecho datos que un miembro no recibe (los subagentes solo los ve un administrador)', () => {
+  // Fallo real: `st.subagents.active` con `subagents: null` dejaba un error en pantalla a cada usuario no administrador.
+  const uses = [...html.matchAll(/st\.subagents\.active/g)].length;
+  const guarded = [...html.matchAll(/st\.subagents \? [^;]*?st\.subagents\.active/g)].length;
+  assert.ok(uses > 0 && uses === guarded, 'st.subagents puede ser null: hay que comprobarlo antes de leerlo');
+  assert.match(readFileSync(join(import.meta.dirname, '..', 'src', 'stats.js'), 'utf8'), /subagents: restricted \? null/);
+});
