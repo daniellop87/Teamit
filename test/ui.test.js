@@ -59,3 +59,12 @@ test('conectores en masa, uso del plan y modelo por agente: la pantalla llama a 
   assert.match(readFileSync(join(import.meta.dirname, '..', 'src', 'api_system.js'), 'utf8'), /billingView\(env\)/);
   assert.ok(html.includes("name: 'model_choice'") && html.includes('st.billing && st.billing.mode'));
 });
+
+test('los patrones de los formularios son válidos para el navegador (Chrome y Edge los compilan con el modificador v)', () => {
+  const patterns = [...html.matchAll(/\spattern="([^"]*)"/g)].map((m) => m[1]);
+  assert.ok(patterns.length >= 2);
+  // Un patrón inválido no da error visible: el navegador lo ignora y deja pasar cualquier cosa.
+  for (const p of patterns) assert.doesNotThrow(() => new RegExp(`^(?:${p})$`, 'v'), `pattern="${p}"`);
+  const user = patterns.find((p) => p.includes('A-Za-z0-9'));
+  assert.ok(new RegExp(`^(?:${user})$`, 'v').test('admin') && !new RegExp(`^(?:${user})$`, 'v').test('a b'));
+});

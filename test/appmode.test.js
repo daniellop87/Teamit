@@ -179,6 +179,10 @@ test('primer arranque: la cuenta se crea desde el navegador con el código del l
     const noClaude = await again.call('PUT', '/api/system/settings', { runtime: 'claude' });
     assert.equal(noClaude.status, 409);
     assert.match(noClaude.data.error, /No encuentro Claude Code/);
+    // El botón «Comprobar que funciona» lo dice claro, sin romper nada.
+    const failedCheck = await again.call('POST', '/api/system/check');
+    assert.deepEqual([failedCheck.status, failedCheck.data.ok], [200, false]);
+    assert.match(failedCheck.data.error, /Claude Code/);
     // El lanzador pide cerrar: apagado ordenado, sin código de error.
     again.child.stdin.write('salir\n');
     assert.equal(await again.exited, 0);
@@ -199,6 +203,10 @@ test('primer arranque: la cuenta se crea desde el navegador con el código del l
     await last.call('POST', '/api/auth/login', { username: 'dani', password: PASS });
     assert.equal((await last.call('GET', '/api/system')).data.settings.runtime, 'claude');
     assert.match(last.log(), /runtime: claude/);
+    // Comprobación de punta a punta: Claude Code arranca como un agente y responde.
+    const check = await last.call('POST', '/api/system/check');
+    assert.deepEqual([check.status, check.data.ok], [200, true]);
+    assert.ok(check.data.answer && check.data.billing);
     // Otra copia en el mismo puerto: sale con un código propio para que el lanzador lo explique en vez de reintentar sin fin.
     const dup = await launch(join(tmp, 'primera'), port, { TEAMIT_DB: join(tmp, 'otra', 'teamit.db') });
     assert.equal(await dup.exited, PORT_BUSY_CODE);

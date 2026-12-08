@@ -56,6 +56,8 @@ namespace Teamit
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch (Exception) { }
+                // Detrás de un proxy de empresa que pide la cuenta de Windows, las versiones nuevas también se comprueban y descargan.
+                try { IWebProxy wp = WebRequest.DefaultWebProxy; if (wp != null) wp.Credentials = CredentialCache.DefaultCredentials; } catch (Exception) { }
                 TrayApp app;
                 try
                 {
@@ -298,12 +300,28 @@ namespace Teamit
             // El puerto no se le impone: el servidor lo saca del mismo sitio que ReadPort (variable PORT, ajustes guardados o 3000),
             // y así se puede cambiar desde los ajustes. Se vuelve a leer en cada arranque por si ha cambiado.
             port = ReadPort();
-            psi.EnvironmentVariables["HOST"] = "127.0.0.1";
-            psi.EnvironmentVariables["TEAMIT_SUPERVISED"] = "1";
-            psi.EnvironmentVariables["TEAMIT_SETUP_TOKEN"] = setupToken;
-            psi.EnvironmentVariables["TEAMIT_LOCAL_TOKEN"] = localToken;
-            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TEAMIT_WORKDIR")))
-                psi.EnvironmentVariables["TEAMIT_WORKDIR"] = Path.Combine(home, "trabajo");
+            // El servidor hereda el entorno de este proceso. Se prepara aquí (y no con las EnvironmentVariables de ProcessStartInfo, que fallan si el
+            // entorno trae la misma variable con distintas mayúsculas, p. ej. «Path» y «PATH»).
+            try
+            {
+                Environment.SetEnvironmentVariable("HOST", "127.0.0.1");
+                Environment.SetEnvironmentVariable("TEAMIT_SUPERVISED", "1");
+                Environment.SetEnvironmentVariable("TEAMIT_SETUP_TOKEN", setupToken);
+                Environment.SetEnvironmentVariable("TEAMIT_LOCAL_TOKEN", localToken);
+                if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TEAMIT_WORKDIR")))
+                    Environment.SetEnvironmentVariable("TEAMIT_WORKDIR", Path.Combine(home, "trabajo"));
+                // Si Claude Code o Git se instalaron con Teamit ya abierto, este proceso tiene la ruta de programas de entonces:
+                // se vuelve a leer de Windows en cada arranque del servidor (también al elegir «Reiniciar Teamit»).
+                string path = FreshPath();
+                if (path != null) Environment.SetEnvironmentVariable("PATH", path);
+                // Claude Code en Windows trabaja con Git Bash. Si no lo encuentra por la ruta, se le indica dónde está.
+                if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CLAUDE_CODE_GIT_BASH_PATH")))
+                {
+                    string bash = FindGitBash();
+                    if (bash != null) Environment.SetEnvironmentVariable("CLAUDE_CODE_GIT_BASH_PATH", bash);
+                }
+            }
+            catch (Exception e) { Log("[lanzador] preparando el entorno: " + e.Message); }
 
             Process p = new Process();
             p.StartInfo = psi;
@@ -329,6 +347,60 @@ namespace Teamit
             {
                 Stop("No se ha podido arrancar el servidor de Teamit: " + e.Message);
             }
+        }
+
+        // Ruta de programas actual según Windows (sistema + usuario), más lo que este proceso tenía y Windows no.
+        private static string FreshPath()
+        {
+            List<string> parts = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string[] sources = new string[] {
+                Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine),
+                Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User),
+                Environment.GetEnvironmentVariable("PATH"),
+            };
+            foreach (string src in sources)
+            {
+                if (string.IsNullOrEmpty(src)) continue;
+                foreach (string raw in src.Split(';'))
+                {
+                    string d = Environment.ExpandEnvironmentVariables(raw.Trim());
+                    if (d.Length > 0 && seen.Add(d.TrimEnd('\\'))) parts.Add(d);
+                }
+            }
+            return parts.Count > 0 ? string.Join(";", parts.ToArray()) : null;
+        }
+
+        // bash.exe de Git para Windows, en los sitios donde lo deja su instalador (para todos o solo para este usuario).
+        private static string FindGitBash()
+        {
+            string[] roots = new string[] {
+                Environment.GetEnvironmentVariable("ProgramFiles"),
+                Environment.GetEnvironmentVariable("ProgramW6432"),
+                Environment.GetEnvironmentVariable("ProgramFiles(x86)"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs"),
+            };
+            foreach (string r in roots)
+            {
+                if (string.IsNullOrEmpty(r)) continue;
+                string bash = Path.Combine(r, "Git", "bin", "bash.exe");
+                if (File.Exists(bash)) return bash;
+            }
+            return null;
+        }
+
+        // Cierra un proceso y todo lo que haya arrancado (Claude Code y sus conectores), no solo el proceso principal.
+        private static void KillTree(Process p)
+        {
+            try
+            {
+                ProcessStartInfo k = new ProcessStartInfo("taskkill", "/T /F /PID " + p.Id);
+                k.UseShellExecute = false;
+                k.CreateNoWindow = true;
+                using (Process t = Process.Start(k)) { t.WaitForExit(10000); }
+            }
+            catch (Exception) { }
+            try { if (!p.HasExited) p.Kill(); } catch (Exception) { }
         }
 
         private void OnNodeExited(Process p, int code)
@@ -387,7 +459,7 @@ namespace Teamit
                 try { p.StandardInput.WriteLine("salir"); p.StandardInput.Flush(); } catch (Exception) { }
                 bool exited = false;
                 try { exited = p.WaitForExit(12000); } catch (Exception) { }
-                if (!exited) { try { p.Kill(); } catch (Exception) { } }
+                if (!exited) KillTree(p);
             }
             Log("[lanzador] Teamit cerrado");
             tray.Dispose();

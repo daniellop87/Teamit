@@ -14,7 +14,10 @@ const execFileAsync = promisify(execFile);
 const ENV_NAMES = new Set([
   'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TERM', 'TZ', 'TMPDIR',
   'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
-  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'REQUESTS_CA_BUNDLE',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'REQUESTS_CA_BUNDLE',
+  // Ajustes de Claude Code que la persona haya puesto en su equipo (sin secretos): se respetan también en los agentes.
+  'DISABLE_AUTOUPDATER', 'DISABLE_TELEMETRY', 'DISABLE_ERROR_REPORTING', 'DISABLE_NON_ESSENTIAL_MODEL_CALLS',
+  'MCP_TIMEOUT', 'MCP_TOOL_TIMEOUT', 'MAX_MCP_OUTPUT_TOKENS',
 ]);
 // En Windows hacen falta ademas las variables con las que el sistema encuentra sus programas y la carpeta del usuario (sin ellas ni
 // Claude Code ni Git Bash arrancan). Ninguna lleva secretos. Alli los nombres no distinguen mayusculas: la ruta suele llamarse "Path".

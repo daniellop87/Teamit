@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +12,7 @@ import { createUser } from '../src/auth.js';
 import { createVault } from '../src/vault/vault.js';
 import { newKey, parseKey } from '../src/vault/crypto.js';
 import { createApp } from '../src/server.js';
-import { claudeRuntime, mockRuntime, parseClaudeStream } from '../src/runner.js';
+import { abortAll, claudeRuntime, liveClaudeCount, mockRuntime, parseClaudeStream } from '../src/runner.js';
 import { monthSpend } from '../src/router.js';
 import { claudeCommand } from '../src/claudebin.js';
 import { nativeMcp, nativePromptLines, nativeToolName } from '../src/mcp/native.js';
@@ -214,6 +214,13 @@ test('lo que recibe Claude Code de verdad: configuración estricta, solo lo perm
   assert.deepEqual(Object.keys(seen.env).filter((k) => k.startsWith('TEAMIT_')), [], 'nada del servidor llega al agente');
   assert.deepEqual(out.tool_calls.map((c) => [c.connector_name, c.tool, c.status]), [['cmdb', 'buscar', 'ok']]);
   assert.equal(out.cost_usd, 0.01);
+  // El prompt va por la entrada estándar y las instrucciones y los conectores, en ficheros que se borran al terminar.
+  assert.equal(seen.prompt, 'hola');
+  assert.equal(seen.system, 'eres un agente');
+  assert.ok(!seen.args.includes('hola') && !seen.args.includes('eres un agente') && !seen.args.includes('--append-system-prompt'));
+  assert.deepEqual(Object.keys(JSON.parse(seen.mcp).mcpServers), ['cmdb']);
+  assert.ok(!seen.mcp.includes(SECRET), 'en el fichero de conectores la credencial va como referencia a la variable');
+  assert.ok(!existsSync(arg('--mcp-config')) && !existsSync(arg('--append-system-prompt-file')), 'los ficheros de la llamada se borran');
 
   // Un ticket (con herramientas de lectura de ficheros) y sin conectores (formato clásico).
   const t = JSON.parse((await claudeRuntime('hola', { system_prompt: 's' }, { permissionMode: 'plan', project: { workdir: '.teamit-review' }, mcp: await nativeMcp({ db, vault, projectId: A.id }) })).text);
@@ -223,6 +230,32 @@ test('lo que recibe Claude Code de verdad: configuración estricta, solo lo perm
   assert.equal(plain.args[plain.args.indexOf('--permission-mode') + 1], 'plan');
   assert.ok(!plain.args.includes('--mcp-config'));
   assert.ok(plain.args.includes('--strict-mcp-config'), 'sin conectores que usar, los de la cuenta de Claude Code no se cargan (solo ocuparían contexto)');
+});
+
+test('un prompt enorme llega entero a Claude Code (en Windows la línea de órdenes no pasa de 32.767 caracteres)', async () => {
+  const prompt = `Ticket con historial largo: ${'línea del historial con acentos y ñ\n'.repeat(1500)}FIN`;
+  const system = `Eres el agente de sistemas. ${'memoria y habilidades '.repeat(1500)}FIN`;
+  assert.ok(prompt.length + system.length > 60_000);
+  const seen = JSON.parse((await claudeRuntime(prompt, { system_prompt: system }, { permissionMode: 'plan', project: { workdir: '.teamit-review' } })).text);
+  assert.equal(seen.prompt, prompt);
+  assert.equal(seen.system, system);
+  assert.ok(seen.args.join(' ').length < 2000, 'la línea de órdenes se queda corta');
+});
+
+test('al apagar no queda ningún Claude Code trabajando solo (tampoco los del chat, que no son tickets)', async () => {
+  const cfg = join(tmp, 'fake-claude.json');
+  writeFileSync(cfg, JSON.stringify({ hang: true }));
+  try {
+    const call = claudeRuntime('hola', { system_prompt: 's' }, { permissionMode: 'plan', builtinTools: 'none', project: { workdir: '.teamit-review' }, timeoutMs: 60_000 }).catch((e) => e);
+    for (let i = 0; i < 100 && liveClaudeCount() === 0; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(liveClaudeCount(), 1);
+    const t0 = Date.now();
+    abortAll('apagado de prueba');
+    const err = await call;
+    assert.ok(err instanceof Error, 'la llamada termina con error, no se queda esperando');
+    assert.ok(Date.now() - t0 < 10_000);
+    assert.equal(liveClaudeCount(), 0);
+  } finally { rmSync(cfg, { force: true }); }
 });
 
 test('en Windows se encuentra el Claude Code real aunque esté instalado con npm (un .cmd no se puede ejecutar directamente)', () => {
@@ -237,6 +270,9 @@ test('en Windows se encuentra el Claude Code real aunque esté instalado con npm
   assert.deepEqual(claudeCommand({ env, platform: 'win32', exists, node: 'node.exe' }), { file: 'C:\\Users\\dani\\.local\\bin\\claude.exe', args: [] }, 'el ejecutable nativo tiene preferencia');
   assert.deepEqual(claudeCommand({ env: { ...env, TEAMIT_CLAUDE_BIN: 'D:\\x\\claude.exe' }, platform: 'win32', exists }), { file: 'D:\\x\\claude.exe', args: [] });
   assert.deepEqual(claudeCommand({ env: {}, platform: 'linux' }), { file: 'claude', args: [] });
+  // Instalado con WinGet y Teamit arrancado antes de que se actualizara la ruta del sistema.
+  const winget = 'C:\\Users\\dani\\AppData\\Local\\Microsoft\\WinGet\\Links\\claude.exe';
+  assert.deepEqual(claudeCommand({ env: { PATH: 'C:\\Windows', LOCALAPPDATA: 'C:\\Users\\dani\\AppData\\Local' }, platform: 'win32', exists: (f) => f === winget }), { file: winget, args: [] });
 });
 
 // ------------------------------------------------------------------ los agentes trabajan con los conectores

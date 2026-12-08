@@ -261,7 +261,7 @@ Para usar agentes reales con Claude Code:
 TEAMIT_RUNTIME=claude npm start
 ```
 
-Claude Code tiene que estar instalado y con la sesión iniciada en el usuario que arranca Teamit (se comprueba al arrancar y se avisa en el registro si no se encuentra). En Windows se busca en el `PATH`, en `%USERPROFILE%\.local\bin` y en la instalación de npm; `TEAMIT_CLAUDE_BIN` indica otra ruta.
+Claude Code tiene que estar instalado y con la sesión iniciada en el usuario que arranca Teamit (se comprueba al arrancar y se avisa en el registro si no se encuentra). En Windows se busca en el `PATH`, en `%USERPROFILE%\.local\bin`, en la instalación de npm y en la de WinGet; `TEAMIT_CLAUDE_BIN` indica otra ruta. El encargo se le pasa a Claude Code por la entrada estándar y las instrucciones del agente y sus conectores en ficheros temporales de cada llamada (se borran al terminar): así no hay límite de tamaño, ni siquiera el de 32.767 caracteres de la línea de órdenes de Windows.
 
 ### Teamit como aplicación de Windows (recomendado)
 
@@ -270,7 +270,7 @@ Descarga **`TeamitSetup.exe`** de [Versiones](https://github.com/daniellop87/Tea
 1. **Instalar**: siguiente, siguiente, instalar. Queda en tu usuario (`%LOCALAPPDATA%\Programs\Teamit`), con acceso en el menú Inicio y, si quieres, en el escritorio. Aparece en *Aplicaciones instaladas* de Windows y se desinstala desde ahí.
 2. **Primer arranque**: se abre el navegador y te pide crear tu cuenta de administrador. Solo puede hacerlo quien ha abierto la aplicación en ese equipo (lleva un código de un solo uso). Empieza en **modo demostración**, que no gasta nada.
 3. **Icono junto al reloj**: Teamit sigue en marcha aunque cierres el navegador. Desde el icono: *Abrir Teamit*, *Iniciar con Windows*, *Abrir en ventana propia* (sin barra del navegador), *Avisar de versiones nuevas*, *Buscar actualizaciones*, *Ver el registro*, *Abrir la carpeta de datos*, *Reiniciar* y *Salir*. Te avisa con un globo cuando algo espera una decisión tuya (aprobaciones, por ejemplo). Si el servidor se cae, lo levanta solo; abrir Teamit dos veces no arranca dos copias.
-4. **Ajustes desde la pantalla**: en *Entorno → Esta instalación* eliges agentes reales (Claude Code) o demostración, cómo usas Claude (suscripción o pago por uso; lo detecta solo) con el uso de tu plan a la vista, el presupuesto mensual si pagas por uso, el puerto y si los agentes empiezan solos. Al guardar, Teamit se reinicia y los aplica. No hay que tocar variables de entorno.
+4. **Ajustes desde la pantalla**: en *Entorno → Esta instalación* eliges agentes reales (Claude Code) o demostración, cómo usas Claude (suscripción o pago por uso; lo detecta solo) con el uso de tu plan a la vista, el presupuesto mensual si pagas por uso, el puerto y si los agentes empiezan solos. Al guardar, Teamit se reinicia y los aplica. No hay que tocar variables de entorno. **Comprobar que funciona** hace una llamada mínima real a Claude Code, exactamente como la de un agente (mismo entorno y carpeta), y dice si responde o por qué no: es la forma rápida de validar el equipo.
 5. **Actualizar**: cuando hay una versión nueva, el icono lo dice; con un clic descarga el instalador, se actualiza y vuelve a abrirse. Tus datos y ajustes no se tocan.
 
 | Dónde | Qué hay |
@@ -288,7 +288,8 @@ Desinstalar **conserva los datos** (pregunta si quieres borrarlos). Teamit escuc
 
 - El instalador **no está firmado**: Windows SmartScreen mostrará «Windows protegió su PC» la primera vez (*Más información → Ejecutar de todas formas*), y algún antivirus puede desconfiar. Para evitarlo hace falta un certificado de firma de código.
 - En Windows los agentes corren sin contenedor (con un entorno mínimo y sin las variables de Teamit). El aislamiento con Docker o Podman es solo para Linux; Teamit lo dice al arrancar si se configura en Windows.
-- Para agentes reales, Claude Code tiene que estar instalado y con la sesión iniciada en tu usuario de Windows; la pantalla de ajustes indica si lo encuentra.
+- Para agentes reales, Claude Code tiene que estar instalado y con la sesión iniciada en tu usuario de Windows; la pantalla de ajustes indica si lo encuentra y el botón *Comprobar que funciona* lo valida de punta a punta.
+- El lanzador vuelve a leer la ruta de programas de Windows en cada arranque del servidor (si instalas Claude Code o Git con Teamit abierto, basta con *Reiniciar*), le indica a Claude Code dónde está Git Bash si no lo encuentra solo, usa la cuenta de Windows con los proxies de empresa para buscar versiones nuevas y, al salir, no deja procesos de Claude Code trabajando sueltos.
 
 **Publicar una versión** (para quien mantiene el repositorio): sube el número de `version` en `package.json` y lleva el cambio a `main`. GitHub Actions construye el instalador en Windows, lo instala y lo prueba de principio a fin (instalar, primer arranque, reinicio, caída del servidor, actualización, desinstalación y migración) y, si todo pasa, publica la versión `v<número>` con `TeamitSetup.exe`. Para construirlo a mano en un Windows: `powershell -ExecutionPolicy Bypass -File .\install\windows\app\construir.ps1 -InstalarInnoSetup`.
 
@@ -467,6 +468,7 @@ Los tickets aceptan `due_at` al crearse y editarse (`null` la quita) y devuelven
 | `GET /api/backup` | Descarga una copia de la base (solo admin). |
 | `GET /api/health` | Comprobación de salud, sin sesión. |
 | `GET/POST /api/setup` | ¿Hay que crear la primera cuenta? / crearla con el código de instalación (solo en la aplicación, sin sesión). |
+| `POST /api/system/check` | Comprueba que Claude Code responde desde Teamit con una llamada mínima real, como la de un agente: `{ ok, ms, answer }` o `{ ok: false, error }` con el motivo (solo administradores; una a la vez). |
 | `GET /api/system` · `PUT /api/system/settings` · `POST /api/system/restart` | Versión, ajustes en vigor (`runtime`, `port`, `budget_usd_month`, `autorun`, `billing`) y uso de Claude (`billing`: suscripción o pago por uso, sesión de Claude Code y uso del plan); guardarlos y reiniciar (solo administradores; el reinicio necesita el lanzador). `GET /api/stats` incluye el mismo `billing`. |
 
 ### Chat con el IT Manager
