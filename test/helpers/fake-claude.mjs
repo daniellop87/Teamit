@@ -12,7 +12,14 @@ if (args.includes('--version')) { console.log('9.9.9 (Claude Code de pruebas)');
 const cfgFile = join(dirname(fileURLToPath(import.meta.url)), 'fake-claude.json');
 const cfg = existsSync(cfgFile) ? JSON.parse(readFileSync(cfgFile, 'utf8')) : {};
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
-const seen = { args, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(TMCP_|TEAMIT_|FAKE_)/.test(k))), cwd: process.cwd() };
+// Como el de verdad: con `-p` y sin prompt en los argumentos, el prompt llega por la entrada estándar.
+let stdin = '';
+if (args.includes('-p')) for await (const chunk of process.stdin) stdin += chunk;
+const fileOf = (flag) => (args.includes(flag) ? readFileSync(args[args.indexOf(flag) + 1], 'utf8') : null);
+const seen = {
+  args, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(TMCP_|TEAMIT_|FAKE_)/.test(k))), cwd: process.cwd(),
+  prompt: stdin, system: fileOf('--append-system-prompt-file'), mcp: fileOf('--mcp-config'),
+};
 const result = { type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(seen), total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } };
 
 const fmt = args[args.indexOf('--output-format') + 1];

@@ -18,7 +18,7 @@ import { openVault } from './vault/vault.js';
 import { createVmService } from './vms.js';
 import { cleanupSandboxes, loadSandboxConfig } from './sandbox.js';
 import { execFile } from 'node:child_process';
-import { claudeCommand } from './claudebin.js';
+import { claudeCommand, claudeEnv } from './claudebin.js';
 import { PORT_BUSY_CODE, applySettings, createClaudeProbe, superviseStdin } from './appmode.js';
 import { attachBillingStore, billingMode, probeAuth } from './billing.js';
 
@@ -123,10 +123,12 @@ if (autorun) {
 attachBillingStore(db);
 if (runtimeName === 'claude' && sandboxCfg.mode === 'none') {
   const bin = claudeCommand();
-  execFile(bin.file, [...bin.args, '--version'], { timeout: 20_000, windowsHide: true }, (err, stdout) => {
+  const said = (err, stdout) => {
     if (err) console.warn(`AVISO: no consigo arrancar Claude Code (${bin.file}): ${err.message}. Los agentes no podran trabajar. Instala Claude Code o indica su ruta con TEAMIT_CLAUDE_BIN.`);
     else console.log(`Claude Code: ${String(stdout).trim()} (${bin.file})`);
-  });
+  };
+  // Un fallo al arrancarlo (en Windows algunos se lanzan en vez de llegar al callback) no puede tumbar Teamit.
+  try { execFile(bin.file, [...bin.args, '--version'], { timeout: 20_000, windowsHide: true, env: claudeEnv() }, said); } catch (e) { said(e); }
   // Con qué cuenta está Claude Code: si es una suscripción, Teamit se guía por el uso del plan y no por dólares.
   probeAuth().then((a) => {
     if (!a.ok) return;

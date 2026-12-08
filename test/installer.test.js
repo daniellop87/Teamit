@@ -149,12 +149,19 @@ test('aplicacion: lanzador, servidor, instalador y prueba hablan el mismo idioma
     assert.match(repo('src', 'appmode.js') + index, new RegExp(`'${word}'`), `el servidor no entiende "${word}"`);
   }
   // lo que el lanzador le pasa al servidor es lo que el servidor lee
+  // (con Environment.SetEnvironmentVariable: el servidor hereda el entorno del lanzador; psi.EnvironmentVariables falla si el
+  // entorno trae la misma variable con dos mayúsculas distintas)
   for (const name of ['TEAMIT_SUPERVISED', 'TEAMIT_SETUP_TOKEN', 'TEAMIT_LOCAL_TOKEN']) {
-    assert.match(cs, new RegExp(`EnvironmentVariables\\["${name}"\\]`));
+    assert.match(cs, new RegExp(`SetEnvironmentVariable\\("${name}"`));
     assert.match(index, new RegExp(name));
   }
-  assert.match(cs, /EnvironmentVariables\["HOST"\] = "127\.0\.0\.1"/, 'solo escucha en este equipo');
-  assert.doesNotMatch(cs, /EnvironmentVariables\["PORT"\]/, 'el puerto lo decide el servidor (variable, ajustes o 3000) para poder cambiarlo desde la pantalla');
+  assert.doesNotMatch(cs, /psi\.EnvironmentVariables/);
+  assert.match(cs, /SetEnvironmentVariable\("HOST", "127\.0\.0\.1"\)/, 'solo escucha en este equipo');
+  assert.doesNotMatch(cs, /SetEnvironmentVariable\("PORT"/, 'el puerto lo decide el servidor (variable, ajustes o 3000) para poder cambiarlo desde la pantalla');
+  // la ruta de programas al día, Git Bash para Claude Code y, al salir, el árbol de procesos entero
+  assert.match(cs, /EnvironmentVariableTarget\.Machine/);
+  assert.match(cs, /CLAUDE_CODE_GIT_BASH_PATH/);
+  assert.match(cs, /taskkill", "\/T \/F \/PID/);
   assert.match(cs, /X-Teamit-Local/);
   assert.match(repo('src', 'api_system.js'), /x-teamit-local/);
   assert.match(cs, /"#instalar=" \+ setupToken/);
