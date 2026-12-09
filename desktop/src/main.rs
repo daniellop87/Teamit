@@ -1,46 +1,129 @@
 // Teamit de escritorio: una capa muy ligera sobre el servidor local de Teamit.
 // - Presencia: un punto en la bandeja de Windows cuyo color y pulso dicen qué hace el equipo.
-// - Barra flotante (Ctrl+Espacio): habla con el IT Manager encima de lo que tengas abierto.
+// - Tira en la barra de tareas: el mismo estado y un acceso a la barra flotante, en el hueco libre de la izquierda.
+// - Barra flotante (Ctrl+Espacio): habla con el IT Manager encima de lo que tengas abierto, sabiendo qué ventana tenías delante.
 // - Panel de misiones (clic en el punto o Ctrl+Mayús+Espacio): qué te espera y qué está en marcha.
-// Las pantallas las sirve el propio servidor (public/desktop/*.html), así usan tu sesión y no duplican lógica.
+// Las pantallas van dentro del programa (ui/) y todo lo que piden a Teamit pasa por el comando «api», que habla con el
+// servidor con el código local que le da Teamit.exe: no hay una segunda sesión que abrir.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use serde_json::{json, Value};
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 const HUD_W: f64 = 760.0;
 const PANEL_W: f64 = 440.0;
+const STRIP_W: f64 = 340.0;
 
 #[derive(Default)]
 struct Presence {
-    server: String,       // idle | working | attention | login | offline
-    hud: Option<String>,  // listening | thinking (mientras la barra está abierta)
+    server: String,      // idle | working | attention | login | offline
+    hud: Option<String>, // listening | thinking (mientras la barra está abierta)
     detail: String,
 }
 
 struct Shared {
     base: String,
-
+    token: String,
+    supervised: bool,
     presence: Mutex<Presence>,
     panel_hidden_at: Mutex<Option<Instant>>,
+    window_title: Mutex<String>, // la ventana que tenías delante al abrir la barra
+    strip_on: Mutex<bool>,
 }
 
 fn base_url() -> String {
     std::env::var("TEAMIT_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".into()).trim_end_matches('/').to_string()
 }
 
-/* ---------- Windows: hablar con Teamit.exe y no duplicarse ---------- */
+/* ---------- Preferencias (carpeta de datos de Teamit) ---------- */
+
+fn prefs_path() -> std::path::PathBuf {
+    let home = std::env::var("TEAMIT_HOME").ok().filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("{}\\Teamit", std::env::var("LOCALAPPDATA").unwrap_or_default()));
+    std::path::Path::new(&home).join("escritorio.json")
+}
+
+fn load_strip_pref() -> bool {
+    std::fs::read_to_string(prefs_path()).ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get("tira").and_then(Value::as_bool))
+        .unwrap_or(true)
+}
+
+fn save_strip_pref(on: bool) {
+    let p = prefs_path();
+    if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
+    let _ = std::fs::write(p, json!({ "tira": on }).to_string());
+}
+
+/* ---------- Hablar con el servidor ---------- */
+
+fn http(base: &str, token: &str, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
+    if !path.starts_with("/api/") { return (400, json!({ "error": "Ruta no permitida" })); }
+    let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).timeout(Duration::from_secs(30)).build();
+    let req = agent.request(method, &format!("{base}{path}")).set("x-teamit-desktop", token);
+    let res = match body { Some(b) => req.send_json(b), None => req.call() };
+    match res {
+        Ok(r) => { let s = r.status(); (s, r.into_json().unwrap_or(Value::Null)) }
+        Err(ureq::Error::Status(s, r)) => (s, r.into_json().unwrap_or(Value::Null)),
+        Err(_) => (0, json!({ "error": "No hay conexión con Teamit. ¿Está abierto?" })),
+    }
+}
+
+fn creds(app: &AppHandle) -> (String, String) {
+    let s = app.state::<Shared>();
+    (s.base.clone(), s.token.clone())
+}
+
+/// Cada pocos segundos mira qué hace el equipo y lo deja en la presencia (punto de la bandeja y tira).
+fn watch_loop(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        let (base, token) = creds(&app);
+        let (level, detail): (&str, String) = match http(&base, &token, "GET", "/api/watch/count", None) {
+            (200, count) => {
+                let tickets = match http(&base, &token, "GET", "/api/tickets", None) { (200, Value::Array(a)) => a, _ => vec![] };
+                let running = tickets.iter()
+                    .filter(|t| matches!(t.get("job_status").and_then(Value::as_str), Some("running") | Some("queued")))
+                    .count();
+                let n = |k: &str| count.get(k).and_then(Value::as_u64).unwrap_or(0);
+                let waiting = n("new") + n("changes");
+                let mut parts = vec![];
+                if running > 0 { parts.push(format!("{running} en marcha")); }
+                if waiting > 0 { parts.push(format!("{waiting} {}", if waiting == 1 { "te espera" } else { "te esperan" })); }
+                (if running > 0 { "working" } else if waiting > 0 { "attention" } else { "idle" }, parts.join(" · "))
+            }
+            (401, _) => ("login", if token.is_empty() { "ábrelo desde Teamit".into() } else { "falta crear la cuenta".into() }),
+            _ => ("offline", String::new()),
+        };
+        {
+            let s = app.state::<Shared>();
+            let mut p = s.presence.lock().unwrap();
+            p.server = level.into();
+            p.detail = detail;
+        }
+        std::thread::sleep(Duration::from_secs(6));
+    });
+}
+
+/* ---------- Windows: Teamit.exe, barra de tareas y ventana activa ---------- */
 
 #[cfg(windows)]
 mod win {
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, RECT};
+    use windows_sys::Win32::System::Registry::{RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD};
     use windows_sys::Win32::System::Threading::{CreateMutexW, OpenEventW, SetEvent};
+    use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABM_GETTASKBARPOS, APPBARDATA};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+        HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    };
 
     fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }
 
@@ -64,12 +147,82 @@ mod win {
             !h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS
         }
     }
-}
 
-#[cfg(not(windows))]
-mod win {
-    pub fn signal(_: &str) -> bool { false }
-    pub fn already_running() -> bool { false }
+    fn reg_dword(sub: &str, name: &str) -> Option<u32> {
+        let (s, n) = (wide(sub), wide(name));
+        let (mut v, mut size) = (0u32, 4u32);
+        let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, s.as_ptr(), n.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut v as *mut u32 as *mut _, &mut size) };
+        if r == 0 { Some(v) } else { None }
+    }
+
+    /// Dónde debe abrirse Teamit.exe (p. ej. «#/avisos»): lo recoge al recibir TeamitAppOpen.
+    pub fn set_open_path(path: &str) {
+        let (s, n, v) = (wide(r"Software\Teamit"), wide("AbrirEn"), wide(path));
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, s.as_ptr(), n.as_ptr(), REG_SZ, v.as_ptr() as *const _, (v.len() * 2) as u32); }
+    }
+
+    pub struct Taskbar { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32, pub autohide: bool, pub left_aligned: bool, pub widgets: bool, pub light: bool }
+
+    pub fn taskbar() -> Option<Taskbar> {
+        let mut d: APPBARDATA = unsafe { std::mem::zeroed() };
+        d.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
+        if unsafe { SHAppBarMessage(ABM_GETTASKBARPOS, &mut d) } == 0 { return None; }
+        let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut d) };
+        let adv = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+        Some(Taskbar {
+            left: d.rc.left, top: d.rc.top, right: d.rc.right, bottom: d.rc.bottom,
+            autohide: state & 1 != 0, // ABS_AUTOHIDE
+            left_aligned: reg_dword(adv, "TaskbarAl") == Some(0),
+            widgets: reg_dword(adv, "TaskbarDa").unwrap_or(1) != 0,
+            light: reg_dword(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme") == Some(1),
+        })
+    }
+
+    fn class_of(h: HWND) -> String {
+        let mut buf = [0u16; 64];
+        let n = unsafe { GetClassNameW(h, buf.as_mut_ptr(), 64) };
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+
+    /// Hay algo a pantalla completa delante (vídeo, presentación): entonces no se ve la barra de tareas y la tira tampoco debe.
+    pub fn fullscreen_in_front(mon: (i32, i32, i32, i32)) -> bool {
+        unsafe {
+            let h = GetForegroundWindow();
+            if h.is_null() { return false; }
+            if matches!(class_of(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") { return false; }
+            let mut r: RECT = std::mem::zeroed();
+            if GetWindowRect(h, &mut r) == 0 { return false; }
+            r.left <= mon.0 && r.top <= mon.1 && r.right >= mon.2 && r.bottom >= mon.3
+        }
+    }
+
+    /// Título de la ventana que tienes delante (vacío si es el escritorio o la barra de tareas).
+    pub fn foreground_title() -> String {
+        unsafe {
+            let h = GetForegroundWindow();
+            if h.is_null() || matches!(class_of(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") { return String::new(); }
+            let mut buf = [0u16; 512];
+            let n = GetWindowTextW(h, buf.as_mut_ptr(), 512);
+            String::from_utf16_lossy(&buf[..n.max(0) as usize]).trim().to_string()
+        }
+    }
+
+    /// Una ventana que no se queda con el foco al enseñarla ni al pulsarla (la tira): lo que tenías delante sigue delante.
+    pub fn no_activate(h: HWND) {
+        unsafe {
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize);
+        }
+    }
+
+    pub fn show_quiet(h: HWND) {
+        unsafe { ShowWindow(h, SW_SHOWNOACTIVATE); }
+    }
+
+    /// La barra de tareas también está siempre encima: al pulsarla puede tapar la tira, así que se vuelve a subir.
+    pub fn keep_on_top(h: HWND) {
+        unsafe { SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+    }
 }
 
 /* ---------- Icono de presencia ---------- */
@@ -125,7 +278,7 @@ fn label_of(state: &str) -> &'static str {
         "thinking" => "Pensando",
         "working" => "Trabajando",
         "attention" => "Te espera algo",
-        "login" => "Entra en Teamit",
+        "login" => "Falta entrar",
         "offline" => "Sin conexión con Teamit",
         _ => "En reposo",
     }
@@ -158,55 +311,77 @@ fn pulse_loop(app: AppHandle) {
     });
 }
 
-/* ---------- Ventanas ---------- */
+/* ---------- Tira en la barra de tareas ---------- */
 
-fn page(app: &AppHandle, name: &str) -> WebviewUrl {
-    let base = &app.state::<Shared>().base;
-    WebviewUrl::External(format!("{base}/desktop/{name}.html").parse().expect("URL de Teamit no válida"))
+/// Dónde va la tira (píxeles físicos), o None si ahora no tiene sitio.
+#[cfg(windows)]
+fn strip_rect(w: &WebviewWindow, t: &win::Taskbar) -> Option<(i32, i32, u32, u32)> {
+    let (tw, th) = (t.right - t.left, t.bottom - t.top);
+    // Solo con la barra abajo, fija y con los iconos centrados: es cuando queda libre el hueco de la izquierda.
+    if t.autohide || t.left_aligned || tw <= th || th < 24 { return None; }
+    let m = w.primary_monitor().ok().flatten()?;
+    let (mx, my) = (m.position().x, m.position().y);
+    let (mw, mh) = (m.size().width as i32, m.size().height as i32);
+    if (t.bottom - (my + mh)).abs() > 2 || t.top <= my { return None; }
+    if win::fullscreen_in_front((mx, my, mx + mw, my + mh)) { return None; }
+    let sc = m.scale_factor();
+    // Con Widgets activado, su botón (el tiempo) ocupa el principio de la barra.
+    let offset = ((if t.widgets { 196.0 } else { 10.0 }) * sc) as i32;
+    let width = ((STRIP_W * sc) as i32).min((tw as f64 * 0.25) as i32 - offset);
+    if width < (200.0 * sc) as i32 { return None; }
+    let pad = (5.0 * sc) as i32;
+    Some((t.left + offset, t.top + pad, width as u32, (th - 2 * pad).max(1) as u32))
 }
 
-fn glass(win: &WebviewWindow) {
-    #[cfg(target_os = "windows")]
-    if window_vibrancy::apply_acrylic(win, Some((20, 19, 17, 215))).is_err() {
-        let _ = win.eval("document.documentElement.classList.add('solid')");
-    }
+#[cfg(windows)]
+fn strip_loop(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut placed: Option<(i32, i32, u32, u32)> = None;
+        loop {
+            std::thread::sleep(Duration::from_millis(800));
+            let Some(w) = app.get_webview_window("strip") else { continue };
+            let on = *app.state::<Shared>().strip_on.lock().unwrap();
+            let want = if on { win::taskbar().and_then(|t| strip_rect(&w, &t)) } else { None };
+            match want {
+                Some(r) => {
+                    let Ok(h) = w.hwnd() else { continue };
+                    if placed != Some(r) {
+                        let _ = w.set_size(tauri::PhysicalSize::new(r.2, r.3));
+                        let _ = w.set_position(PhysicalPosition::new(r.0, r.1));
+                        if placed.is_none() { win::show_quiet(h.0 as _); }
+                        placed = Some(r);
+                    }
+                    win::keep_on_top(h.0 as _);
+                }
+                None => if placed.take().is_some() { let _ = w.hide(); },
+            }
+        }
+    });
+}
+
+/* ---------- Ventanas ---------- */
+
+fn surface(app: &AppHandle, label: &str, page: &str, w: f64, h: f64) -> tauri::Result<WebviewWindow> {
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
+        .title("Teamit")
+        .inner_size(w, h)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .visible(false)
+        .build()
 }
 
 fn create_windows(app: &AppHandle) -> tauri::Result<()> {
-    let hud = WebviewWindowBuilder::new(app, "hud", page(app, "hud"))
-        .title("Teamit")
-        .inner_size(HUD_W, 120.0)
-        .decorations(false)
-        .transparent(true)
-        .shadow(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .visible(false)
-        .build()?;
-    glass(&hud);
-
-    let panel = WebviewWindowBuilder::new(app, "panel", page(app, "panel"))
-        .title("Teamit · Misiones")
-        .inner_size(PANEL_W, 700.0)
-        .decorations(false)
-        .transparent(true)
-        .shadow(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .visible(false)
-        .build()?;
-    glass(&panel);
-
-    // Ventana invisible que mira el estado del equipo y mueve el punto de la bandeja.
-    WebviewWindowBuilder::new(app, "presence", page(app, "presence"))
-        .title("Teamit · presencia")
-        .inner_size(1.0, 1.0)
-        .decorations(false)
-        .skip_taskbar(true)
-        .visible(false)
-        .build()?;
+    // Sin sombra ni cristal de Windows: la página dibuja su propio panel redondeado (Windows 11 no respeta el tono del cristal).
+    for (label, page, w, h) in [("hud", "hud.html", HUD_W, 120.0), ("panel", "panel.html", PANEL_W, 700.0), ("strip", "strip.html", STRIP_W, 36.0)] {
+        let win = surface(app, label, page, w, h)?;
+        let _ = win.set_shadow(false);
+        #[cfg(windows)]
+        if label == "strip" { if let Ok(h) = win.hwnd() { win::no_activate(h.0 as _); } }
+    }
     Ok(())
 }
 
@@ -217,6 +392,12 @@ fn monitor_rect(win: &WebviewWindow) -> Option<(i32, i32, u32, u32, f64)> {
 
 fn show_hud(app: &AppHandle) {
     let Some(w) = app.get_webview_window("hud") else { return };
+    // Antes de quitarle el foco: qué ventana tenías delante.
+    #[cfg(windows)]
+    {
+        let t = win::foreground_title();
+        *app.state::<Shared>().window_title.lock().unwrap() = if t.starts_with("Teamit") { String::new() } else { t };
+    }
     if let Some((mx, my, mw, mh, sc)) = monitor_rect(&w) {
         let x = mx + ((mw as f64 - HUD_W * sc) / 2.0) as i32;
         let y = my + (mh as f64 * 0.16) as i32;
@@ -242,7 +423,7 @@ fn toggle_panel(app: &AppHandle) {
     hide(app, "hud");
     if let Some((mx, my, mw, mh, sc)) = monitor_rect(&w) {
         // Pegado al borde derecho, sin tapar la barra de tareas (48 px).
-        let h = mh as f64 / sc - 48.0;
+        let h = mh as f64 / sc - 48.0; // el panel deja 10 px de aire alrededor para su sombra
         let _ = w.set_size(LogicalSize::new(PANEL_W, h));
         let _ = w.set_position(PhysicalPosition::new(mx + mw as i32 - (PANEL_W * sc) as i32, my));
     }
@@ -267,8 +448,15 @@ fn set_hud(app: &AppHandle, s: Option<&str>) {
     p.hud = s.map(String::from);
 }
 
+/// Abre Teamit. Con Teamit.exe detrás, en su propia ventana (la de siempre, con su sesión); si no, en una ventana de aquí.
 fn open_app(app: &AppHandle, path: &str) {
-    let url = format!("{}/{}", app.state::<Shared>().base, path.trim_start_matches('/'));
+    let hash = path.trim_start_matches('/');
+    #[cfg(windows)]
+    if app.state::<Shared>().supervised {
+        win::set_open_path(hash);
+        if win::signal("TeamitAppOpen") { return; }
+    }
+    let url = format!("{}/{}", app.state::<Shared>().base, hash);
     if let Some(w) = app.get_webview_window("app") {
         let _ = w.eval(&format!("location.href = {:?}", url));
         let _ = w.show();
@@ -277,22 +465,19 @@ fn open_app(app: &AppHandle, path: &str) {
         return;
     }
     if let Ok(u) = url.parse() {
-        let _ = WebviewWindowBuilder::new(app, "app", WebviewUrl::External(u))
-            .title("Teamit")
-            .inner_size(1360.0, 860.0)
-            .center()
-            .build();
+        let _ = WebviewWindowBuilder::new(app, "app", WebviewUrl::External(u)).title("Teamit").inner_size(1360.0, 860.0).center().build();
     }
 }
 
-/* ---------- Comandos que llaman las páginas ---------- */
+/* ---------- Comandos que llaman las pantallas ---------- */
 
 #[tauri::command]
-fn set_presence(app: AppHandle, level: String, detail: Option<String>) {
-    let shared = app.state::<Shared>();
-    let mut p = shared.presence.lock().unwrap();
-    p.server = level;
-    p.detail = detail.unwrap_or_default();
+async fn api(app: AppHandle, method: String, path: String, body: Option<Value>) -> Value {
+    let (base, token) = creds(&app);
+    let (status, data) = tauri::async_runtime::spawn_blocking(move || http(&base, &token, &method, &path, body.as_ref()))
+        .await
+        .unwrap_or((0, json!({ "error": "Fallo interno de Teamit de escritorio" })));
+    json!({ "status": status, "data": data })
 }
 
 #[tauri::command]
@@ -315,9 +500,35 @@ fn fit(app: AppHandle, label: String, height: f64) {
     }
 }
 
+/// Lo que tenías delante al abrir la barra: el título de la ventana y lo último que copiaste.
 #[tauri::command]
-fn clipboard_text() -> String {
-    arboard::Clipboard::new().and_then(|mut c| c.get_text()).map(|t| t.chars().take(4000).collect()).unwrap_or_default()
+fn hud_context(app: AppHandle) -> Value {
+    let clip: String = arboard::Clipboard::new().and_then(|mut c| c.get_text()).map(|t| t.chars().take(4000).collect()).unwrap_or_default();
+    let title = app.state::<Shared>().window_title.lock().unwrap().clone();
+    json!({ "title": title, "clip": clip })
+}
+
+#[tauri::command]
+fn strip_info(app: AppHandle) -> Value {
+    let (state, detail) = {
+        let s = app.state::<Shared>();
+        let p = s.presence.lock().unwrap();
+        (effective(&p), p.detail.clone())
+    };
+    #[cfg(windows)]
+    let light = win::taskbar().is_some_and(|t| t.light);
+    #[cfg(not(windows))]
+    let light = false;
+    json!({ "state": state, "label": label_of(&state), "detail": detail, "light": light })
+}
+
+#[tauri::command]
+fn show_surface(app: AppHandle, name: String) {
+    match name.as_str() {
+        "hud" => toggle_hud(&app),
+        "panel" => toggle_panel(&app),
+        _ => {}
+    }
 }
 
 #[tauri::command]
@@ -330,11 +541,20 @@ fn open_teamit(app: AppHandle, path: Option<String>) {
 /* ---------- Arranque ---------- */
 
 fn main() {
+    #[cfg(windows)]
     if win::already_running() { return; }
     let supervised = std::env::args().any(|a| a == "--supervised");
     let app = tauri::Builder::default()
-        .manage(Shared { base: base_url(), presence: Mutex::new(Presence::default()), panel_hidden_at: Mutex::new(None) })
-        .invoke_handler(tauri::generate_handler![set_presence, hud_state, hide_window, fit, clipboard_text, open_teamit])
+        .manage(Shared {
+            base: base_url(),
+            token: std::env::var("TEAMIT_LOCAL_TOKEN").unwrap_or_default(),
+            supervised,
+            presence: Mutex::new(Presence::default()),
+            panel_hidden_at: Mutex::new(None),
+            window_title: Mutex::new(String::new()),
+            strip_on: Mutex::new(load_strip_pref()),
+        })
+        .invoke_handler(tauri::generate_handler![api, hud_state, hide_window, fit, hud_context, strip_info, show_surface, open_teamit])
         .on_window_event(|win, ev| {
             // La barra y el panel se van solos en cuanto pasas a otra cosa.
             if let WindowEvent::Focused(false) = ev {
@@ -361,6 +581,8 @@ fn main() {
             let m_hud = MenuItem::with_id(app, "hud", "Barra flotante\tCtrl+Espacio", true, None::<&str>)?;
             let m_panel = MenuItem::with_id(app, "panel", "Misiones\tCtrl+Mayús+Espacio", true, None::<&str>)?;
             let m_app = MenuItem::with_id(app, "app", "Abrir Teamit", true, None::<&str>)?;
+            let strip_on = *app.state::<Shared>().strip_on.lock().unwrap();
+            let m_strip = CheckMenuItem::with_id(app, "strip", "Tira en la barra de tareas", true, strip_on, None::<&str>)?;
             // Con Teamit.exe detrás, sus opciones (arranque, actualizaciones, registro, salir) se abren desde aquí.
             let m_quit = if supervised {
                 MenuItem::with_id(app, "options", "Más opciones de Teamit…", true, None::<&str>)?
@@ -368,19 +590,34 @@ fn main() {
                 MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?
             };
             let sep = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&m_hud, &m_panel, &m_app, &sep, &m_quit])?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
+            let menu = Menu::with_items(app, &[&m_hud, &m_panel, &m_app, &sep, &m_strip, &sep2, &m_quit])?;
 
+            let strip_item = m_strip.clone();
             TrayIconBuilder::with_id("presence")
                 .icon(dot_icon("offline", 0.0))
                 .tooltip("Teamit")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app, ev| match ev.id().as_ref() {
+                .on_menu_event(move |app, ev| match ev.id().as_ref() {
                     "hud" => show_hud(app),
                     "panel" => toggle_panel(app),
                     "app" => open_app(app, "/"),
+                    "strip" => {
+                        let on = {
+                            let s = app.state::<Shared>();
+                            let mut v = s.strip_on.lock().unwrap();
+                            *v = !*v;
+                            *v
+                        };
+                        save_strip_pref(on);
+                        let _ = strip_item.set_checked(on);
+                    }
                     "quit" => app.exit(0),
-                    "options" => { win::signal("TeamitAppMenu"); }
+                    "options" => {
+                        #[cfg(windows)]
+                        win::signal("TeamitAppMenu");
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, ev| {
@@ -391,7 +628,10 @@ fn main() {
                 .build(app)?;
 
             create_windows(&handle)?;
-            pulse_loop(handle);
+            watch_loop(handle.clone());
+            pulse_loop(handle.clone());
+            #[cfg(windows)]
+            strip_loop(handle);
             Ok(())
         })
         .build(tauri::generate_context!())

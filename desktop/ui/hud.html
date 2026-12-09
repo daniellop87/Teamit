@@ -6,8 +6,8 @@
 <style>
 :root { color-scheme: dark; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
 html, body { margin: 0; background: transparent; color: #F7F6F3; overflow: hidden; }
-html.solid body { background: rgba(27, 26, 24, .97); }
-#root { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+/* La ventana es transparente: el panel redondeado y su sombra los dibuja la página, igual en todos los Windows. */
+#root { margin: 10px 10px 26px; padding: 14px; display: flex; flex-direction: column; gap: 12px; background: #1D1C1A; border: 1px solid rgba(255,255,255,.08); border-radius: 14px; box-shadow: 0 14px 40px rgba(0,0,0,.38), 0 2px 8px rgba(0,0,0,.2); }
 .row { display: flex; align-items: center; gap: 12px; padding: 4px 6px; }
 .mic { flex: none; width: 30px; height: 30px; border-radius: 50%; background: #3B82F6; display: grid; place-items: center; }
 .mic.busy { background: #F59E0B; animation: pulse 1.4s ease-out infinite; }
@@ -61,13 +61,15 @@ const T = window.__TAURI__ && window.__TAURI__.core;
 const inv = (c, a) => (T ? T.invoke(c, a) : Promise.resolve());
 const $ = (id) => document.getElementById(id);
 const KEY = 'teamit.hud.chat';
-let clip = '', useClip = false, busy = false;
+let clip = '', useClip = false, winTitle = '', useWin = false, busy = false;
 
+// Todo pasa por el programa (comando «api»): él habla con Teamit con el código local que le da Teamit.exe.
 async function api(path, { method = 'GET', body } = {}) {
-  const r = await fetch(path, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
-  if (r.status === 401) { const e = new Error('Las ventanas de escritorio guardan su propia sesión. Entra una vez y la barra ya funciona.'); e.login = true; throw e; }
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || 'Teamit respondió ' + r.status);
+  const r = T ? await T.invoke('api', { method, path, body: body ?? null }) : { status: 0, data: {} };
+  const j = (r && r.data) || {};
+  if (!r || r.status === 0) { const e = new Error(j.error || 'No hay conexión con Teamit. ¿Está abierto?'); e.status = 0; throw e; }
+  if (r.status === 401) { const e = new Error('Teamit todavía no tiene una cuenta en este equipo, o no se ha abierto desde su icono. Ábrelo una vez y la barra ya funciona.'); e.status = 401; e.login = true; throw e; }
+  if (r.status >= 400) { const e = new Error(j.error || 'Teamit respondió ' + r.status); e.status = r.status; throw e; }
   return j;
 }
 
@@ -97,17 +99,22 @@ function md(text) {
   return out.join('');
 }
 
-function fit() { inv('fit', { label: 'hud', height: Math.ceil($('root').getBoundingClientRect().height) }); }
+function fit() { inv('fit', { label: 'hud', height: Math.ceil($('root').getBoundingClientRect().height) + 36 }); }
 new ResizeObserver(fit).observe($('root'));
 
-function renderChips() {
-  const c = $('chips'); c.innerHTML = '';
-  if (!clip) return;
+const short = (t, n) => '«' + t.replace(/\s+/g, ' ').slice(0, n) + (t.length > n ? '…' : '') + '»';
+function chip(on, label, onLabel, text, toggle) {
   const b = document.createElement('button');
-  b.className = 'chip' + (useClip ? ' on' : '');
-  b.textContent = (useClip ? '✓ Con lo copiado: ' : 'Usar lo copiado: ') + '«' + clip.replace(/\s+/g, ' ').slice(0, 70) + (clip.length > 70 ? '…' : '') + '»';
-  b.onclick = () => { useClip = !useClip; renderChips(); $('q').focus(); };
-  c.append(b);
+  b.className = 'chip' + (on ? ' on' : '');
+  b.textContent = (on ? '✓ ' + onLabel : label) + ': ' + text;
+  b.onclick = () => { toggle(); renderChips(); $('q').focus(); };
+  $('chips').append(b);
+}
+function renderChips() {
+  $('chips').innerHTML = '';
+  // Lo que tenías delante: la ventana y lo último que copiaste. Solo se envía si lo marcas.
+  if (winTitle) chip(useWin, 'Sobre la ventana', 'Sobre', short(winTitle, 50), () => { useWin = !useWin; });
+  if (clip) chip(useClip, 'Usar lo copiado', 'Con lo copiado', short(clip, 60), () => { useClip = !useClip; });
 }
 
 function card(html, cls = '') { const d = document.createElement('div'); d.className = 'card ' + cls; d.innerHTML = html; $('cards').append(d); return d; }
@@ -139,7 +146,9 @@ function setBusy(on) {
 async function send() {
   const text = $('q').value.trim();
   if (!text || busy) return;
-  const body = useClip && clip ? text + '\n\nTexto que tengo seleccionado:\n"""\n' + clip + '\n"""' : text;
+  let body = text;
+  if (useWin && winTitle) body += '\n\n(Lo pido con esta ventana delante: «' + winTitle + '»)';
+  if (useClip && clip) body += '\n\nTexto que tengo seleccionado:\n"""\n' + clip + '\n"""';
   clearCards();
   card('<div class="muted">El IT Manager está mirando tus herramientas…</div>');
   setBusy(true);
@@ -152,7 +161,7 @@ async function send() {
       await new Promise((r) => setTimeout(r, 1200));
       data = await api('/api/chat/' + id);
     }
-    $('q').value = ''; useClip = false; renderChips();
+    $('q').value = ''; useClip = false; useWin = false; renderChips();
     render(data, mine && mine.id);
   } catch (e) { showError(e); }
   setBusy(false);
@@ -204,7 +213,11 @@ $('full').onclick = () => inv('open_teamit', { path: '/#/inicio' });
 // Lo llama la app cada vez que aparece la barra.
 window.hudOpen = async () => {
   $('q').focus(); $('q').select();
-  try { const t = await inv('clipboard_text'); if (t !== clip) { clip = t || ''; useClip = false; } } catch { clip = ''; }
+  try {
+    const c = (await inv('hud_context')) || {};
+    if ((c.clip || '') !== clip) { clip = c.clip || ''; useClip = false; }
+    if ((c.title || '') !== winTitle) { winTitle = c.title || ''; useWin = false; }
+  } catch { clip = ''; winTitle = ''; }
   renderChips();
   // Si falta la sesión, se dice al abrir y no después de escribir.
   if (!busy) { try { await api('/api/auth/me'); if ($('cards').querySelector('.login')) clearCards(); } catch (e) { if (e.login) { showError(e); $('cards').lastChild.classList.add('login'); } } }
