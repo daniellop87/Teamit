@@ -184,6 +184,14 @@
   .card[draggable="true"] { cursor: grab; }
   .card-tags { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 4px; }
   .card-tags:empty { display: none; }
+  .src-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; border-radius: 999px; padding: 1px 8px; background: var(--soft); color: var(--text); white-space: nowrap; }
+  .src-chip.outlook { background: #e3effb; color: #0f5ea8; } .src-chip.teams { background: #ecebfa; color: #4b47b5; }
+  .src-chip.calendario { background: #e6f4ea; color: #1e7b3c; } .src-chip.sharepoint { background: #e2f3f3; color: #0b6b6b; }
+  .src-chip.gestion { background: #fdecdf; color: #b0480f; } .src-chip.cmdb { background: #f1e9f7; color: #74389a; }
+  .src-chip.bookstack { background: #eef2f6; color: #3d5368; } .src-chip.chat { background: #fff4d6; color: #8a6100; }
+  a.open-src { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; text-decoration: none; border: 1px solid var(--line); border-radius: 6px; padding: 3px 9px; color: var(--text); }
+  a.open-src:hover { border-color: var(--accent); color: var(--accent); }
+  .weblinks .wl-row { display: flex; gap: 6px; margin-bottom: 6px; } .weblinks .wl-row input:first-child { width: 140px; } .weblinks .wl-row input:nth-child(2) { flex: 1; }
   .card-title { font-weight: 600; line-height: 1.35; }
   .card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   .card-btn { padding: 3px 10px; font-size: 12px; }
@@ -766,6 +774,7 @@
         <div class="toolbar board-tools">
           <input type="search" id="boardSearch" placeholder="Buscar tarjeta…" aria-label="Buscar tarjeta">
           <select id="boardAgent" aria-label="Filtrar por agente"><option value="">Todos los agentes</option></select>
+          <select id="boardOrigin" aria-label="Filtrar por origen"><option value="">Todos los orígenes</option><option value="outlook">✉ Outlook</option><option value="teams">💬 Teams</option><option value="gestion">🎫 Gestión</option><option value="calendario">📅 Calendario</option><option value="sharepoint">📁 SharePoint</option><option value="cmdb">🖥 CMDB</option><option value="chat">💭 Chat</option></select>
           <label class="check"><input type="checkbox" id="boardUrgent"> Solo urgentes y altas</label>
         </div>
         <div class="board" id="board"></div>
@@ -1087,15 +1096,32 @@ const BOARD_COLS = [
   { key: 'waiting', label: 'Esperándote', hint: 'Necesita tu revisión o está bloqueado.', status: 'review', has: (t) => t.status === 'review' || t.status === 'blocked' },
   { key: 'done', label: 'Hecho', hint: 'Terminado.', status: 'done', has: (t) => t.status === 'done' },
 ];
-const boardView = { q: '', agent: '', urgent: false, avisos: [], drag: null };
+const boardView = { q: '', agent: '', urgent: false, origin: '', avisos: [], drag: null };
 document.getElementById('boardSearch')?.addEventListener('input', (e) => { boardView.q = e.target.value.trim(); renderBoard(); });
 document.getElementById('boardAgent')?.addEventListener('change', (e) => { boardView.agent = e.target.value; renderBoard(); });
+document.getElementById('boardOrigin')?.addEventListener('change', (e) => { boardView.origin = e.target.value; renderBoard(); });
 document.getElementById('boardUrgent')?.addEventListener('change', (e) => { boardView.urgent = e.target.checked; renderBoard(); });
 async function refreshBoardAvisos() {
   try { const d = await api('watch'); boardView.avisos = d.items.filter((i) => i.status === 'new'); } catch { boardView.avisos = []; }
   renderBoard();
 }
-function boardMatch(text, prio, assignee) {
+// De dónde viene cada aviso o tarea, y el botón que abre ese origen en su sistema.
+const ORIGINS = { outlook: ['✉', 'Outlook'], teams: ['💬', 'Teams'], calendario: ['📅', 'Calendario'], sharepoint: ['📁', 'SharePoint'], gestion: ['🎫', 'Gestión'], cmdb: ['🖥', 'CMDB'], bookstack: ['📘', 'Docs'], chat: ['💭', 'Chat'], otro: ['•', 'Otro'] };
+function originChip(key) {
+  const o = ORIGINS[key]; if (!o) return [];
+  return [el('span', { class: 'src-chip ' + key, title: 'Origen: ' + o[1] }, o[0] + ' ' + o[1])];
+}
+function originLabel(key, link) {
+  if (key === 'gestion') return /\/proyecto\//.test(link) ? 'Abrir el proyecto' : 'Abrir la incidencia';
+  if (key === 'outlook') return 'Abrir el correo';
+  return 'Abrir en ' + (ORIGINS[key]?.[1] || 'su sistema');
+}
+function originLink(key, link) {
+  if (!/^https:\/\//.test(link || '')) return [];
+  return [el('a', { class: 'open-src', href: link, target: '_blank', rel: 'noopener noreferrer', onclick: (e) => e.stopPropagation() }, originLabel(key, link) + ' ↗')];
+}
+function boardMatch(text, prio, assignee, origin = '') {
+  if (boardView.origin && origin !== boardView.origin) return false;
   if (boardView.urgent && !(prio === 'urgent' || prio === 'high')) return false;
   if (boardView.agent && assignee !== boardView.agent) return false;
   return !boardView.q || text.toLowerCase().includes(boardView.q.toLowerCase());
@@ -1122,11 +1148,13 @@ function boardTicketCard(t) {
   if (t.status === 'blocked') actions.push(btn('Desbloquear', 'secondary', () => openTicket(t.id)));
   const card = el('div', { class: 'card p-' + t.priority, draggable: 'true', onclick: () => openTicket(t.id) },
     el('div', { class: 'card-tags' },
+      ...originChip(t.origin),
       ...(t.priority === 'urgent' || t.priority === 'high' ? [el('span', { class: 'status ' + (t.priority === 'urgent' ? 'bad' : 'warn') }, PRIO[t.priority])] : []),
       ...(t.status === 'blocked' ? [el('span', { class: 'status bad' }, 'Bloqueado')] : t.status === 'review' ? [el('span', { class: 'status warn' }, 'Revisar')] : t.status === 'backlog' ? [el('span', { class: 'status' }, 'Backlog')] : []),
       ...(running ? [el('span', { class: 'status ok' }, 'Trabajando…')] : queued ? [el('span', { class: 'status' }, 'En cola')] : [])),
     el('div', { class: 'card-title' }, t.title),
     el('small', {}, agentName(t.assignee_id)), ...dueTag(t),
+    ...(t.origin_link ? [el('div', { class: 'card-actions' }, ...originLink(t.origin, t.origin_link))] : []),
     ...(actions.length ? [el('div', { class: 'card-actions' }, ...actions)] : []));
   card.addEventListener('dragstart', (e) => { boardView.drag = { kind: 'ticket', t }; e.dataTransfer.effectAllowed = 'move'; card.classList.add('dragging'); });
   card.addEventListener('dragend', () => { boardView.drag = null; card.classList.remove('dragging'); });
@@ -1139,6 +1167,7 @@ function boardAvisoCard(i) {
     el('div', { class: 'card-title' }, i.title),
     ...avisoLines(i, { compact: true }),
     el('div', { class: 'card-actions' },
+      ...originLink(avisoBrief(i).source, avisoBrief(i).link),
       btn(i.tickets.length ? 'Encargar' : 'Atendido', '', () => boardAviso(i, 'accept')),
       btn('Descartar', 'ghost', () => boardAviso(i, 'dismiss'))));
   card.addEventListener('dragstart', (e) => { boardView.drag = { kind: 'aviso', i }; e.dataTransfer.effectAllowed = 'move'; card.classList.add('dragging'); });
@@ -1147,8 +1176,8 @@ function boardAvisoCard(i) {
 }
 function renderBoard() {
   const board = $('#board'); if (!board) return;
-  const avisos = boardView.avisos.filter((i) => boardMatch(i.title + ' ' + i.summary, i.severity === 'urgent' ? 'urgent' : 'medium', ''));
-  const shown = tickets.filter((t) => boardMatch(t.title + ' ' + (t.description || ''), t.priority, t.assignee_id));
+  const avisos = boardView.avisos.filter((i) => boardMatch(i.title + ' ' + i.summary, i.severity === 'urgent' ? 'urgent' : 'medium', '', avisoBrief(i).source));
+  const shown = tickets.filter((t) => boardMatch(t.title + ' ' + (t.description || ''), t.priority, t.assignee_id, t.origin || ''));
   const prio = { urgent: 0, high: 1, medium: 2, low: 3 };
   const cols = BOARD_COLS.map((c) => {
     let cards;
@@ -1196,6 +1225,7 @@ async function openTicket(id) {
   box.append(
     el('h2', {}, 'Ticket'),
     el('h3', {}, t.title),
+    ...(t.origin ? [el('div', { class: 'row' }, ...originChip(t.origin), ...originLink(t.origin, t.origin_link))] : []),
     el('p', {}, t.description || '(sin descripción)'),
     el('div', { class: 'row' }, 'Asignado a', assignee, 'Estado', status,
       ...(t.job ? [el('b', { style: 'color:var(--warn)' }, t.job.status === 'queued' ? 'En cola (posición ' + t.queue_position + ')' : 'Ejecutando desde las ' + new Date(t.job.started_at).toLocaleTimeString()),
@@ -2836,10 +2866,34 @@ function mcpPanel(c, run) {
       ...(c.native ? [el('dt', {}, 'Origen'), el('dd', {}, 'La usa Claude Code directamente con tu cuenta')] : [
         el('dt', {}, 'Ejecuta'), el('dd', {}, el('div', { class: 'mcp-cmd' }, [c.command, ...c.args].join(' '))),
         ...(Object.keys(c.env).length ? [el('dt', {}, 'Variables'), el('dd', {}, el('div', { class: 'mcp-cmd' }, Object.entries(c.env).map(([k, v]) => k + '=' + v).join('\n')))] : [])])));
+    body.append(webLinksEditor(c, run));
     if (ld && ld.log) body.append(el('details', { class: 'log' }, el('summary', {}, 'Lo que dijo la integración al arrancar'), el('pre', { class: 'mcp-cmd' }, ld.log)));
     body.append(el('div', { class: 'row', style: 'margin:14px 0 0' }, ...(c.native ? [] : [discover]), el('span', { class: 'grow' }), del));
   }
   return el('div', { class: 'int-panel' }, bar, body);
+}
+
+function webLinksEditor(c, run) {
+  // Cómo se abre en el navegador un elemento de este sistema: así los avisos y el chat dan el enlace directo.
+  const rows = el('div', {});
+  const addRow = (k = '', v = '') => rows.append(el('div', { class: 'wl-row' },
+    el('input', { type: 'text', placeholder: 'incidencia', value: k, ariaLabel: 'Qué es' }),
+    el('input', { type: 'url', placeholder: 'https://…/ticket/{id}', value: v, ariaLabel: 'Dirección con {id}' }),
+    el('button', { type: 'button', class: 'ghost sm', onclick: (e) => e.currentTarget.parentNode.remove() }, 'Quitar')));
+  for (const [k, v] of Object.entries(c.web_links || {})) addRow(k, v);
+  if (!rows.children.length) addRow();
+  const save = el('button', { type: 'button', class: 'sm' }, 'Guardar enlaces');
+  save.addEventListener('click', () => run(save, async () => {
+    const web_links = {};
+    for (const r of rows.children) { const [k, v] = r.querySelectorAll('input'); if (k.value.trim() && v.value.trim()) web_links[k.value.trim()] = v.value.trim(); }
+    const r = await api('mcp/' + c.id + '/links', { method: 'PUT', body: { web_links } });
+    const n = Object.keys(r.web_links || {}).length;
+    toast(n === Object.keys(web_links).length ? 'Enlaces guardados' : 'Guardados ' + n + '; los demás no son https con {id}');
+  }, 'Guardando…'));
+  return el('div', { class: 'weblinks', style: 'margin-top:14px' },
+    el('h4', { style: 'margin:0 0 4px' }, 'Enlaces para abrir sus elementos'),
+    el('p', { class: 'hint', style: 'margin:0 0 8px' }, 'Dirección web de cada tipo de elemento, con {id} donde va su número. Así los avisos, el tablero y el chat te dan el botón para abrirlo directamente.'),
+    rows, el('div', { class: 'row' }, el('button', { type: 'button', class: 'secondary sm', onclick: () => addRow() }, 'Añadir otro'), save));
 }
 
 function mcpToolRow(c, t) {
@@ -2988,6 +3042,8 @@ function avisoBrief(i) {
     ask: b.ask || firstSentence(i.summary),
     action: b.action || (i.tickets.length ? 'Encargar: ' + firstSentence(i.tickets[0].title, 110) : firstSentence(i.proposal)),
     to: [...new Set(i.tickets.map((t) => agentName(t.assignee_id)))].join(', '),
+    source: b.source || (/correo/i.test(i.watch_name || '') ? 'outlook' : /ticket|incidencia|proyecto|tarea|t[ée]cnico/i.test(i.watch_name || '') ? 'gestion' : ''),
+    link: b.link || '',
   };
 }
 function avisoLines(i, { compact = false } = {}) {
@@ -3003,6 +3059,7 @@ function avisoHead(i) {
   return el('div', { class: 'av-head' },
     el('span', { class: 'av-sev ' + i.severity, title: SEV[i.severity] }, SEV_ICON[i.severity] || '•'),
     el('span', { class: 'av-sevtext ' + i.severity }, SEV[i.severity]),
+    ...originChip(b.source),
     ...(b.who ? [el('span', { class: 'av-who' }, el('span', { class: 'av-avatar' }, initials(b.who)), b.who)] : []),
     el('span', { class: 'av-meta' }, i.watch_name + ' · ' + whenText(i.created_at)));
 }
@@ -3026,6 +3083,7 @@ function avisoCard(i) {
   const buttons = el('div', { class: 'ac-buttons' });
   const act = async (verb, okMsg) => { try { const r = await api('watch/items/' + i.id + '/' + verb, { method: 'POST' }); toast(typeof okMsg === 'function' ? okMsg(r) : okMsg); await renderWatch(); load().catch(() => {}); } catch (e) { watchFail(e); } };
   if (!decided) {
+    buttons.append(...originLink(avisoBrief(i).source, avisoBrief(i).link));
     buttons.append(el('button', { onclick: () => act('accept', (r) => (r.result.ticket_ids.length ? (r.result.started ? 'Encargado: el equipo ya está trabajando' : 'Tareas creadas') : 'Marcado como atendido')) }, i.tickets.length ? 'Encargar al equipo' : 'Atendido'),
       el('button', { class: 'secondary', onclick: () => { const text = 'Sobre este aviso: «' + i.title + '». ' + (i.summary || '') + '\n\nPropuesta: ' + (i.proposal || '(sin propuesta)') + '\n\nAyúdame a decidir qué hacer.'; newChat(); go('inicio'); setTimeout(() => { const inp = $('#chatInput'); inp.value = text; autogrow(); inp.focus(); }, 250); } }, 'Hablarlo con el IT Manager'),
       el('button', { class: 'ghost', onclick: () => act('dismiss', 'Descartado') }, 'Descartar'));

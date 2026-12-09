@@ -4,6 +4,7 @@ import { availableConnectors } from '../connectors.js';
 import { logEvent } from '../events.js';
 import { McpClient, McpError, formatToolResult } from './client.js';
 import { isSensitiveName } from './desktop.js';
+import { validWebLinks } from './weblinks.js';
 
 /**
  * Conectores MCP (los servidores de Claude Desktop) registrados en Teamit.
@@ -103,6 +104,13 @@ export function noteToolHealth(db, toolCalls = []) {
       patchMcp(db, id, (m) => { if (!m.auth_error) return m; const { auth_error, ...rest } = m; return rest; });
     }
   }
+}
+
+/** Guarda los enlaces web de una integración ({tipo: 'https://…/{id}'}); los que no son válidos se descartan. */
+export function setWebLinks(db, connectorId, raw) {
+  const links = validWebLinks(raw);
+  patchMcp(db, connectorId, (m) => ({ ...m, web_links: links }));
+  return getMcp(db, connectorId);
 }
 
 /** Al pegar una credencial nueva se olvida el rechazo anterior: la próxima llamada dirá si vale. */
@@ -515,7 +523,7 @@ export function publicMcp(db, connector, vault = null) {
     command: m.command ?? '', args: m.args ?? [], env: m.env ?? {}, cwd: m.cwd ?? null,
     needs: (m.needs ?? []).map((n) => ({ ...n, stored: stored.has(n.env) })),
     secrets: bound.map((s) => ({ name: s.name, level: s.level, enabled: s.enabled, env: s.env.map((e) => e.env) })),
-    last_discovery: m.last_discovery ?? null, auth_error: m.auth_error ?? null, tools: toolsOf(db, connector.id),
+    last_discovery: m.last_discovery ?? null, auth_error: m.auth_error ?? null, web_links: m.web_links ?? {}, tools: toolsOf(db, connector.id),
   };
 }
 

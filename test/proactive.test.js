@@ -21,6 +21,7 @@ import { discoverAccount, groupAccountTools, scanClaudeCode } from '../src/mcp/c
 import { MAX_ITEMS_PER_RUN, MAX_TICKETS_PER_ITEM, parseItems, recoverOrphanWatchRuns, runWatch, watchTick } from '../src/watch.js';
 import { MAX_PROPOSALS_PER_RUN, recoverOrphanActions } from '../src/connector_actions.js';
 import { createNotifier } from '../src/notify.js';
+import { normOrigin, validWebLinks } from '../src/mcp/weblinks.js';
 
 process.env.TEAMIT_REQUIRE_AUDIT = '0';
 const MIGRATIONS = fileURLToPath(new URL('../src/vault/migrations', import.meta.url));
@@ -405,7 +406,7 @@ test('vigilancias: las crean los administradores, se validan y son privadas de q
   assert.equal(w.created_by, 'root');
   const mine = (await root.call('GET', '/api/watch')).data;
   assert.ok(mine.watches.some((x) => x.id === w.id));
-  assert.deepEqual(mine.templates.map((t) => t.name), ['Mi correo', 'Mis tickets']);
+  assert.deepEqual(mine.templates.map((t) => t.name), ['Mi correo', 'Mis tickets', 'Tickets de mi equipo', 'Proyectos y tareas']);
   assert.equal(mine.connectors, 1);
   assert.equal((await zoe.call('GET', '/api/watch')).data.watches.length, 0, 'otro administrador no ve mis vigilancias');
   for (const [m, p, b] of [['PUT', `/api/watch/${w.id}`, { name: 'robada' }], ['POST', `/api/watch/${w.id}/run`], ['DELETE', `/api/watch/${w.id}`]]) assert.equal((await zoe.call(m, p, b)).status, 404);
@@ -489,14 +490,33 @@ test('lo que dice el modelo en un aviso se valida y se limita', () => {
   assert.equal(it.title.length, 200);
   assert.deepEqual([it.summary, it.tickets, it.severity], ['', [], 'normal']);
   assert.match(it.source_key, /^h-/);
-  assert.deepEqual(it.brief, { who: '', ask: '', action: '' });
+  assert.deepEqual(it.brief, { who: '', ask: '', action: '', source: '', link: '' });
 });
 
 test('cada aviso trae su resumen corto (quién, qué te piden, qué propone) y se guarda', () => {
   const [it] = parseItems(db, block('avisos', [{ source_key: 'm1', title: 'Copia espejo perdida', who: 'Inés Fernández · DAKS', ask: 'Recuperar la copia espejo de su escritorio en RDP', action: 'Abrir incidencia a Service Desk para restaurarla', extra: 'x'.repeat(500) }]));
-  assert.deepEqual(it.brief, { who: 'Inés Fernández · DAKS', ask: 'Recuperar la copia espejo de su escritorio en RDP', action: 'Abrir incidencia a Service Desk para restaurarla' });
+  assert.deepEqual(it.brief, { who: 'Inés Fernández · DAKS', ask: 'Recuperar la copia espejo de su escritorio en RDP', action: 'Abrir incidencia a Service Desk para restaurarla', source: '', link: '' });
   const [long] = parseItems(db, block('avisos', [{ title: 't', ask: 'y'.repeat(400) }]));
   assert.equal(long.brief.ask.length, 160);
+});
+
+test('cada aviso dice de dónde viene y trae el enlace para abrirlo; un enlace que no es https se descarta', () => {
+  const [a, b, c] = parseItems(db, block('avisos', [
+    { source_key: 'g1', title: 'Incidencia parada', source: 'Gestión', link: 'https://gestion.bandit.solutions/ticket/18600' },
+    { source_key: 'o1', title: 'Correo de cliente', source: 'correo', link: 'javascript:alert(1)' },
+    { source_key: 'x1', title: 'Otra cosa', source: 'Planner', link: 'http://inseguro/1' },
+  ]));
+  assert.deepEqual([a.brief.source, a.brief.link], ['gestion', 'https://gestion.bandit.solutions/ticket/18600']);
+  assert.deepEqual([b.brief.source, b.brief.link], ['outlook', '']);
+  assert.deepEqual([c.brief.source, c.brief.link], ['otro', '']);
+});
+
+test('los enlaces web de una integración solo aceptan https con {id} y llegan al prompt de la vigilancia', () => {
+  assert.deepEqual(validWebLinks({ incidencia: 'https://gestion.bandit.solutions/ticket/{id}', sinid: 'https://x.es/ticket', http: 'http://x.es/{id}', 'mal nombre!': 'https://x.es/p/{id}' }),
+    { incidencia: 'https://gestion.bandit.solutions/ticket/{id}', malnombre: 'https://x.es/p/{id}' });
+  assert.deepEqual(validWebLinks('no'), {});
+  assert.equal(normOrigin(''), '');
+  assert.equal(normOrigin('Microsoft Teams'), 'teams');
 });
 
 test('sin sistemas que consultar, la vigilancia no gasta: falla con un mensaje claro y no reintenta enseguida', async () => {

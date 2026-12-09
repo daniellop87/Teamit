@@ -448,8 +448,8 @@ function applyTickets(db, conv, payload, user, access) {
   if (!access.can(projectId)) throw new ChatError('Proyecto no encontrado', 404);
   if (!db.prepare('SELECT 1 AS x FROM projects WHERE id = ?').get(projectId)) throw new ChatError('El proyecto ya no existe', 409);
   const insert = db.prepare(
-    `INSERT INTO tickets (id, title, description, status, priority, assignee_id, project_id, due_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO tickets (id, title, description, status, priority, assignee_id, project_id, due_at, created_at, updated_at, origin)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'chat')`,
   );
   const agentOk = db.prepare('SELECT 1 AS x FROM agents WHERE id = ? AND retired_at IS NULL');
   const now = Date.now();
