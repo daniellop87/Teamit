@@ -26,12 +26,50 @@ struct Presence {
 
 struct Shared {
     base: String,
+
     presence: Mutex<Presence>,
     panel_hidden_at: Mutex<Option<Instant>>,
 }
 
 fn base_url() -> String {
     std::env::var("TEAMIT_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".into()).trim_end_matches('/').to_string()
+}
+
+/* ---------- Windows: hablar con Teamit.exe y no duplicarse ---------- */
+
+#[cfg(windows)]
+mod win {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::{CreateMutexW, OpenEventW, SetEvent};
+
+    fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }
+
+    /// Avisa a Teamit.exe por uno de sus eventos con nombre (TeamitAppOpen, TeamitAppMenu...).
+    pub fn signal(name: &str) -> bool {
+        let n = wide(name);
+        unsafe {
+            let h = OpenEventW(0x0002, 0, n.as_ptr()); // EVENT_MODIFY_STATE
+            if h.is_null() { return false; }
+            let ok = SetEvent(h) != 0;
+            CloseHandle(h);
+            ok
+        }
+    }
+
+    /// true si ya hay otra copia en marcha. El mutex queda abierto mientras vive el proceso.
+    pub fn already_running() -> bool {
+        let n = wide("TeamitEscritorioMutex");
+        unsafe {
+            let h = CreateMutexW(std::ptr::null(), 0, n.as_ptr());
+            !h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod win {
+    pub fn signal(_: &str) -> bool { false }
+    pub fn already_running() -> bool { false }
 }
 
 /* ---------- Icono de presencia ---------- */
@@ -129,7 +167,7 @@ fn page(app: &AppHandle, name: &str) -> WebviewUrl {
 
 fn glass(win: &WebviewWindow) {
     #[cfg(target_os = "windows")]
-    if window_vibrancy::apply_acrylic(win, Some((18, 17, 16, 150))).is_err() {
+    if window_vibrancy::apply_acrylic(win, Some((20, 19, 17, 215))).is_err() {
         let _ = win.eval("document.documentElement.classList.add('solid')");
     }
 }
@@ -292,6 +330,8 @@ fn open_teamit(app: AppHandle, path: Option<String>) {
 /* ---------- Arranque ---------- */
 
 fn main() {
+    if win::already_running() { return; }
+    let supervised = std::env::args().any(|a| a == "--supervised");
     let app = tauri::Builder::default()
         .manage(Shared { base: base_url(), presence: Mutex::new(Presence::default()), panel_hidden_at: Mutex::new(None) })
         .invoke_handler(tauri::generate_handler![set_presence, hud_state, hide_window, fit, clipboard_text, open_teamit])
@@ -302,7 +342,7 @@ fn main() {
                 if l == "hud" || l == "panel" { hide(win.app_handle(), l) }
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
             let handle = app.handle().clone();
 
             let hud_key = Shortcut::new(Some(Modifiers::CONTROL), Code::Space);
@@ -321,7 +361,12 @@ fn main() {
             let m_hud = MenuItem::with_id(app, "hud", "Barra flotante\tCtrl+Espacio", true, None::<&str>)?;
             let m_panel = MenuItem::with_id(app, "panel", "Misiones\tCtrl+Mayús+Espacio", true, None::<&str>)?;
             let m_app = MenuItem::with_id(app, "app", "Abrir Teamit", true, None::<&str>)?;
-            let m_quit = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
+            // Con Teamit.exe detrás, sus opciones (arranque, actualizaciones, registro, salir) se abren desde aquí.
+            let m_quit = if supervised {
+                MenuItem::with_id(app, "options", "Más opciones de Teamit…", true, None::<&str>)?
+            } else {
+                MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?
+            };
             let sep = PredefinedMenuItem::separator(app)?;
             let menu = Menu::with_items(app, &[&m_hud, &m_panel, &m_app, &sep, &m_quit])?;
 
@@ -335,6 +380,7 @@ fn main() {
                     "panel" => toggle_panel(app),
                     "app" => open_app(app, "/"),
                     "quit" => app.exit(0),
+                    "options" => { win::signal("TeamitAppMenu"); }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, ev| {

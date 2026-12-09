@@ -375,7 +375,7 @@ Los ajustes quedan en `data\servicio.json` y el registro en `data\logs\teamit.lo
 | `TEAMIT_SUPERVISED` / `TEAMIT_SETUP_TOKEN` / `TEAMIT_LOCAL_TOKEN` | las pone el lanzador | Uso interno de la aplicación de Windows: el servidor obedece al lanzador (salir, reiniciar), la primera cuenta se crea desde el navegador con un código de un solo uso, y el icono consulta cuántas decisiones hay pendientes. No hace falta definirlas a mano. |
 | `TEAMIT_HOME` | `%LOCALAPPDATA%\Teamit` | Solo para `Teamit.exe`: carpeta de datos de la aplicación. |
 
-## Teamit de escritorio (prototipo)
+## Teamit de escritorio
 
 Una capa muy ligera para usar Teamit sin abrir su ventana. Está hecha en Rust con Tauri 2 y usa el WebView2 que ya trae Windows. El ejecutable ocupa unos 4 MB y gasta unos 50 MB de memoria. El código está en `desktop/`.
 
@@ -385,7 +385,9 @@ Una capa muy ligera para usar Teamit sin abrir su ventana. Está hecha en Rust c
 
 Las pantallas las sirve el propio servidor (`public/desktop/*.html`), así que usan tu sesión y la misma API. La primera vez hay que entrar desde «Abrir Teamit» en el menú del punto, porque las ventanas de escritorio guardan su propia sesión. Si Teamit no está en `http://127.0.0.1:3000`, indícalo con la variable `TEAMIT_URL`.
 
-Para compilarlo: `cd desktop` y `cargo build --release`. El resultado queda en `desktop/target/release/teamit-desktop.exe`. Todavía no va en el instalador, no arranca con Windows y no tiene voz ni deshacer.
+Va en el instalador de Windows (`escritorio\TeamitEscritorio.exe`) y lo arranca `Teamit.exe` en cuanto el servidor responde, así que también arranca con Windows. Mientras está en marcha, su punto sustituye al icono de `Teamit.exe`. Las opciones de siempre (inicio con Windows, actualizaciones, registro, reiniciar, salir) están en «Más opciones de Teamit…» del menú del punto. Si se cierra, `Teamit.exe` lo vuelve a abrir. Si se cierra más de tres veces en diez minutos, vuelve a aparecer el icono de antes. Se puede apagar desde ese menú con «Presencia y barra flotante». También se apaga con la variable `TEAMIT_NO_DESKTOP`.
+
+Para compilarlo a mano: `cd desktop` y `cargo build --release`. El resultado queda en `desktop/target/release/teamit-desktop.exe`. `construir.ps1` lo compila e incluye solo; necesita Rust (`cargo`). Con `-SinEscritorio` se construye el instalador sin él. Todavía no tiene voz ni deshacer.
 
 ## API
 

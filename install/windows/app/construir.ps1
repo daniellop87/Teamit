@@ -5,6 +5,7 @@
 # Hace falta, en un Windows de 64 bits:
 #   - Node 22.13 o posterior en la ruta (se copia su node.exe dentro del instalador: quien instala Teamit no necesita Node).
 #   - Inno Setup 6 (https://jrsoftware.org/isdl.php). Con -InstalarInnoSetup se instala solo si falta (lo usa GitHub Actions).
+#   - Rust (cargo) para Teamit de escritorio (desktop\). Con -SinEscritorio se construye sin el.
 # El compilador de C# es el que trae Windows (.NET Framework 4): no hay que instalar nada mas.
 #
 # GitHub Actions lo ejecuta en cada cambio (.github/workflows/windows-app.yml) y publica el resultado al llegar a main.
@@ -13,7 +14,8 @@ param(
     [string]$Salida = '',
     [string]$Version = '',
     [switch]$InstalarInnoSetup,
-    [switch]$SinInstalador
+    [switch]$SinInstalador,
+    [switch]$SinEscritorio
 )
 
 $ErrorActionPreference = 'Stop'
@@ -79,12 +81,22 @@ Invoke-Paso 'Compilar Teamit.exe' {
         (Join-Path $aqui 'Teamit.cs') $versionCs
 }
 
+# ------------------------------------------------------------------ 3. Teamit de escritorio (presencia, barra flotante y misiones)
+if (-not $SinEscritorio) {
+    if (-not (Get-Command cargo.exe -ErrorAction SilentlyContinue)) { throw 'Falta Rust (cargo) para Teamit de escritorio: instalalo desde https://rustup.rs o usa -SinEscritorio.' }
+    $manifiesto = Join-Path $raiz 'desktop\Cargo.toml'
+    Invoke-Paso 'Compilar Teamit de escritorio' { & cargo.exe build --release --locked --manifest-path $manifiesto }
+    New-Item -ItemType Directory -Force -Path (Join-Path $stage 'escritorio') | Out-Null
+    Copy-Item (Join-Path $raiz 'desktop\target\release\teamit-desktop.exe') (Join-Path $stage 'escritorio\TeamitEscritorio.exe')
+    Write-Host ("== Teamit de escritorio incluido ({0:N1} MB)" -f ((Get-Item (Join-Path $stage 'escritorio\TeamitEscritorio.exe')).Length / 1MB))
+}
+
 if ($SinInstalador) {
     Write-Host "Hecho (sin instalador): $stage"
     exit 0
 }
 
-# ------------------------------------------------------------------ 3. el instalador
+# ------------------------------------------------------------------ 4. el instalador
 function Find-InnoSetup {
     $candidatos = @()
     if (${env:ProgramFiles(x86)}) { $candidatos += (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe') }

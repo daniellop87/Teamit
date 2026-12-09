@@ -136,6 +136,7 @@ try {
     Assert (Test-Path (Join-Path $programa 'node\node.exe')) 'incluye su propio Node'
     Assert (Test-Path (Join-Path $programa 'app\src\index.js')) 'incluye la aplicacion'
     Assert (Test-Path (Join-Path $programa 'app\bin\tvm.mjs')) 'incluye la orden de las maquinas virtuales'
+    Assert (Test-Path (Join-Path $programa 'escritorio\TeamitEscritorio.exe')) 'incluye Teamit de escritorio (presencia y barra flotante)'
     Assert (Test-Path $menuInicio) 'acceso directo en el menu Inicio'
     Assert (Test-Path $escritorio) 'acceso directo en el escritorio'
     $inicio = (Get-ItemProperty $claveInicio -ErrorAction SilentlyContinue).Teamit
@@ -152,6 +153,11 @@ try {
     $salud = Wait-Salud
     if (-not $salud) { Show-Diagnostico }
     Assert $salud 'el servidor responde'
+    # Teamit de escritorio necesita una sesion con escritorio y WebView2: si este Windows no la tiene, se anota y se sigue.
+    $fin = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $fin -and -not (Get-ProcesosTeamit | Where-Object { $_.Name -eq 'TeamitEscritorio.exe' })) { Start-Sleep -Milliseconds 500 }
+    if (Get-ProcesosTeamit | Where-Object { $_.Name -eq 'TeamitEscritorio.exe' }) { Write-Host '   ok: el lanzador arranca Teamit de escritorio' }
+    else { Write-Host '   (Teamit de escritorio no sigue en marcha en este Windows; se comprueba solo que se instala)' }
     Assert ($salud.version -eq $instalada) 'con la version instalada'
     Assert ($salud.setup -eq $true) 'y pide crear la primera cuenta'
     Assert (Test-Path (Join-Path $datos 'data\teamit.db')) 'los datos van a la carpeta de datos, no a la del programa'

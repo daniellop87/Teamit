@@ -65,7 +65,7 @@ let clip = '', useClip = false, busy = false;
 
 async function api(path, { method = 'GET', body } = {}) {
   const r = await fetch(path, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
-  if (r.status === 401) { const e = new Error('Entra en Teamit para usar la barra.'); e.login = true; throw e; }
+  if (r.status === 401) { const e = new Error('Las ventanas de escritorio guardan su propia sesión. Entra una vez y la barra ya funciona.'); e.login = true; throw e; }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || 'Teamit respondió ' + r.status);
   return j;
@@ -115,7 +115,7 @@ function clearCards() { $('cards').innerHTML = ''; }
 
 function showError(e) {
   clearCards();
-  const d = card('<div class="label">No ha podido ser</div><div>' + esc(e.message) + '</div>');
+  const d = card('<div class="label">' + (e.login ? 'Falta entrar en Teamit' : 'No ha podido ser') + '</div><div>' + esc(e.message) + '</div>');
   if (e.login) {
     const b = document.createElement('button'); b.className = 'b primary'; b.textContent = 'Entrar en Teamit';
     b.onclick = () => inv('open_teamit', { path: '/' });
@@ -206,6 +206,8 @@ window.hudOpen = async () => {
   $('q').focus(); $('q').select();
   try { const t = await inv('clipboard_text'); if (t !== clip) { clip = t || ''; useClip = false; } } catch { clip = ''; }
   renderChips();
+  // Si falta la sesión, se dice al abrir y no después de escribir.
+  if (!busy) { try { await api('/api/auth/me'); if ($('cards').querySelector('.login')) clearCards(); } catch (e) { if (e.login) { showError(e); $('cards').lastChild.classList.add('login'); } } }
 };
 window.hudOpen();
 </script>
