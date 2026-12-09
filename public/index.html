@@ -423,6 +423,20 @@
   .av-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; border-radius: 6px; padding: 2px 6px; text-align: center; }
   .av-line.ask .av-label { background: var(--accent-soft); color: var(--accent-text); }
   .av-line.act .av-label { background: var(--soft); color: var(--text); border: 1px solid var(--line); }
+  details.snooze { position: relative; display: inline-block; }
+  details.snooze > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; font: inherit; font-weight: 600; font-size: 13px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+  details.snooze.sm > summary { padding: 3px 9px; font-size: 12px; }
+  details.snooze > summary::-webkit-details-marker { display: none; }
+  details.snooze[open] > summary { border-color: var(--accent); color: var(--accent); }
+  .snooze-menu { position: absolute; z-index: 30; top: calc(100% + 4px); right: 0; min-width: 270px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.14); padding: 6px; display: grid; gap: 2px; }
+  .snooze-menu button { text-align: left; background: none; border: 0; color: var(--text); padding: 7px 10px; border-radius: 6px; font-weight: 500; display: flex; justify-content: space-between; gap: 12px; }
+  .snooze-menu button:hover { background: var(--soft); } .snooze-menu button small { color: var(--muted); }
+  .snooze-menu .custom { display: flex; gap: 6px; padding: 6px 4px 2px; border-top: 1px solid var(--line); margin-top: 4px; } .snooze-menu .custom input { flex: 1; min-width: 0; }
+  .av-remind { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; color: #7a5300; background: #fff3cd; border-radius: 999px; padding: 1px 8px; }
+  .snoozed-box { grid-column: 1 / -1; border: 1px dashed var(--line); border-radius: 12px; padding: 10px 14px; }
+  .snoozed-box > summary { cursor: pointer; font-weight: 600; color: var(--muted); }
+  .snoozed-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); flex-wrap: wrap; } .snoozed-row:first-of-type { border-top: 0; }
+  .snoozed-row b { flex: 1; min-width: 200px; font-weight: 600; } .snoozed-row .when { color: var(--muted); font-size: 12px; }
   .av-line.miss .av-label { background: #fff3cd; color: #7a5300; } .av-line.miss .av-text { color: #7a5300; }
   .av-to { margin-left: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
   .av-detail h4 { margin: 10px 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
@@ -1105,7 +1119,7 @@ document.getElementById('boardAgent')?.addEventListener('change', (e) => { board
 document.getElementById('boardOrigin')?.addEventListener('change', (e) => { boardView.origin = e.target.value; renderBoard(); });
 document.getElementById('boardUrgent')?.addEventListener('change', (e) => { boardView.urgent = e.target.checked; renderBoard(); });
 async function refreshBoardAvisos() {
-  try { const d = await api('watch'); boardView.avisos = d.items.filter((i) => i.status === 'new'); } catch { boardView.avisos = []; }
+  try { const d = await api('watch'); boardView.avisos = d.items.filter((i) => i.status === 'new' && !isSnoozed(i)); } catch { boardView.avisos = []; }
   renderBoard();
 }
 // De dónde viene cada aviso o tarea, y el botón que abre ese origen en su sistema.
@@ -1172,6 +1186,7 @@ function boardAvisoCard(i) {
     el('div', { class: 'card-actions' },
       ...originLink(avisoBrief(i).source, avisoBrief(i).link),
       btn(i.tickets.length ? 'Encargar' : 'Atendido', '', () => boardAviso(i, 'accept')),
+      snoozeMenu(i, { small: true }),
       btn('Descartar', 'ghost', () => boardAviso(i, 'dismiss'))));
   card.addEventListener('dragstart', (e) => { boardView.drag = { kind: 'aviso', i }; e.dataTransfer.effectAllowed = 'move'; card.classList.add('dragging'); });
   card.addEventListener('dragend', () => { boardView.drag = null; card.classList.remove('dragging'); });
@@ -2996,7 +3011,7 @@ const everyText = (m) => (m < 60 ? 'cada ' + m + ' min' : m % 1440 === 0 ? 'cada
 const whenText = (ts) => { if (!ts) return 'nunca'; const d = Date.now() - ts; if (d < 60_000) return 'hace un momento'; if (d < 3_600_000) return 'hace ' + Math.round(d / 60_000) + ' min'; if (d < 86_400_000) return 'hace ' + Math.round(d / 3_600_000) + ' h'; return new Date(ts).toLocaleDateString(); };
 async function refreshBadges() {
   if (!me) return;
-  try { const c = await api('watch/count'); $('#navAvisos').textContent = c.new ? String(c.new) : ''; } catch { /* sin conexión: se reintenta */ }
+  try { const c = await api('watch/count'); $('#navAvisos').textContent = c.new ? String(c.new) : ''; announceReminders(c.reminders); } catch { /* sin conexión: se reintenta */ }
   if (projects.length) renderChanges().catch(() => {});
 }
 setInterval(refreshBadges, 60_000);
@@ -3005,7 +3020,7 @@ async function renderWatch() {
   const d = watch.data = await api('watch');
   $('#navAvisos').textContent = d.new_count ? String(d.new_count) : '';
   $('#watchDemo').hidden = !d.demo;
-  const fresh = d.items.filter((i) => i.status === 'new'), old = d.items.filter((i) => i.status !== 'new');
+  const fresh = d.items.filter((i) => i.status === 'new' && !isSnoozed(i)), snoozed = d.items.filter(isSnoozed), old = d.items.filter((i) => i.status !== 'new');
   const box = $('#watchItems'); box.replaceChildren();
   if (!fresh.length) {
     box.append(el('div', { class: 'empty-box' }, d.watches.length
@@ -3013,6 +3028,7 @@ async function renderWatch() {
       : (d.can_manage ? 'Todavía no vigilo nada. Elige abajo qué quieres que revise por ti.' : 'Todavía no hay vigilancias. Un administrador puede crearlas.')));
   }
   for (const i of fresh) box.append(avisoCard(i));
+  box.append(...snoozedBox(snoozed));
   // Los avisos antiguos reciben su resumen corto en segundo plano: se vuelve a pintar cuando llega (una sola vez).
   if (fresh.some((i) => !(i.brief && (i.brief.ask || i.brief.action))) && !watch.briefRetry) { watch.briefRetry = true; setTimeout(() => { if (currentView === 'avisos') renderWatch().catch(() => {}); else refreshBoardAvisos().catch(() => {}); }, 30_000); }
   $('#watchOldBox').hidden = !old.length;
@@ -3037,6 +3053,72 @@ function firstSentence(text, max = 140) {
   const t = String(text || '').replace(/\s+/g, ' ').replace(/^\s*(\d+[.)]|[-*•])\s*/, '').trim();
   const cut = (t.match(/^.+?[.!?](\s|$)/) || [t])[0].trim();
   return cut.length > max ? cut.slice(0, max - 1).trimEnd() + '…' : cut;
+}
+// ---- Posponer: el aviso desaparece de lo pendiente y vuelve como recordatorio cuando toca.
+const isSnoozed = (i) => i.status === 'new' && i.snoozed_until && i.snoozed_until > Date.now();
+function atHour(d, h, m = 0) { const x = new Date(d); x.setHours(h, m, 0, 0); return x; }
+function snoozeOptions(now = new Date()) {
+  const opts = [['En 1 hora', new Date(now.getTime() + 3_600_000)], ['En 3 horas', new Date(now.getTime() + 3 * 3_600_000)]];
+  if (now.getHours() < 16) opts.push(['Esta tarde', atHour(now, 17)]);
+  const tomorrow = atHour(new Date(now.getTime() + 86_400_000), 9);
+  opts.push(['Mañana', tomorrow]);
+  const monday = atHour(now, 9); monday.setDate(monday.getDate() + ((8 - monday.getDay()) % 7 || 7));
+  if (monday.getTime() - tomorrow.getTime() > 86_400_000) opts.push(['El lunes', monday]);
+  const week = atHour(new Date(now.getTime() + 7 * 86_400_000), 9);
+  opts.push(['La semana que viene', week]);
+  return opts;
+}
+function whenFuture(ts) {
+  const d = new Date(ts), now = new Date();
+  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(d) - day(now)) / 86_400_000);
+  if (diff === 0) return 'hoy a las ' + hm;
+  if (diff === 1) return 'mañana a las ' + hm;
+  return d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }) + ', ' + hm;
+}
+async function snoozeAviso(i, until) {
+  try {
+    if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
+    const r = await api('watch/items/' + i.id + '/snooze', { method: 'POST', body: { until: until ? until.getTime() : null } });
+    toast(until ? 'Pospuesto: te lo recuerdo ' + whenFuture(r.snoozed_until) : 'Vuelve a pendientes');
+  } catch (e) { toast(e.message, 'bad'); }
+  if (currentView === 'avisos') await renderWatch().catch(() => {}); else await refreshBoardAvisos().catch(() => {});
+  refreshBadges();
+}
+function snoozeMenu(i, { small = false } = {}) {
+  const box = el('details', { class: 'snooze' + (small ? ' sm' : ''), onclick: (e) => e.stopPropagation() });
+  const menu = el('div', { class: 'snooze-menu' },
+    ...snoozeOptions().map(([label, d]) => el('button', { type: 'button', onclick: () => { box.open = false; snoozeAviso(i, d); } }, label, el('small', {}, whenFuture(d.getTime())))));
+  const pick = el('input', { type: 'datetime-local', ariaLabel: 'Otra fecha y hora', min: toLocalInput(Date.now() + 120_000) });
+  menu.append(el('div', { class: 'custom' }, pick, el('button', { type: 'button', class: 'sm', onclick: () => { if (!pick.value) { pick.focus(); return; } box.open = false; snoozeAviso(i, new Date(pick.value)); } }, 'Vale')));
+  box.append(el('summary', { title: 'Quitarlo de pendientes y que te lo recuerde más tarde' }, '⏰ Posponer'), menu);
+  // Solo un menú abierto a la vez; se cierra al pulsar fuera.
+  box.addEventListener('toggle', () => { if (box.open) document.querySelectorAll('details.snooze[open]').forEach((d) => { if (d !== box) d.open = false; }); });
+  return box;
+}
+document.addEventListener('click', (e) => { if (!e.target.closest('details.snooze')) document.querySelectorAll('details.snooze[open]').forEach((d) => { d.open = false; }); });
+function snoozedBox(list) {
+  if (!list.length) return [];
+  return [el('details', { class: 'snoozed-box' }, el('summary', {}, '⏰ Pospuestos (' + list.length + ')'),
+    ...list.sort((a, b) => a.snoozed_until - b.snoozed_until).map((i) => el('div', { class: 'snoozed-row' },
+      ...originChip(avisoBrief(i).source), el('b', {}, i.title), el('span', { class: 'when' }, 'vuelve ' + whenFuture(i.snoozed_until)),
+      el('button', { type: 'button', class: 'secondary sm', onclick: () => snoozeAviso(i, null) }, 'Verlo ya'), snoozeMenu(i, { small: true }))))];
+}
+// Recordatorios: cuando vuelve un aviso pospuesto, aviso en pantalla y notificación del sistema (una vez por aviso).
+function announceReminders(list) {
+  let seen; try { seen = new Set(JSON.parse(localStorage.getItem('teamit.reminded') || '[]')); } catch { seen = new Set(); }
+  const fresh = (list || []).filter((r) => !seen.has(r.id + ':' + r.reminded_at));
+  if (!fresh.length) return;
+  for (const r of fresh) {
+    seen.add(r.id + ':' + r.reminded_at);
+    toast('⏰ Te recuerdo: ' + r.title);
+    if ('Notification' in window && Notification.permission === 'granted') {
+      try { const n = new Notification('Teamit · recordatorio', { body: r.title, tag: 'teamit-' + r.id }); n.onclick = () => { window.focus(); go('avisos'); n.close(); }; } catch { /* sin notificaciones del sistema */ }
+    }
+  }
+  localStorage.setItem('teamit.reminded', JSON.stringify([...seen].slice(-200)));
+  if (currentView === 'avisos') renderWatch().catch(() => {}); else if (currentView === 'tickets') refreshBoardAvisos().catch(() => {});
 }
 function avisoBrief(i) {
   const b = i.brief || {};
@@ -3066,6 +3148,7 @@ function avisoHead(i) {
     el('span', { class: 'av-sevtext ' + i.severity }, SEV[i.severity]),
     ...originChip(b.source),
     ...(b.who ? [el('span', { class: 'av-who' }, el('span', { class: 'av-avatar' }, initials(b.who)), b.who)] : []),
+    ...(i.status === 'new' && i.reminded_at ? [el('span', { class: 'av-remind', title: 'Lo pospusiste ' + (i.snooze_count || 1) + (i.snooze_count > 1 ? ' veces' : ' vez') }, '⏰ Recordatorio')] : []),
     el('span', { class: 'av-meta' }, i.watch_name + ' · ' + whenText(i.created_at)));
 }
 function avisoCard(i) {
@@ -3091,6 +3174,7 @@ function avisoCard(i) {
     buttons.append(...originLink(avisoBrief(i).source, avisoBrief(i).link));
     buttons.append(el('button', { onclick: () => act('accept', (r) => (r.result.ticket_ids.length ? (r.result.started ? 'Encargado: el equipo ya está trabajando' : 'Tareas creadas') : 'Marcado como atendido')) }, i.tickets.length ? 'Encargar al equipo' : 'Atendido'),
       el('button', { class: 'secondary', onclick: () => { const text = 'Sobre este aviso: «' + i.title + '». ' + (i.summary || '') + '\n\nPropuesta: ' + (i.proposal || '(sin propuesta)') + '\n\nAyúdame a decidir qué hacer.'; newChat(); go('inicio'); setTimeout(() => { const inp = $('#chatInput'); inp.value = text; autogrow(); inp.focus(); }, 250); } }, 'Hablarlo con el IT Manager'),
+      snoozeMenu(i),
       el('button', { class: 'ghost', onclick: () => act('dismiss', 'Descartado') }, 'Descartar'));
   } else if (i.status === 'accepted') {
     const n = (i.result.ticket_ids || []).length;

@@ -1,5 +1,5 @@
 import {
-  WATCH_TEMPLATES, WatchError, acceptItem, backfillBriefs, countNew, createWatch, deleteWatch, dismissItem, listItems, listWatches, runWatchNow, updateWatch,
+  WATCH_TEMPLATES, WatchError, acceptItem, backfillBriefs, countNew, createWatch, deleteWatch, dismissItem, listItems, listWatches, recentReminders, runWatchNow, snoozeItem, updateWatch,
 } from './watch.js';
 import { ActionError, applyAction, dismissAction, listActions } from './connector_actions.js';
 import { usableConnectors } from './mcp/registry.js';
@@ -42,7 +42,12 @@ export async function watchApi({ db, runtime, vault, settings, worker = null, re
       return true;
     }
     if (id === 'count' && req.method === 'GET') {
-      send(200, { new: countNew(db, user), changes: listActions(db, access, { status: 'proposed' }).length });
+      send(200, { new: countNew(db, user), reminders: recentReminders(db, user), changes: listActions(db, access, { status: 'proposed' }).length });
+      return true;
+    }
+    if (id === 'items' && sub && subId === 'snooze' && req.method === 'POST') {
+      const b = await h.readJson(req);
+      send(200, snoozeItem(db, sub, user, b.until ?? null));
       return true;
     }
     if (id === 'items' && sub && req.method === 'POST' && (subId === 'accept' || subId === 'dismiss')) {

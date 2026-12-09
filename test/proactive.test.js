@@ -18,7 +18,7 @@ import { claudeCommand } from '../src/claudebin.js';
 import { nativeMcp, nativePromptLines, nativeToolName } from '../src/mcp/native.js';
 import { autoWrite, mcpCatalog, setAutoWrite, syncNative, usableConnectors } from '../src/mcp/registry.js';
 import { discoverAccount, groupAccountTools, scanClaudeCode } from '../src/mcp/claudecode.js';
-import { MAX_ITEMS_PER_RUN, MAX_TICKETS_PER_ITEM, parseItems, recoverOrphanWatchRuns, runWatch, watchTick } from '../src/watch.js';
+import { MAX_ITEMS_PER_RUN, MAX_TICKETS_PER_ITEM, parseItems, recoverOrphanWatchRuns, remindDue, runWatch, watchTick } from '../src/watch.js';
 import { MAX_PROPOSALS_PER_RUN, recoverOrphanActions } from '../src/connector_actions.js';
 import { createNotifier } from '../src/notify.js';
 import { normOrigin, validWebLinks } from '../src/mcp/weblinks.js';
@@ -599,6 +599,36 @@ test('aceptar un aviso encarga el trabajo al equipo, que empieza enseguida; desc
   assert.deepEqual([info.status, info.result.ticket_ids], ['accepted', []], 'sin tareas, queda como atendido');
   assert.equal((await root.call('POST', `/api/watch/items/${a3.id}/dismiss`)).data.status, 'dismissed');
   assert.equal((await root.call('GET', '/api/watch')).data.items.filter((i) => i.watch_id === w.id && i.status === 'new').length, 0);
+});
+
+test('posponer un aviso lo quita de pendientes y vuelve como recordatorio cuando toca; solo su dueño', async () => {
+  reset();
+  const w = await newWatch(root, { project_id: A.id });
+  spy.script = (prompt) => (prompt.startsWith('[[WATCH]]') ? block('avisos', [{ source_key: 's1', title: 'Renovar dominio' }, { source_key: 's2', title: 'Otro' }]) : null);
+  await runWatch(db, runtime, vault, w.id);
+  const items = (await root.call('GET', '/api/watch')).data.items.filter((i) => i.watch_id === w.id);
+  const s1 = items.find((i) => i.source_key === 's1');
+  const before = (await root.call('GET', '/api/watch/count')).data.new;
+  assert.equal((await mia.call('POST', `/api/watch/items/${s1.id}/snooze`, { until: Date.now() + 3_600_000 })).status, 404);
+  assert.equal((await root.call('POST', `/api/watch/items/${s1.id}/snooze`, { until: Date.now() - 1000 })).status, 400, 'en el pasado no');
+  assert.equal((await root.call('POST', `/api/watch/items/${s1.id}/snooze`, { until: Date.now() + 90 * 86_400_000 })).status, 400, 'más de 60 días no');
+  const until = Date.now() + 3_600_000;
+  const sn = (await root.call('POST', `/api/watch/items/${s1.id}/snooze`, { until })).data;
+  assert.deepEqual([sn.status, sn.snoozed_until, sn.snooze_count], ['new', until, 1]);
+  assert.equal((await root.call('GET', '/api/watch/count')).data.new, before - 1, 'lo pospuesto no cuenta como pendiente');
+  assert.equal(remindDue(db, until - 1000), 0, 'todavía no toca');
+  assert.equal(remindDue(db, until + 1000), 1);
+  const back = db.prepare('SELECT * FROM watch_items WHERE id = ?').get(s1.id);
+  assert.deepEqual([back.snoozed_until, back.reminded_at, back.status], [null, until + 1000, 'new']);
+  const c = (await root.call('GET', '/api/watch/count')).data;
+  assert.equal(c.new, before);
+  assert.ok(c.reminders.some((r) => r.id === s1.id), 'la pantalla recibe el recordatorio');
+  assert.ok(db.prepare("SELECT 1 FROM events WHERE type = 'watch_item_reminder' AND entity_id = ?").get(s1.id));
+  // «Verlo ya» lo devuelve sin esperar; un aviso decidido ya no se pospone.
+  await root.call('POST', `/api/watch/items/${s1.id}/snooze`, { until: Date.now() + 3_600_000 });
+  assert.equal((await root.call('POST', `/api/watch/items/${s1.id}/snooze`, {})).data.snoozed_until, null);
+  await root.call('POST', `/api/watch/items/${s1.id}/dismiss`);
+  assert.equal((await root.call('POST', `/api/watch/items/${s1.id}/snooze`, { until: Date.now() + 3_600_000 })).status, 409);
 });
 
 test('el planificador solo lanza las vigilancias activas a las que les toca', async () => {
