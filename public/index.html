@@ -172,9 +172,25 @@
   /* Tickets */
   form.new { display: grid; grid-template-columns: 2fr 1fr 1fr auto; gap: 8px; }
   @media (max-width: 700px) { form.new { grid-template-columns: 1fr; } }
-  .board { display: grid; grid-template-columns: repeat(6, minmax(160px, 1fr)); gap: 10px; overflow-x: auto; padding-bottom: 4px; }
-  .col { background: var(--soft); border-radius: var(--radius); padding: 10px; min-height: 140px; }
-  .col h3 { margin: 0 0 10px; font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .board { display: grid; grid-template-columns: repeat(5, minmax(220px, 1fr)); gap: 12px; overflow-x: auto; padding: 4px 2px 8px; align-items: start; }
+  .col { background: var(--soft); border-radius: var(--radius); padding: 10px; min-height: 200px; border: 2px dashed transparent; transition: border-color .15s, background .15s; }
+  .col.drop { border-color: var(--accent); background: var(--accent-soft); }
+  .col h3 { margin: 0 0 2px; font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; display: flex; align-items: center; justify-content: space-between; }
+  .col-count { font-size: 11px; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; color: var(--text); }
+  .col-hint { margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+  .col-empty { font-size: 12px; color: var(--muted); text-align: center; padding: 18px 0; border: 1px dashed var(--line); border-radius: 8px; }
+  .col-inbox { background: var(--accent-soft); } .col-waiting h3 { color: var(--warn); }
+  .card.dragging { opacity: .45; }
+  .card[draggable="true"] { cursor: grab; }
+  .card-tags { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 4px; }
+  .card-tags:empty { display: none; }
+  .card-title { font-weight: 600; line-height: 1.35; }
+  .card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .card-btn { padding: 3px 10px; font-size: 12px; }
+  .aviso-card.sev-urgent { border-left-color: var(--bad); } .aviso-card.sev-normal { border-left-color: var(--warn); }
+  .board-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 10px; }
+  .board-tools input[type=search] { flex: 1; min-width: 180px; }
+  @media (max-width: 900px) { .board { grid-template-columns: repeat(5, 260px); } }
   .card { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--line); border-radius: 8px; padding: 10px; margin-bottom: 8px; cursor: pointer; box-shadow: var(--shadow); }
   .card:hover { border-color: var(--accent); }
   .card.p-high { border-left-color: var(--warn); } .card.p-urgent { border-left-color: var(--bad); }
@@ -569,7 +585,7 @@
     <a href="#/inicio" data-nav="inicio" class="navhero"><span class="navhero-ico">IM</span><span><b>Hablar con el IT Manager</b><small>Pide lo que necesites</small></span></a>
     <div class="navgroup"><span>Tu trabajo</span>
       <a href="#/avisos" data-nav="avisos">Avisos <b class="count" id="navAvisos"></b></a>
-      <a href="#/tickets" data-nav="tickets">Tickets</a>
+      <a href="#/tickets" data-nav="tickets">Tablero <b class="count" id="navBoard"></b></a>
       <a href="#/disenos" data-nav="disenos">Evaluar diseños</a>
       <a href="#/aprobaciones" data-nav="aprobaciones">Aprobaciones <b class="count" id="navApprovals"></b></a>
       <a href="#/resumen" data-nav="resumen">Resumen</a>
@@ -713,7 +729,7 @@
     <div id="workArea">
       <!-- Tickets -->
       <div class="view" data-view="tickets" hidden>
-        <div class="view-head"><h1>Tickets</h1><p>El trabajo que encargas a los agentes. Crea un ticket, asígnalo y pulsa «Ejecutar con el agente» dentro del ticket. Lo que hagan queda en <b>Revisión</b> hasta que tú lo apruebas.</p></div>
+        <div class="view-head"><h1>Tablero</h1><p>Todo tu trabajo de un vistazo: lo que detecta el equipo, lo que hay que hacer, lo que está en marcha y lo que espera tu visto bueno. Arrastra las tarjetas entre columnas o usa sus botones.</p></div>
         <section>
           <form class="new" id="newTicket">
             <input name="title" placeholder="¿Qué hay que hacer? p. ej. «Revisar las copias de seguridad del servidor de ficheros»" required maxlength="200">
@@ -726,7 +742,12 @@
           </form>
           <div class="err" id="error"></div>
         </section>
-        <section style="padding:12px"><div class="board" id="board"></div></section>
+        <div class="toolbar board-tools">
+          <input type="search" id="boardSearch" placeholder="Buscar tarjeta…" aria-label="Buscar tarjeta">
+          <select id="boardAgent" aria-label="Filtrar por agente"><option value="">Todos los agentes</option></select>
+          <label class="check"><input type="checkbox" id="boardUrgent"> Solo urgentes y altas</label>
+        </div>
+        <div class="board" id="board"></div>
       </div>
 
       <!-- Aprobaciones -->
@@ -1036,16 +1057,109 @@ function dueTag(t) {
 }
 const toLocalInput = (ms) => { if (!ms) return ''; const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
 
+// Tablero: lo que detecta el equipo (avisos) y el trabajo encargado (tickets) en columnas, de izquierda a derecha.
+// Las tarjetas se arrastran entre columnas y llevan a mano la siguiente acción (encargar, ejecutar, aprobar).
+const BOARD_COLS = [
+  { key: 'inbox', label: 'Por revisar', hint: 'Lo que ha detectado el equipo. Encárgalo o descártalo.' },
+  { key: 'todo', label: 'Por hacer', hint: 'Pendiente de empezar.', status: 'todo', has: (t) => (t.status === 'todo' || t.status === 'backlog') && !t.job_status },
+  { key: 'doing', label: 'En curso', hint: 'Un agente está con ello.', status: 'in_progress', has: (t) => t.status === 'in_progress' || ((t.status === 'todo' || t.status === 'backlog') && !!t.job_status) },
+  { key: 'waiting', label: 'Esperándote', hint: 'Necesita tu revisión o está bloqueado.', status: 'review', has: (t) => t.status === 'review' || t.status === 'blocked' },
+  { key: 'done', label: 'Hecho', hint: 'Terminado.', status: 'done', has: (t) => t.status === 'done' },
+];
+const boardView = { q: '', agent: '', urgent: false, avisos: [], drag: null };
+document.getElementById('boardSearch')?.addEventListener('input', (e) => { boardView.q = e.target.value.trim(); renderBoard(); });
+document.getElementById('boardAgent')?.addEventListener('change', (e) => { boardView.agent = e.target.value; renderBoard(); });
+document.getElementById('boardUrgent')?.addEventListener('change', (e) => { boardView.urgent = e.target.checked; renderBoard(); });
+async function refreshBoardAvisos() {
+  try { const d = await api('watch'); boardView.avisos = d.items.filter((i) => i.status === 'new'); } catch { boardView.avisos = []; }
+  renderBoard();
+}
+function boardMatch(text, prio, assignee) {
+  if (boardView.urgent && !(prio === 'urgent' || prio === 'high')) return false;
+  if (boardView.agent && assignee !== boardView.agent) return false;
+  return !boardView.q || text.toLowerCase().includes(boardView.q.toLowerCase());
+}
+async function boardMove(t, colKey) {
+  const col = BOARD_COLS.find((c) => c.key === colKey);
+  if (!col?.status || col.has(t)) return;
+  try { await api('tickets/' + t.id, { method: 'PATCH', body: { status: col.status } }); toast('«' + t.title + '» → ' + col.label); } catch (e) { fail(e); }
+  await load();
+}
+async function boardAviso(i, verb) {
+  try {
+    const r = await api('watch/items/' + i.id + '/' + verb, { method: 'POST' });
+    toast(verb === 'dismiss' ? 'Descartado' : (r.result.ticket_ids || []).length ? (r.result.started ? 'Encargado: el equipo ya está trabajando' : 'Tareas creadas') : 'Marcado como atendido');
+  } catch (e) { fail(e); }
+  await load(); await refreshBoardAvisos();
+}
+function boardTicketCard(t) {
+  const running = t.job_status === 'running', queued = t.job_status === 'queued';
+  const btn = (label, cls, fn) => el('button', { class: 'card-btn ' + cls, onclick: (e) => { e.stopPropagation(); e.currentTarget.disabled = true; fn(); } }, label);
+  const actions = [];
+  if ((t.status === 'todo' || t.status === 'backlog') && !t.job_status && t.assignee_id) actions.push(btn('▶ Ejecutar', '', async () => { try { await api(`tickets/${t.id}/run?async=1`, { method: 'POST' }); toast('Encargado a ' + agentName(t.assignee_id)); } catch (e) { fail(e); } await load(); }));
+  if (t.status === 'review') actions.push(btn('✓ Aprobar', '', () => boardMove(t, 'done')), btn('Ver', 'secondary', () => openTicket(t.id)));
+  if (t.status === 'blocked') actions.push(btn('Desbloquear', 'secondary', () => openTicket(t.id)));
+  const card = el('div', { class: 'card p-' + t.priority, draggable: 'true', onclick: () => openTicket(t.id) },
+    el('div', { class: 'card-tags' },
+      ...(t.priority === 'urgent' || t.priority === 'high' ? [el('span', { class: 'status ' + (t.priority === 'urgent' ? 'bad' : 'warn') }, PRIO[t.priority])] : []),
+      ...(t.status === 'blocked' ? [el('span', { class: 'status bad' }, 'Bloqueado')] : t.status === 'review' ? [el('span', { class: 'status warn' }, 'Revisar')] : t.status === 'backlog' ? [el('span', { class: 'status' }, 'Backlog')] : []),
+      ...(running ? [el('span', { class: 'status ok' }, 'Trabajando…')] : queued ? [el('span', { class: 'status' }, 'En cola')] : [])),
+    el('div', { class: 'card-title' }, t.title),
+    el('small', {}, agentName(t.assignee_id)), ...dueTag(t),
+    ...(actions.length ? [el('div', { class: 'card-actions' }, ...actions)] : []));
+  card.addEventListener('dragstart', (e) => { boardView.drag = { kind: 'ticket', t }; e.dataTransfer.effectAllowed = 'move'; card.classList.add('dragging'); });
+  card.addEventListener('dragend', () => { boardView.drag = null; card.classList.remove('dragging'); });
+  return card;
+}
+function boardAvisoCard(i) {
+  const btn = (label, cls, fn) => el('button', { class: 'card-btn ' + cls, onclick: (e) => { e.stopPropagation(); e.currentTarget.disabled = true; fn(); } }, label);
+  const card = el('div', { class: 'card aviso-card sev-' + i.severity, draggable: 'true', onclick: () => go('avisos') },
+    el('div', { class: 'card-tags' }, el('span', { class: 'status ' + (i.severity === 'urgent' ? 'bad' : i.severity === 'normal' ? 'warn' : '') }, SEV[i.severity]), el('small', { class: 'muted' }, i.watch_name)),
+    el('div', { class: 'card-title' }, i.title),
+    ...(i.summary ? [el('small', {}, i.summary.length > 140 ? i.summary.slice(0, 140) + '…' : i.summary)] : []),
+    el('div', { class: 'card-actions' },
+      btn(i.tickets.length ? 'Encargar' : 'Atendido', '', () => boardAviso(i, 'accept')),
+      btn('Descartar', 'ghost', () => boardAviso(i, 'dismiss'))));
+  card.addEventListener('dragstart', (e) => { boardView.drag = { kind: 'aviso', i }; e.dataTransfer.effectAllowed = 'move'; card.classList.add('dragging'); });
+  card.addEventListener('dragend', () => { boardView.drag = null; card.classList.remove('dragging'); });
+  return card;
+}
 function renderBoard() {
-  const board = $('#board'); board.replaceChildren();
-  for (const [key, label] of Object.entries(STATUS)) {
-    const col = el('div', { class: 'col' }, el('h3', {}, label));
-    for (const t of tickets.filter((x) => x.status === key)) {
-      col.append(el('div', { class: 'card p-' + t.priority, onclick: () => openTicket(t.id) },
-        t.title, el('small', {}, agentName(t.assignee_id) + ' · ' + PRIO[t.priority] + (t.job_status === 'running' ? ' · ejecutando...' : t.job_status === 'queued' ? ' · en cola' : '')), ...dueTag(t)));
+  const board = $('#board'); if (!board) return;
+  const avisos = boardView.avisos.filter((i) => boardMatch(i.title + ' ' + i.summary, i.severity === 'urgent' ? 'urgent' : 'medium', ''));
+  const shown = tickets.filter((t) => boardMatch(t.title + ' ' + (t.description || ''), t.priority, t.assignee_id));
+  const prio = { urgent: 0, high: 1, medium: 2, low: 3 };
+  const cols = BOARD_COLS.map((c) => {
+    let cards;
+    if (c.key === 'inbox') cards = avisos.map(boardAvisoCard);
+    else {
+      let list = shown.filter(c.has).sort((a, b) => (prio[a.priority] - prio[b.priority]) || (b.created_at - a.created_at));
+      if (c.key === 'done') list = list.sort((a, b) => (b.updated_at || b.created_at) - (a.updated_at || a.created_at)).slice(0, 20);
+      cards = list.map(boardTicketCard);
     }
-    board.append(col);
-  }
+    const body = el('div', { class: 'col-body' }, ...(cards.length ? cards : [el('div', { class: 'col-empty' }, c.key === 'inbox' ? 'Nada nuevo' : 'Vacío')]));
+    const col = el('div', { class: 'col col-' + c.key },
+      el('h3', {}, c.label, el('b', { class: 'col-count' }, String(cards.length))),
+      el('p', { class: 'col-hint' }, c.hint), body);
+    col.addEventListener('dragover', (e) => {
+      const d = boardView.drag; if (!d) return;
+      const ok = d.kind === 'ticket' ? !!c.status : c.key === 'todo';
+      if (ok) { e.preventDefault(); col.classList.add('drop'); }
+    });
+    col.addEventListener('dragleave', (e) => { if (!col.contains(e.relatedTarget)) col.classList.remove('drop'); });
+    col.addEventListener('drop', (e) => {
+      e.preventDefault(); col.classList.remove('drop');
+      const d = boardView.drag; boardView.drag = null; if (!d) return;
+      if (d.kind === 'ticket') boardMove(d.t, c.key);
+      else if (c.key === 'todo') boardAviso(d.i, 'accept');
+    });
+    return col;
+  });
+  board.replaceChildren(...cols);
+  const waiting = tickets.filter((t) => t.status === 'review' || t.status === 'blocked').length + boardView.avisos.length;
+  const badge = $('#navBoard'); if (badge) badge.textContent = waiting ? String(waiting) : '';
+  const agentSel = $('#boardAgent');
+  if (agentSel && agentSel.options.length <= 1) for (const a of agents.filter((x) => !x.retired_at)) agentSel.append(el('option', { value: a.id }, a.name));
 }
 
 async function openTicket(id) {
@@ -2329,6 +2443,7 @@ function route() {
   // Enlaces directos (los pone el IT Manager en el chat): #/integraciones/<integración>[/credenciales|herramientas|detalles] y #/tickets/<id>.
   const sub = location.hash.split('?')[0].split('/').slice(2).map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
   if (name === 'integraciones') renderMcp().then(() => { if (sub[0]) focusMcp(sub[0], sub[1]); }).catch(() => {});
+  if (name === 'tickets') refreshBoardAvisos().catch(() => {});
   if (name === 'tickets' && sub[0]) openTicket(sub[0]).catch((e) => toast(e.message, 'bad'));
   if (name === 'avisos') renderWatch().catch(watchFail);
   if (name === 'aprobaciones') renderChanges().catch(() => {});
@@ -2854,7 +2969,7 @@ function avisoCard(i) {
   } else if (i.status === 'accepted') {
     const n = (i.result.ticket_ids || []).length;
     buttons.append(el('span', { class: 'ok-text' }, n ? '✓ Encargado al equipo (' + n + (n === 1 ? ' tarea)' : ' tareas)') : '✓ Atendido'));
-    if (n) buttons.append(el('button', { class: 'secondary', onclick: () => go('tickets') }, 'Ver en Tickets'));
+    if (n) buttons.append(el('button', { class: 'secondary', onclick: () => go('tickets') }, 'Ver en el Tablero'));
     if ((i.result.waiting || []).length) nodes.push(el('small', { style: 'color:var(--muted)' }, 'Alguna tarea no ha podido empezar: ' + i.result.waiting[0].reason));
   } else buttons.append(el('span', { class: 'muted' }, 'Descartado'));
   nodes.push(buttons);
@@ -3009,7 +3124,7 @@ function actionCard(a) {
     if (a.status === 'proposed') buttons.append(el('button', { onclick: () => runChatAction(a, 'apply') }, 'Encargar al equipo'));
     if (a.status === 'applied') {
       const st = a.result.started || 0, wait = a.result.waiting || [];
-      buttons.append(el('span', { class: 'ok-text' }, '✓ ' + a.result.ticket_ids.length + ' tareas creadas' + (st ? ' · el equipo ya está trabajando' : '')), el('button', { class: 'secondary', onclick: () => go('tickets') }, 'Ver en Tickets'));
+      buttons.append(el('span', { class: 'ok-text' }, '✓ ' + a.result.ticket_ids.length + ' tareas creadas' + (st ? ' · el equipo ya está trabajando' : '')), el('button', { class: 'secondary', onclick: () => go('tickets') }, 'Ver en el Tablero'));
       if (wait.length) body.push(el('small', { style: 'color:var(--muted)' }, wait.length + (wait.length === 1 ? ' tarea no ha podido empezar: ' : ' tareas no han podido empezar: ') + wait[0].reason));
     }
   } else if (a.kind === 'create_agent') {
