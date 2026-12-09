@@ -3,7 +3,7 @@ import { publicCandidate, scanDesktop } from './mcp/desktop.js';
 import { discoverAccount, scanClaudeCode } from './mcp/claudecode.js';
 import {
   McpConfigError, autoWrite, bulkConnectors, discoverTools, getMcp, listMcp, mcpEnabled, publicMcp, recommendedPolicy, registerMcp, setAllToolPolicies, setAutoWrite, setMcpEnabled,
-  setToolPolicy, storeSecrets, syncNative, clearAuthError,
+  setToolPolicy, storeSecrets, syncNative, clearAuthError, setWebLinks,
 } from './mcp/registry.js';
 import { projectWorkdir } from './runner.js';
 import { AGENT_SANDBOX_DIR } from './agentcall.js';
@@ -112,6 +112,14 @@ export async function mcpApi({ db, vault, req, res, user, parts, h, access }) {
   if (id && sub === 'tools' && subId && req.method === 'PUT') {
     const b = await h.readJson(req);
     send(200, setToolPolicy(db, id, decodeURIComponent(subId), b.policy, { confirm: b.confirm === true, actor }));
+    return true;
+  }
+
+  // Enlaces web de la integración: cómo se abre en el navegador una incidencia, un proyecto… a partir de su id.
+  if (id && sub === 'links' && req.method === 'PUT') {
+    const connector = getMcp(db, id);
+    const b = await h.readJson(req);
+    send(200, publicMcp(db, setWebLinks(db, connector.id, b.web_links ?? {}), vault));
     return true;
   }
 
