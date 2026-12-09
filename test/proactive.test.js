@@ -212,6 +212,7 @@ test('lo que recibe Claude Code de verdad: configuración estricta, solo lo perm
   assert.ok(!seen.args.join(' ').includes(SECRET), 'la credencial no va en los argumentos');
   assert.equal(seen.env.TMCP_0_CMDB_TOKEN, SECRET, 'va como variable de entorno, para que Claude Code se la pase al conector');
   assert.deepEqual(Object.keys(seen.env).filter((k) => k.startsWith('TEAMIT_')), [], 'nada del servidor llega al agente');
+  assert.equal(seen.env.MCP_CONNECTION_NONBLOCKING, 'false', 'espera a que arranquen los conectores: si no, el agente empieza sin sus herramientas');
   assert.deepEqual(out.tool_calls.map((c) => [c.connector_name, c.tool, c.status]), [['cmdb', 'buscar', 'ok']]);
   assert.equal(out.cost_usd, 0.01);
   // El prompt va por la entrada estándar y las instrucciones y los conectores, en ficheros que se borran al terminar.
@@ -229,6 +230,7 @@ test('lo que recibe Claude Code de verdad: configuración estricta, solo lo perm
   const plain = JSON.parse((await claudeRuntime('hola', { system_prompt: 's' }, { permissionMode: 'plan', project: { workdir: '.teamit-review' } })).text);
   assert.equal(plain.args[plain.args.indexOf('--permission-mode') + 1], 'plan');
   assert.ok(!plain.args.includes('--mcp-config'));
+  assert.equal(plain.env.MCP_CONNECTION_NONBLOCKING, undefined);
   assert.ok(plain.args.includes('--strict-mcp-config'), 'sin conectores que usar, los de la cuenta de Claude Code no se cargan (solo ocuparían contexto)');
 });
 

@@ -151,6 +151,9 @@ test('al listar las herramientas, solo las de solo lectura quedan permitidas; el
   assert.equal(byName.borrar.destructive, true);
   assert.equal(r.data.connector.last_discovery.ok, true);
   assert.equal(r.data.connector.last_discovery.server.name, 'fake-mcp');
+  // Lo que el conector dijo al arrancar se guarda para entender por qué ofrece menos herramientas de las esperadas
+  assert.match(r.data.connector.last_discovery.log, /fake-mcp: listo \(con credencial\)/);
+  assert.ok(!r.data.connector.last_discovery.log.includes('tok-cmdb-secreto-1234'));
   assert.equal(r.data.connector.pinned, true);
 });
 

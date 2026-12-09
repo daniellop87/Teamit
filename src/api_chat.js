@@ -3,6 +3,7 @@ import {
   getConversation, listConversations, sendMessage, MANAGER_ID,
 } from './chat.js';
 import { autoWrite, usableConnectors } from './mcp/registry.js';
+import { billingView } from './billing.js';
 
 /**
  * Rutas del chat con el IT Manager. Cada conversación es privada de quien la crea (los demás reciben 404).
@@ -24,7 +25,10 @@ export async function chatApi({ db, runtime, vault, settings, worker = null, req
     // A qué sistemas puede consultar el IT Manager en el proyecto indicado (solo si la persona tiene acceso a él).
     const pid = url.searchParams.get('project_id') || 'general';
     const connectors = access.can(pid) ? usableConnectors(db, pid).map((c) => ({ slug: c.slug, name: c.name })) : [];
-    h.send(res, 200, { manager: manager ?? null, demo: (settings?.runtime ?? 'mock') === 'mock', connectors, auto_write: connectors.length > 0 && autoWrite(db) });
+    const real = (settings?.runtime ?? 'mock') === 'claude';
+    // Si Claude Code dijo que no tiene sesión, el chat lo avisa con un botón para entrar (en vez de fallar en cada mensaje).
+    const loginNeeded = real && billingView(env).auth?.logged_in === false;
+    h.send(res, 200, { manager: manager ?? null, demo: !real, login_needed: loginNeeded, connectors, auto_write: connectors.length > 0 && autoWrite(db) });
     return true;
   }
 

@@ -23,6 +23,19 @@ export function modelFor(tier, env = process.env) {
   return env[`TEAMIT_MODEL_${tier.toUpperCase()}`] ?? tier;
 }
 
+/** Modelo por defecto de la instalación para los agentes sin modelo propio (null = automático). */
+export function defaultModel(env = process.env) {
+  const m = String(env.TEAMIT_DEFAULT_MODEL ?? '').trim();
+  return m && m !== 'auto' ? m : null;
+}
+
+/** Modelo que usa un agente cuando no se decide por la tarea: el suyo, o el de la instalación. null = automático. */
+export function fixedModelOf(agent, env = process.env) {
+  const own = agent?.model_mode === 'fixed' && agent.model ? agent.model : null;
+  const m = own ?? defaultModel(env);
+  return m ? { model: TIERS.includes(m) ? modelFor(m, env) : m, label: m, own: !!own } : null;
+}
+
 /** Puntuacion de complejidad explicable de un trabajo. */
 export function complexity({ ticket, agent, hasReports = false, commentCount = 0, failures = 0, bounced = 0, skillLevel = null, isAudit = false }) {
   let score = 0;
@@ -173,8 +186,9 @@ export function route(db, { agent, ticket, projectId, hasReports = false, commen
 
   let tierIdx;
   let effort;
-  if (agent.model_mode === 'fixed' && agent.model) {
-    reasons.push(`modelo fijado en el agente: ${agent.model}`);
+  const fixed = fixedModelOf(agent, env);
+  if (fixed) {
+    reasons.push(fixed.own ? `modelo fijado en el agente: ${fixed.label}` : `modelo por defecto de Teamit: ${fixed.label}`);
     tierIdx = null;
     effort = agent.effort ?? effortOf(cx.score);
   } else {
@@ -211,11 +225,11 @@ export function route(db, { agent, ticket, projectId, hasReports = false, commen
     if (left.ratio < 0.05 && tierIdx > 0) { tierIdx = 0; effort = 'low'; reasons.push(`plan de Claude casi agotado (${left.window}): nivel minimo`); }
     else if (left.ratio < 0.2 && tierIdx > 1) { tierIdx = 1; if (EFFORTS.indexOf(effort) > 1) effort = 'medium'; reasons.push(`queda poco uso del plan de Claude (${left.window}): limitado a sonnet`); }
   }
-  const tier = tierIdx === null ? agent.model : TIERS[tierIdx];
+  const tier = tierIdx === null ? fixed.label : TIERS[tierIdx];
   const runCap = Number(env.TEAMIT_RUN_MAX_USD ?? 1);
   return {
     tier,
-    model: tierIdx === null ? agent.model : modelFor(tier, env),
+    model: tierIdx === null ? fixed.model : modelFor(tier, env),
     effort,
     passEffort: tierIdx === null ? true : EFFORT_TIERS.has(tier),
     complexity: cx.score,

@@ -9,6 +9,7 @@ import { logEvent } from './events.js';
 import { nativeMcp, nativePromptLines } from './mcp/native.js';
 import { parsePolicy } from './vm-policy.js';
 import { startTickets } from './dispatch.js';
+import { DEPARTMENTS, createAgent, validateAgent } from './agents.js';
 
 export const MANAGER_ID = 'it-manager';
 export const MAX_MESSAGE = 8000;
@@ -77,6 +78,7 @@ export function deleteConversation(db, id) {
 const ACTION_EXAMPLE = `\`\`\`acciones
 [
   {"type": "create_tickets", "title": "Plan para <objetivo>", "tickets": [{"title": "...", "description": "...", "assignee_id": "<id del equipo>", "priority": "low|medium|high|urgent"}]},
+  {"type": "create_agent", "key": "<id corto, p. ej. voip>", "name": "...", "title": "<puesto>", "department": "<departamento>", "manager_id": "<id de su responsable>", "role": "<qué sabe hacer y cómo trabaja>"},
   {"type": "start_review", "title": "<nombre del diseño>", "content": "<diseño completo en texto o Markdown>", "budget_monthly": 800}
 ]
 \`\`\``;
@@ -134,6 +136,7 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     'Acciones que puedes proponer, solo cuando ya hay algo concreto que hacer y no estás preguntando nada. Ponlas al final de tu mensaje en un bloque con este formato exacto; el sistema lo convierte en botones y no se muestra como texto:',
     ACTION_EXAMPLE,
     `- create_tickets: encarga trabajo a tu equipo. Crea tareas en el proyecto actual (máximo ${MAX_TICKETS} por acción), cada una para el agente más adecuado de la lista de abajo; en cuanto la persona lo aprueba, los agentes se ponen a trabajar en ellas. Describe cada tarea con todo el contexto que el agente necesita (no ve esta conversación).`,
+    `- create_agent: propone dar de alta a un especialista PERMANENTE que falta en el equipo (p. ej. nadie sabe de telefonía). Úsalo solo si ningún agente de la lista puede hacer bien el trabajo; di en tu mensaje por qué hace falta. Departamento: uno de ${DEPARTMENTS.join(', ')}. Responsable (manager_id): un agente de la lista. En "role" describe su especialidad, responsabilidades y forma de trabajar. Lo aprueba un administrador. Puedes asignarle tareas en el mismo mensaje con assignee_id "nuevo:<key>": se le asignan cuando se apruebe su alta.`,
     '- start_review: manda un diseño a revisión de cinco especialistas (seguridad, coste, arquitectura, fiabilidad e infraestructura). Pon el diseño completo en "content" como texto o Markdown, sin bloques de código con tres comillas invertidas (rompen el formato) y con las comillas dobles escapadas.',
     `- Máximo ${MAX_ACTIONS} acciones por mensaje.`,
     '',
@@ -222,6 +225,14 @@ export function parseActions(db, output, catalog = []) {
   const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').trim();
   const valid = new Set(db.prepare('SELECT id FROM agents WHERE retired_at IS NULL').all().map((a) => a.id));
   const actions = [];
+  // Especialistas propuestos en este mismo mensaje: sus tareas se les asignan con «nuevo:<key>» y quedan a la espera de su alta.
+  const proposed = new Map();
+  for (const raw of parseBlock(output, 'acciones').slice(0, MAX_ACTIONS * 3)) {
+    if (raw?.type !== 'create_agent') continue;
+    const key = clean(raw.key, 40).toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    if (key && !proposed.has(key)) proposed.set(key, raw);
+  }
+  const seenKeys = new Set();
   // Se leen como mucho 3 veces el tope (el trabajo queda acotado) y solo cuentan para él las acciones válidas.
   for (const raw of parseBlock(output, 'acciones').slice(0, MAX_ACTIONS * 3)) {
     if (actions.length >= MAX_ACTIONS) break;
@@ -230,10 +241,17 @@ export function parseActions(db, output, catalog = []) {
       const tickets = raw.tickets.slice(0, MAX_TICKETS).map((t) => ({
         title: clean(t?.title, 200),
         description: clean(t?.description, 4000),
-        assignee_id: typeof t?.assignee_id === 'string' && valid.has(t.assignee_id) ? t.assignee_id : null,
+        assignee_id: typeof t?.assignee_id === 'string' && (valid.has(t.assignee_id) || (t.assignee_id.startsWith('nuevo:') && proposed.has(t.assignee_id.slice(6)))) ? t.assignee_id : null,
         priority: PRIORITIES.includes(t?.priority) ? t.priority : 'medium',
       })).filter((t) => t.title);
       if (tickets.length) actions.push({ kind: 'create_tickets', title: clean(raw.title, 120) || 'Plan de trabajo', payload: { tickets } });
+    } else if (raw.type === 'create_agent') {
+      const key = clean(raw.key, 40).toLowerCase().replace(/[^a-z0-9_-]/g, '');
+      if (!key || seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      const agent = { key, name: clean(raw.name, 100), title: clean(raw.title, 150), department: raw.department, manager_id: clean(raw.manager_id, 64), role: clean(raw.role, 2000) };
+      if (!agent.name || !agent.title || agent.role.length < 20 || !DEPARTMENTS.includes(agent.department) || !valid.has(agent.manager_id)) continue;
+      actions.push({ kind: 'create_agent', title: `Dar de alta a «${agent.name}», ${agent.title}`, payload: agent });
     } else if (raw.type === 'start_review') {
       const content = clean(raw.content, 100_000);
       const title = clean(raw.title, 200);
@@ -432,6 +450,7 @@ function applyTickets(db, conv, payload, user, access) {
   const now = Date.now();
   const ids = [];
   for (const t of payload.tickets ?? []) {
+    if (String(t.assignee_id ?? '').startsWith('nuevo:')) throw new ChatError('Antes hay que aprobar el alta del especialista al que van estas tareas', 409);
     const assignee = t.assignee_id && agentOk.get(t.assignee_id) ? t.assignee_id : null;
     const sla = slaHours(t.priority);
     const id = randomUUID();
@@ -439,6 +458,26 @@ function applyTickets(db, conv, payload, user, access) {
     ids.push(id);
   }
   return { ticket_ids: ids, project_id: projectId };
+}
+
+/** Alta de un especialista permanente propuesto en el chat. Solo administradores. Sus tareas pendientes en la conversación pasan a ser suyas. */
+function applyNewAgent(db, conv, action, payload, access) {
+  if (!access.admin) throw new ChatError('Dar de alta a un agente lo aprueba un administrador', 403);
+  let fields;
+  try {
+    fields = validateAgent(db, { name: payload.name, title: payload.title, department: payload.department, manager_id: payload.manager_id, role: payload.role });
+  } catch (err) {
+    throw new ChatError(err.message, 409);
+  }
+  const id = createAgent(db, fields);
+  const ref = `nuevo:${payload.key}`;
+  for (const other of db.prepare("SELECT id, payload FROM chat_actions WHERE conversation_id = ? AND kind = 'create_tickets' AND status = 'proposed'").all(conv.id)) {
+    const p = JSON.parse(other.payload);
+    if (!p.tickets?.some((t) => t.assignee_id === ref)) continue;
+    p.tickets = p.tickets.map((t) => (t.assignee_id === ref ? { ...t, assignee_id: id } : t));
+    db.prepare('UPDATE chat_actions SET payload = ? WHERE id = ?').run(JSON.stringify(p), other.id);
+  }
+  return { agent_id: id };
 }
 
 function applyReview(db, conv, payload, user, access) {
@@ -504,7 +543,9 @@ export async function applyAction(db, runtime, actionId, user, access, env = pro
   let result;
   db.exec('BEGIN');
   try {
-    result = action.kind === 'create_tickets' ? applyTickets(db, conv, payload, user, access) : applyReview(db, conv, payload, user, access);
+    result = action.kind === 'create_tickets' ? applyTickets(db, conv, payload, user, access)
+      : action.kind === 'create_agent' ? applyNewAgent(db, conv, action, payload, access)
+      : applyReview(db, conv, payload, user, access);
     const done = db.prepare("UPDATE chat_actions SET status = 'applied', result = ?, decided_at = ?, decided_by = ? WHERE id = ? AND status = 'proposed'")
       .run(JSON.stringify(result), Date.now(), user.username, actionId);
     if (Number(done.changes) !== 1) throw new ChatError('Esta acción ya se hizo', 409);

@@ -8,10 +8,11 @@ import { seedDefaultTeam } from '../src/seed.js';
 import { createUser } from '../src/auth.js';
 import { createApp } from '../src/server.js';
 import { callAgent } from '../src/agentcall.js';
-import { claudeFailure, claudeRuntime, mockRuntime, parseClaudeStream, runnable } from '../src/runner.js';
+import { claudeFailure, claudeRuntime, mockRuntime, parseClaudeStream, resultProblem, runnable } from '../src/runner.js';
 import { budgetStatus, route } from '../src/router.js';
 import {
-  attachBillingStore, billingMode, billingView, noteApiKeySource, noteAuthStatus, noteRateLimit, planLeft, probeAuth, resetBilling, subscriptionHold,
+  attachBillingStore, billingMode, billingView, noteApiKeySource, noteAuthStatus, noteRateLimit, noteSessionWorks, planLeft, probeAuth, resetBilling,
+  startClaudeLogin, subscriptionHold,
 } from '../src/billing.js';
 import { bulkConnectors, looksReadOnly, recommendedPolicy, setToolPolicy, syncNative, toolsOf } from '../src/mcp/registry.js';
 
@@ -343,4 +344,40 @@ test('varios conectores a la vez: activar todo, respetar lo ya clasificado, desa
   } finally {
     server.worker.shutdown(100); server.closeAllConnections(); server.close();
   }
+});
+
+// Lo que pasó de verdad: con una sesión caducada guardada, «claude» arrancaba sin ofrecer entrar y no había forma de dar
+// con /login. Teamit abre ahora una ventana con «claude auth login», que siempre lleva al navegador.
+test('iniciar sesión en Claude Code: en Windows abre una ventana con «claude auth login»; en otros sistemas dice qué escribir', () => {
+  const calls = [];
+  const spawnFn = (file, args, opts) => { calls.push({ file, args, opts }); return { on() {}, unref() {} }; };
+  const exe = String.raw`C:\Users\Ana López\AppData\Local\claude.exe`;
+  const r = startClaudeLogin({ spawnFn, platform: 'win32', command: () => ({ file: exe, args: [] }) });
+  assert.deepEqual(r, { ok: true, manual: 'claude auth login' });
+  assert.equal(calls.length, 1);
+  // cmd /k quita la primera y la última comilla cuando hay más de dos: por eso la orden va envuelta en un par más.
+  assert.equal(calls[0].args.at(-1), `"start "Teamit - iniciar sesion en Claude" cmd /d /k ""${exe}" auth login""`);
+  assert.deepEqual([calls[0].opts.detached, calls[0].opts.windowsVerbatimArguments], [true, true]);
+  // Con el cli.js de npm, se arranca con node
+  startClaudeLogin({ spawnFn, platform: 'win32', command: () => ({ file: String.raw`C:\node\node.exe`, args: [String.raw`C:\npm\cli.js`] }) });
+  assert.ok(calls[1].args.at(-1).endsWith(String.raw`cmd /d /k "C:\node\node.exe C:\npm\cli.js auth login""`));
+  // Una ruta que rompería el entrecomillado de cmd.exe no se lanza
+  const bad = startClaudeLogin({ spawnFn, platform: 'win32', command: () => ({ file: String.raw`C:\a"&calc&"\claude.exe`, args: [] }) });
+  assert.equal(bad.ok, false);
+  assert.equal(calls.length, 2);
+  const linux = startClaudeLogin({ spawnFn, platform: 'linux' });
+  assert.deepEqual([linux.ok, linux.manual], [false, 'claude auth login']);
+  assert.equal(calls.length, 2, 'sin pantalla no se intenta abrir nada');
+});
+
+test('el aviso de «sin sesión» se enciende cuando Claude Code lo dice y se apaga en cuanto el modelo contesta', () => {
+  resetBilling();
+  noteAuthStatus({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'team' });
+  assert.match(resultProblem({ is_error: true, result: 'Invalid API key · Please run /login' }), /Iniciar sesión en Claude.*claude auth login/);
+  assert.equal(billingView({}).auth.logged_in, false);
+  noteSessionWorks();
+  assert.equal(billingView({}).auth.logged_in, true);
+  resetBilling();
+  noteSessionWorks();
+  assert.equal(billingView({}).auth, null, 'sin haber preguntado nunca, no se inventa nada');
 });

@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { cookieHeader, createSession, createUser, publicUser } from './auth.js';
 import { logEvent } from './events.js';
-import { billingView } from './billing.js';
+import { LOGIN_COMMAND, billingView, startClaudeLogin } from './billing.js';
 import { claudeRuntime, projectWorkdir } from './runner.js';
 import { AGENT_SANDBOX_DIR } from './agentcall.js';
 import {
@@ -16,6 +16,7 @@ import {
  *   GET  /api/system                versión, ajustes en vigor, si Claude Code está instalado (administradores)
  *   PUT  /api/system/settings       guarda los ajustes y, si hay lanzador, reinicia para aplicarlos (administradores)
  *   POST /api/system/restart        reinicia (administradores; solo con lanzador)
+ *   POST /api/system/claude-login   abre en este equipo una ventana para iniciar sesión en Claude Code (administradores, desde este equipo)
  *   POST /api/system/check          comprueba que Claude Code responde desde Teamit, con una llamada mínima real (administradores)
  */
 
@@ -135,6 +136,20 @@ export async function systemApi({ db, app, req, res, user, parts, env, h }) {
     logEvent(db, { actor: `user:${user.username}`, type: 'settings_changed', detail: { keys: Object.keys(wanted), runtime: next.runtime ?? null } });
     h.send(res, 200, { saved: next, restarting: supervised, note: supervised ? 'Teamit se reinicia para aplicar los cambios.' : 'Guardado. Se aplicará la próxima vez que arranque Teamit.' });
     if (supervised) app.restart?.(RESTART_CODE);
+    return true;
+  }
+
+  // Iniciar sesión en Claude Code: abre una ventana con `claude auth login` en ESTE equipo, así que solo tiene sentido
+  // pedirlo desde él (desde otro equipo la ventana saldría donde nadie la ve).
+  if (sub === 'claude-login' && req.method === 'POST') {
+    if (!isLoopback(req.socket.remoteAddress)) throw new h.HttpError(403, `Hazlo desde el equipo donde está instalado Teamit, o ejecuta allí «${LOGIN_COMMAND}» en una terminal`);
+    const now = Date.now();
+    if (app && app.claudeLoginAt && now - app.claudeLoginAt < 15_000) throw new h.HttpError(409, 'Ya se ha abierto la ventana para iniciar sesión: búscala en la barra de tareas');
+    const r = (app?.startClaudeLogin ?? startClaudeLogin)();
+    if (!r.ok) throw new h.HttpError(409, r.error);
+    if (app) app.claudeLoginAt = now;
+    logEvent(db, { actor: `user:${user.username}`, type: 'claude_login_started' });
+    h.send(res, 202, { started: true, manual: r.manual });
     return true;
   }
 

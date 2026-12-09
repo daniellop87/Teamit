@@ -109,6 +109,42 @@ test('aprobar el plan crea los tickets en el proyecto, asignados a sus agentes, 
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM tickets WHERE project_id = ? AND title = 'Inventariar sistemas y requisitos'").get(A.id).n >= 1, true);
 });
 
+test('si falta un especialista, el IT Manager propone su alta; al aprobarla (solo administradores) sus tareas pasan a ser suyas', async () => {
+  reset();
+  assert.match(buildChatPrompt({ db, conv: { project_id: A.id }, history: [], message: 'x' }), /create_agent/);
+  const block = [
+    { type: 'create_agent', key: 'voip', name: 'Vera', title: 'Especialista en telefonía IP', department: 'infraestructura', manager_id: 'it-manager', role: 'Centralitas 3CX, troncales SIP, portabilidad y calidad de voz.' },
+    { type: 'create_agent', key: 'malo', name: 'X', title: 'Y', department: 'marte', manager_id: 'it-manager', role: 'Departamento que no existe, se descarta.' },
+    { type: 'create_tickets', title: 'Migrar la centralita', tickets: [
+      { title: 'Diseñar la 3CX', assignee_id: 'nuevo:voip', priority: 'high' },
+      { title: 'Preparar QoS', assignee_id: 'redes', priority: 'medium' },
+      { title: 'Asignado a alguien que nadie ha propuesto', assignee_id: 'nuevo:fantasma', priority: 'low' },
+    ] },
+  ];
+  spy.reply = `Nadie del equipo sabe de telefonía: propongo un especialista.\n\`\`\`acciones\n${JSON.stringify(block)}\n\`\`\``;
+  const c = await talk(root, 'Migrar la centralita a 3CX', A.id);
+  assert.deepEqual(c.actions.map((a) => a.kind), ['create_agent', 'create_tickets'], 'la propuesta con un departamento inventado se descarta');
+  const [hire, plan] = c.actions;
+  assert.deepEqual(plan.payload.tickets.map((t) => t.assignee_id), ['nuevo:voip', 'redes', null]);
+  assert.equal((await root.call('POST', `/api/chat/actions/${plan.id}/apply`)).status, 409, 'antes hay que aprobar el alta');
+
+  // Una persona que no es administradora no puede dar de alta agentes (aunque vea la acción en su conversación).
+  const own = await talk(ana, 'Migrar la centralita a 3CX', A.id);
+  assert.equal((await ana.call('POST', `/api/chat/actions/${own.actions[0].id}/apply`)).status, 403);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM agents WHERE name = 'Vera'").get().n, 0);
+
+  const done = await root.call('POST', `/api/chat/actions/${hire.id}/apply`);
+  assert.equal(done.status, 200, JSON.stringify(done.data));
+  const id = done.data.result.agent_id;
+  const vera = db.prepare('SELECT * FROM agents WHERE id = ?').get(id);
+  assert.deepEqual([vera.name, vera.department, vera.manager_id, vera.kind], ['Vera', 'infraestructura', 'it-manager', 'core']);
+  assert.match(vera.system_prompt, /3CX/);
+  const tickets = await root.call('POST', `/api/chat/actions/${plan.id}/apply`);
+  assert.equal(tickets.status, 200);
+  const rows = tickets.data.result.ticket_ids.map((t) => db.prepare('SELECT title, assignee_id FROM tickets WHERE id = ?').get(t));
+  assert.deepEqual(rows.map((r) => r.assignee_id), [id, 'redes', null]);
+});
+
 test('descartar una acción la deja sin hacer y no se puede aprobar después', async () => {
   reset();
   const c = await talk(ana, 'Quiero planificar un proyecto', A.id);

@@ -171,16 +171,22 @@ export async function discoverTools(db, vault, connectorId, { timeoutMs = 30_000
   const spec = validateSpec(mcpOf(connector));
   const secrets = await envFor({ vault, connector, mode: 'plan', runId: `mcp-discover-${connectorId}` });
   const client = new McpClient({ command: resolveCommand(spec.command), args: spec.args, env: { ...spec.env, ...secrets.env }, cwd: spec.cwd, timeoutMs, ...(hostEnv ? { hostEnv } : {}) });
-  let found, server;
+  let found, server, log = '';
+  // Lo que el conector escribe en su salida de errores explica por qué ofrece menos herramientas de las esperadas
+  // (p. ej. «no se pudieron leer las herramientas de la CMDB: 401»). Se guarda el final, con las credenciales tapadas.
+  const tail = () => secrets.redact(String(client.stderr ?? '').trim()).slice(-800);
   try {
     await client.start();
     found = await client.listTools();
     server = client.serverInfo;
   } catch (err) {
-    patchMcp(db, connectorId, (m) => ({ ...m, last_discovery: { at: Date.now(), ok: false, error: secrets.redact(String(err.message)).slice(0, 300) } }));
+    await client.close().catch(noop);
+    const said = tail();
+    patchMcp(db, connectorId, (m) => ({ ...m, last_discovery: { at: Date.now(), ok: false, error: secrets.redact(String(err.message)).slice(0, 300), ...(said ? { log: said } : {}) } }));
     throw new McpConfigError(`No se pudo consultar el conector: ${secrets.redact(String(err.message)).slice(0, 300)}`, 502);
   } finally {
     await client.close().catch(noop);
+    log = tail();
     secrets.cleanup();
   }
 
@@ -217,7 +223,7 @@ export async function discoverTools(db, vault, connectorId, { timeoutMs = 30_000
     }
     db.prepare(`DELETE FROM mcp_tools WHERE connector_id = ? AND name NOT IN (${[...names].map(() => '?').join(',') || "''"})`).run(connectorId, ...names);
     patchMcp(db, connectorId, (m) => ({
-      ...m, spec_hash: specHash(spec), last_discovery: { at: now, ok: true, tools: names.size, server: { name: cleanText(server?.name, 80), version: cleanText(server?.version, 40) }, changed },
+      ...m, spec_hash: specHash(spec), last_discovery: { at: now, ok: true, tools: names.size, server: { name: cleanText(server?.name, 80), version: cleanText(server?.version, 40) }, changed, ...(log ? { log } : {}) },
     }));
     db.exec('COMMIT');
   } catch (err) {

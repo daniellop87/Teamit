@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { projectWorkdir } from './runner.js';
-import { budgetStatus } from './router.js';
+import { budgetStatus, fixedModelOf } from './router.js';
 
 /** Carpeta (vacía) desde la que trabajan los agentes que solo conversan o evalúan: no ven el repositorio ni los datos del servidor. */
 export const AGENT_SANDBOX_DIR = '.teamit-review';
@@ -16,6 +16,7 @@ export async function callAgent({ db, runtime, agent, projectId = null, text, ru
   if (budget.limited && budget.remaining <= 0) throw new Error(`Presupuesto agotado (${budget.scope})`);
   mkdirSync(projectWorkdir({ workdir: AGENT_SANDBOX_DIR }), { recursive: true });
   const startedAt = Date.now();
+  const chosen = model || fixedModelOf(agent, env)?.model || null;
   const out = await runtime(text, agent, {
     permissionMode: 'plan',
     tools: [],
@@ -23,7 +24,8 @@ export async function callAgent({ db, runtime, agent, projectId = null, text, ru
     runId,
     maxBudgetUsd: budget.limited ? Math.min(maxUsd, budget.remaining) : maxUsd,
     // El modelo que se haya fijado en el agente también vale cuando conversa o evalúa (no solo en los tickets).
-    ...(model || (agent.model_mode === 'fixed' && agent.model) ? { model: model || agent.model } : {}),
+    // El del agente o, si no tiene, el modelo por defecto de la instalación (quien llama puede imponer otro, p. ej. el del chat).
+    ...(chosen ? { model: chosen } : {}),
     // Solo piensa y responde: ninguna herramienta de ficheros ni de sistema (cargarlas gasta decenas de miles de tokens por
     // llamada). Con conectores, además, las herramientas de los conectores permitidas.
     builtinTools: 'none',

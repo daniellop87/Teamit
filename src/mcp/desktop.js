@@ -38,8 +38,10 @@ const strings = (list) => (Array.isArray(list) ? list.filter((x) => typeof x ===
  * Sustituye las variables de plantilla de un manifest (${__dirname}, ${HOME}, ${user_config.x}...).
  * Devuelve el texto y qué claves de user_config usó (para saber si dependía de un dato sensible).
  */
+const ENCRYPTED = /^__encrypted__:/;
+
 function substitute(text, ctx) {
-  const used = { secret: new Set(), missing: new Set(), unknown: new Set() };
+  const used = { secret: new Set(), missing: new Set(), unknown: new Set(), encrypted: new Set() };
   const out = String(text).replace(/\$\{([^}]+)\}/g, (all, name) => {
     if (name === '__dirname') return ctx.dir;
     if (name === '/' || name === 'pathSeparator') return sep;
@@ -56,7 +58,8 @@ function substitute(text, ctx) {
       const has = !(value === undefined || value === null || value === '');
       const text = has ? String(Array.isArray(value) ? value.join(',') : value) : '';
       // Lo sensible se trata como sensible tenga o no valor guardado: nunca se sustituye en claro.
-      if (sensitive) { used.secret.add(key); if (has) ctx.secretValues.set(key, text); return ''; }
+      // Claude Desktop guarda cifrados los datos sensibles («__encrypted__:…»): ese texto no es la credencial, hay que pedirla.
+      if (sensitive) { used.secret.add(key); if (has && !ENCRYPTED.test(text)) ctx.secretValues.set(key, text); else if (has) used.encrypted.add(key); return ''; }
       if (!has) { used.missing.add(key); return ''; }
       return text;
     }
@@ -98,8 +101,8 @@ function fromManifest(dirName, dir, manifest, settings, { platform, home }) {
   };
   const cmd = substitute(command, ctx);
   candidate.command = cmd.text;
-  const issues = { secret: new Set(), missing: new Set(), unknown: new Set(), ...{} };
-  const merge = (u) => { for (const k of ['secret', 'missing', 'unknown']) for (const x of u[k]) issues[k].add(x); };
+  const issues = { secret: new Set(), missing: new Set(), unknown: new Set(), encrypted: new Set() };
+  const merge = (u) => { for (const k of ['secret', 'missing', 'unknown', 'encrypted']) for (const x of u[k]) issues[k].add(x); };
   merge(cmd.used);
   candidate.args = strings(args).map((a) => {
     const r = substitute(a, ctx);
@@ -121,6 +124,7 @@ function fromManifest(dirName, dir, manifest, settings, { platform, home }) {
   }
   for (const k of issues.missing) warnings.push(`Falta configurar «${ctx.userConfig[k]?.title ?? k}» en Claude Desktop.`);
   for (const k of issues.unknown) warnings.push(`Variable desconocida en el manifest: \${${k}}`);
+  for (const k of issues.encrypted) warnings.push(`Claude Desktop guarda «${ctx.userConfig[k]?.title ?? k}» cifrado y no se puede copiar: pégalo en Teamit al importar (o después, en la ficha del conector).`);
   return candidate;
 }
 

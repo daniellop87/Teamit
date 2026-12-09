@@ -25,7 +25,9 @@ import { RunError } from './errors.js';
 import { nativeMcp, nativePromptLines } from './mcp/native.js';
 import { proposableCatalog, proposalPromptLines, recordProposals } from './connector_actions.js';
 import { claudeCommand } from './claudebin.js';
-import { billingMode, holdMessage, noteApiKeySource, noteLimitReached, noteRateLimit, subscriptionHold } from './billing.js';
+import {
+  billingMode, holdMessage, noteApiKeySource, noteLimitReached, noteLoggedOut, noteRateLimit, noteSessionWorks, subscriptionHold,
+} from './billing.js';
 
 export { parseDelegation };
 
@@ -154,7 +156,9 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
     let brokerDir = null;
     let callDir = null;
     let child = null;
-    const extra = { ...(ctx.env ?? {}), ...(mcp?.env ?? {}) };
+    // Con conectores, Claude Code tiene que esperar a que arranquen antes de dar paso al modelo: por defecto los conecta en
+    // segundo plano y, si uno tarda (la CMDB tarda varios segundos), el agente empieza sin sus herramientas y se inventa la respuesta.
+    const extra = { ...(ctx.env ?? {}), ...(mcp?.env ?? {}), ...(mcp ? { MCP_CONNECTION_NONBLOCKING: 'false' } : {}) };
     try {
       if (ctx.broker) {
         brokerDir = mkdtempSync(join(tmpdir(), 'teamit-broker-'));
@@ -222,7 +226,8 @@ claudeRuntime.nativeMcp = () => loadSandboxConfig(process.env).mode === 'none';
 
 const CLAUDE_MAX_BUFFER = 128 * 1024 * 1024;
 const oneLine = (t, n = 300) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
-const LOGIN_HINT = 'Claude Code no tiene la sesión iniciada en este equipo: abre una terminal, ejecuta «claude», entra con /login y vuelve a intentarlo';
+// «claude» + /login no sirve si hay una sesión caducada guardada (arranca sin ofrecer entrar): «claude auth login» siempre lleva a entrar.
+const LOGIN_HINT = 'Claude Code no tiene la sesión iniciada en este equipo: pulsa «Iniciar sesión en Claude» en el chat o en Ajustes (o ejecuta «claude auth login» en una terminal) y vuelve a intentarlo';
 
 /**
  * Por qué un resultado de Claude Code es un fallo, dicho para una persona. null si no lo es.
@@ -242,7 +247,7 @@ export function resultProblem(data, { limited = false, now = Date.now() } = {}) 
     return `la llamada superó su tope de gasto (llevaba ${Number(data.total_cost_usd ?? 0).toFixed(2)} USD). Con una suscripción de Claude, elige «Suscripción» en Ajustes y no se aplican topes en dólares; con pago por uso, sube TEAMIT_RUN_MAX_USD (tickets) o TEAMIT_CHAT_CALL_MAX_USD (chat)`;
   }
   if (data.subtype === 'error_max_turns') return 'Claude Code paró por haber dado demasiados pasos sin terminar';
-  if (/\/login|not logged in|invalid api key|oauth token|authentication_error|unauthorized/i.test(text)) return `${LOGIN_HINT} (Claude Code dice: «${oneLine(text, 160)}»)`;
+  if (/\/login|not logged in|invalid api key|oauth token|authentication_error|unauthorized/i.test(text)) { noteLoggedOut(); return `${LOGIN_HINT} (Claude Code dice: «${oneLine(text, 160)}»)`; }
   return text || oneLine(data.subtype ?? data.terminal_reason ?? 'error del agente');
 }
 
@@ -281,6 +286,7 @@ function readClaudeStream(stdout, mcp = null) {
     else if (d.type === 'rate_limit_event') { const u = noteRateLimit(d.rate_limit_info); if (u) limited = u.status === 'rejected'; }
     const content = Array.isArray(d.message?.content) ? d.message.content : [];
     if (d.type === 'assistant') {
+      noteSessionWorks();
       const text = content.filter((c) => c?.type === 'text').map((c) => c.text).join('').trim();
       if (text) lastText = text;
       pendingTool = content.some((c) => c?.type === 'tool_use');
@@ -365,7 +371,7 @@ export function claudeFailure(err, { timeoutMs = null, signal = null, mcp = null
   if (err?.killed && timeoutMs) return fail(`Claude Code no terminó en ${Math.max(1, Math.round(timeoutMs / 60_000))} minutos y se ha parado`);
   const said = oneLine(stderr.split('\n').filter((l) => l.trim() && !/no stdin data received/i.test(l)).slice(-4).join(' '), 300);
   if (/requires git-bash|git bash/i.test(said)) return fail(`a Claude Code le falta Git para Windows en este equipo: instálalo (git-scm.com) y vuelve a intentarlo (Claude Code dice: «${oneLine(said, 160)}»)`);
-  if (/\/login|not logged in|invalid api key|oauth token/i.test(said)) return fail(`${LOGIN_HINT} (Claude Code dice: «${oneLine(said, 160)}»)`);
+  if (/\/login|not logged in|invalid api key|oauth token/i.test(said)) { noteLoggedOut(); return fail(`${LOGIN_HINT} (Claude Code dice: «${oneLine(said, 160)}»)`); }
   if (said) return fail(`Claude Code terminó con un error: ${said}`);
   const how = err?.signal ? `lo paró la señal ${err.signal}` : `código de salida ${err?.code ?? 'desconocido'}`;
   return fail(`Claude Code terminó sin explicar por qué (${how})`);
