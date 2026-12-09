@@ -5,7 +5,9 @@
   "windows": [
     "hud",
     "panel",
-    "strip"
+    "strip",
+    "hand",
+    "edge"
   ],
   "permissions": [
     "core:default",
@@ -16,6 +18,11 @@
     "allow-hud-context",
     "allow-strip-info",
     "allow-show-surface",
-    "allow-open-teamit"
+    "allow-open-teamit",
+    "allow-hand-data",
+    "allow-hand-done",
+    "allow-hand-reveal",
+    "allow-hand-focus",
+    "allow-refresh-inbox"
   ]
 }

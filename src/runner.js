@@ -480,9 +480,8 @@ function buildPrompt({ ticket, comments, reports, project, connectors, agent, me
     'Protocolo opcional: al final de tu respuesta puedes anadir bloques ```nombre con un array JSON:',
     '- memoria: [{"kind":"leccion|hecho|procedimiento|decision","title","body","tags":[...]}] solo para lo que merezca recordarse (soluciones verificadas, decisiones, trampas). Nunca guardes secretos ni datos personales.',
     '- habilidades: ["tema", ...] los temas que has ejercitado.',
-    peers.length
-      ? `- mensaje: [{"to":"id","body","kind":"consulta|aviso","wait":true}] para preguntar o avisar a otro agente (consulta = te responde y continuas). Agentes: ${peers.map((p) => `${p.id} (${p.title})`).join('; ')}.`
-      : '',
+    '- mensaje: [{"to":"persona","body","options":["respuesta corta", ...]}] para preguntar a la persona responsable un dato o una decision que solo ella puede dar (el ticket espera su respuesta y luego continuas). Usalo poco y con una pregunta concreta; si puedes averiguarlo tu, hazlo.'
+      + (peers.length ? ` Tambien a otro agente: {"to":"id","body","kind":"consulta|aviso","wait":true} (consulta = te responde y continuas). Agentes: ${peers.map((p) => `${p.id} (${p.title})`).join('; ')}.` : ''),
     canSpawn
       ? '- subagente: [{"name","role","skills":[...],"task":{"title","description","priority"}}] crea un subagente temporal para una tarea concreta (max. 2 por respuesta; si un agente existente ya sirve, delega en el).'
       : '',
@@ -770,7 +769,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       db.prepare('UPDATE runs SET skills = ? WHERE id = ?').run(JSON.stringify([...merged]), runId);
     }
     made.messages = sendMessages(db, { ticket, agent, plan: parseMessages(output) });
-    for (const m of made.messages) logEvent(db, { actor, type: m.kind === 'consulta' ? 'consulta_sent' : 'aviso_sent', entity_type: 'message', entity_id: m.id, project_id: projectId, detail: { to: m.to } });
+    for (const m of made.messages) logEvent(db, { actor, type: m.kind === 'pregunta' ? 'question_asked' : m.kind === 'consulta' ? 'consulta_sent' : 'aviso_sent', entity_type: 'message', entity_id: m.id, project_id: projectId, detail: { to: m.to } });
     if (canSpawn) {
       made.subagents = createSubagents(db, { ticket, agent, plan: parseSubagents(output) });
       for (const s of made.subagents) logEvent(db, { actor, type: 'subagent_created', entity_type: 'agent', entity_id: s.agent_id, project_id: projectId, detail: { ticket: s.ticket_id } });
@@ -816,7 +815,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     notes.push('Propone acciones: queda pendiente de aprobacion de una persona.');
     db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticketId, agent.id, notes.at(-1), now);
   }
-  const waiting = made.messages.some((m) => m.kind === 'consulta' && m.wait);
+  const waiting = made.messages.some((m) => (m.kind === 'consulta' || m.kind === 'pregunta') && m.wait);
   db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?').run(ok ? (waiting ? 'in_progress' : 'review') : 'blocked', now, ticketId);
   logEvent(db, {
     actor, type: ok ? 'run_succeeded' : 'run_failed', entity_type: 'ticket', entity_id: ticketId, project_id: projectId,

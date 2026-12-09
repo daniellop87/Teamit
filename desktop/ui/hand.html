@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Teamit · te llama</title>
+<link rel="stylesheet" href="inbox.css">
+<style>
+:root { color-scheme: dark; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+html, body { margin: 0; background: transparent; color: #F7F6F3; overflow: hidden; user-select: none; }
+/* «La mano»: una cápsula que sube desde la barra de tareas cuando el equipo necesita algo de ti. No te quita el foco. */
+#wrap { padding: 10px 10px 14px; }
+.card { position: relative; border-radius: 20px; padding: 14px 16px 16px; display: grid; gap: 9px;
+  background: radial-gradient(130% 90% at 0% 0%, hsla(var(--h, 24), 85%, 55%, .16), transparent 58%), #141413;
+  border: 1px solid rgba(255,255,255,.09);
+  box-shadow: 0 22px 54px rgba(0,0,0,.5), 0 2px 10px rgba(0,0,0,.25), inset 0 1px 0 rgba(255,255,255,.05);
+  animation: rise .5s cubic-bezier(.2,.9,.25,1.12) both; transform-origin: 50% 100%; }
+@keyframes rise { from { transform: translateY(28px) scale(.94); opacity: 0; filter: blur(6px) } }
+.card.leave { animation: sink .28s cubic-bezier(.4,0,.8,.4) forwards; }
+@keyframes sink { to { transform: translateY(22px) scale(.96); opacity: 0; filter: blur(4px) } }
+.card.swap { animation: swap .32s cubic-bezier(.2,.9,.3,1) both; }
+@keyframes swap { from { transform: translateX(14px); opacity: 0 } }
+/* Lo urgente: una luz que recorre el borde mientras no lo atiendas. */
+.card.urgent::before { content: ""; position: absolute; inset: -1px; border-radius: 21px; padding: 1.5px; pointer-events: none;
+  background: conic-gradient(from var(--a), transparent 0 55%, #FF4D3A 70%, #FFB547 80%, transparent 92%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
+  animation: spin 2.6s linear infinite; }
+@keyframes spin { to { --a: 360deg } }
+.item { display: grid; gap: 9px; }
+.head { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.head .who { flex: 1; }
+.nav { display: flex; align-items: center; gap: 2px; font-size: 11.5px; color: rgba(247,246,243,.5); font-variant-numeric: tabular-nums; }
+.nav button, .close { width: 24px; height: 24px; border: 0; border-radius: 7px; background: transparent; color: rgba(247,246,243,.55); cursor: pointer; display: grid; place-items: center; font-size: 15px; }
+.nav button:hover, .close:hover { background: rgba(255,255,255,.08); color: #fff; }
+.timer { position: absolute; left: 18px; right: 18px; bottom: 6px; height: 2px; border-radius: 2px; overflow: hidden; background: rgba(255,255,255,.05); }
+.timer i { display: block; height: 100%; width: 100%; transform-origin: left; background: linear-gradient(90deg, hsla(var(--h, 24), 90%, 62%, .9), hsla(var(--h, 24), 90%, 70%, .3));
+  animation: drain var(--t, 10s) linear forwards; }
+.card:hover .timer i, .card:focus-within .timer i { animation-play-state: paused; }
+@keyframes drain { to { transform: scaleX(0) } }
+.more { font-size: 11.5px; color: rgba(247,246,243,.5); }
+</style>
+</head>
+<body>
+<div id="wrap"></div>
+<script src="inbox.js"></script>
+<script>
+const { inv, el, esc, render, hue } = window.Inbox;
+const $ = (id) => document.getElementById(id);
+let items = [], idx = 0, total = 0, leaving = false, timer = null;
+
+function later(key) { return inv('hand_done', { key }); }
+
+function fit() {
+  const h = Math.ceil($('wrap').getBoundingClientRect().height);
+  return inv('fit', { label: 'hand', height: h });
+}
+
+function schedule(item) {
+  clearTimeout(timer);
+  // Lo urgente se queda hasta que lo atiendas; lo demás se recoge solo y queda en la tira.
+  if (item.severity === 'urgent') return null;
+  const secs = item.kind === 'question' ? 16 : 11;
+  timer = setTimeout(() => { if (!document.querySelector('.card:hover, .card:focus-within')) leave(true); else schedule(item); }, secs * 1000);
+  return secs;
+}
+
+function draw(animate) {
+  const item = items[idx];
+  if (!item) return leave(false);
+  const multi = items.length > 1;
+  const head = (multi ? '<span class="nav"><button id="prev" aria-label="Anterior">‹</button>' + (idx + 1) + '/' + items.length + '<button id="next" aria-label="Siguiente">›</button></span>' : '') +
+    '<button class="close" id="close" aria-label="Recoger">×</button>';
+  const card = el('<div class="card' + (item.severity === 'urgent' ? ' urgent' : '') + (animate === 'swap' ? ' swap' : '') + '" style="--h:' + hue(item.who && item.who.id) + '"></div>');
+  if (animate === false) card.style.animation = 'none';
+  card.append(render(item, {
+    live: true, head,
+    later: async () => { await later(item.key); next(true); },
+    view: () => later(item.key),
+    onFocus: () => inv('hand_focus', { on: true }),
+    onBlur: () => inv('hand_focus', { on: false }),
+    onDone: () => { clearTimeout(timer); inv('hand_focus', { on: false }); setTimeout(async () => { await later(item.key); next(true); }, 1100); },
+  }));
+  const rest = total - items.length;
+  if (rest > 0) card.append(el('<div class="more">Y ' + rest + ' más esperándote en la tira.</div>'));
+  const secs = schedule(item);
+  if (secs) { const t = el('<div class="timer"><i></i></div>'); t.firstChild.style.setProperty('--t', secs + 's'); card.append(t); }
+  $('wrap').replaceChildren(card);
+  card.querySelector('#close').onclick = async () => { await inv('hand_done', { key: null }); leave(false); };
+  if (multi) {
+    card.querySelector('#prev').onclick = () => { idx = (idx - 1 + items.length) % items.length; draw('swap'); };
+    card.querySelector('#next').onclick = () => { idx = (idx + 1) % items.length; draw('swap'); };
+  }
+  return fit();
+}
+
+function next() {
+  items = items.filter((_, i) => i !== idx);
+  if (idx >= items.length) idx = 0;
+  if (!items.length) return leave(false);
+  draw('swap');
+}
+
+async function leave(collapse) {
+  if (leaving) return;
+  leaving = true;
+  clearTimeout(timer);
+  const card = document.querySelector('.card');
+  if (card) { card.classList.add('leave'); await new Promise((r) => setTimeout(r, 260)); }
+  // Recoger no descarta nada: lo pendiente sigue contado en la tira.
+  if (collapse) await inv('hand_done', { key: null });
+  await inv('hide_window', { label: 'hand' });
+  $('wrap').replaceChildren();
+  leaving = false;
+}
+
+async function load() {
+  const d = await inv('hand_data');
+  items = (d && d.items) || [];
+  total = (d && d.waiting) || items.length;
+  return items;
+}
+
+// El programa llama aquí cuando hay algo nuevo: se dibuja, se ajusta y entonces sube.
+window.handShow = async () => {
+  // Acabas de responder: deja que se vea el ✓ antes de pasar a lo siguiente.
+  if (document.querySelector('.done')) return;
+  leaving = false;
+  const cur = items[idx] && items[idx].key;
+  await load();
+  if (!items.length) return leave(false);
+  const keep = items.findIndex((i) => i.key === cur);
+  const wasOpen = !!document.querySelector('.card');
+  idx = keep >= 0 ? keep : 0;
+  // Si ya estaba arriba y estás escribiendo, no se lo cambies bajo los dedos.
+  if (wasOpen && document.querySelector('.card:focus-within')) return;
+  await draw(wasOpen && keep >= 0 ? false : wasOpen ? 'swap' : true);
+  inv('hand_reveal');
+};
+</script>
+</body>
+</html>

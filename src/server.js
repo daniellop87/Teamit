@@ -15,6 +15,7 @@ import {
 import { AgentError, createAgent, validateAgent } from './agents.js';
 import { makeAccess, targetOf } from './access.js';
 import { approvalsApi } from './api_approvals.js';
+import { inboxApi } from './inbox.js';
 import { vaultApi } from './api_vault.js';
 import { labApi } from './api_lab.js';
 import { createLabTests } from './lab.js';
@@ -329,6 +330,7 @@ export function createApp({
       if (await watchApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await chatApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      if (await inboxApi({ db, req, res, user, parts, h: helpers, access, worker: jobs })) return undefined;
       if (await labApi({ db, vault, vms, labTests, worker: jobs, req, res, user, parts, h: helpers, access, ...lab })) return undefined;
       if (await vmsApi({ db, vault, vms, req, res, url, user, parts, h: helpers, access })) return undefined;
       if (await systemApi({ db, app, req, res, user, parts, env: process.env, h: helpers })) return undefined;

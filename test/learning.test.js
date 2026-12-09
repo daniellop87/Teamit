@@ -534,3 +534,55 @@ test('veredicto explicito por API y estadisticas de calidad', async () => {
   assert.ok(st.quality.good >= 1 && st.quality.rated >= st.quality.good);
   assert.ok(st.memory.active > 0 && st.subagents.retired >= 1);
 });
+
+// ---------------------------------------------------------------- preguntas a la persona y bandeja
+
+test('un agente pregunta a la persona: el ticket espera, la respuesta vuelve al hilo y sigue', async () => {
+  const p = await project('Preguntas');
+  script = async () => 'Antes de seguir necesito un dato.' + block('mensaje', [{ to: 'persona', body: '¿Reinicio el servidor ahora o fuera de horario?', options: ['Ahora', 'Fuera de horario', 'Ahora'] }]);
+  const t = await mk('Aplicar parches al servidor web', 'sysadmin', { project_id: p.id });
+  const r = await run(t.id);
+  assert.equal(r.data.messages[0].kind, 'pregunta');
+  let ticket = (await call('GET', `/api/tickets/${t.id}`)).data;
+  assert.equal(ticket.status, 'in_progress', 'espera la respuesta');
+
+  let inbox = (await call('GET', '/api/inbox')).data;
+  const q = inbox.items.find((i) => i.kind === 'question' && i.ticket_id === t.id);
+  assert.ok(q, 'la pregunta sale en la bandeja');
+  assert.equal(q.who.id, 'sysadmin');
+  assert.match(q.title, /Reinicio el servidor/);
+  assert.deepEqual(q.options, ['Ahora', 'Fuera de horario'], 'opciones sin repetir');
+  assert.equal(inbox.items[0].kind, 'question', 'las preguntas van primero');
+  assert.ok(inbox.counts.questions >= 1 && inbox.counts.waiting >= 1);
+
+  assert.equal((await call('POST', `/api/questions/${q.id}/answer`, { answer: '  ' })).status, 400);
+  script = async () => 'Parches aplicados a las 22:00.';
+  const a = await call('POST', `/api/questions/${q.id}/answer`, { answer: 'Fuera de horario, a las 22:00' });
+  assert.equal(a.status, 200);
+  assert.equal(a.data.resumed, true);
+  assert.equal((await call('POST', `/api/questions/${q.id}/answer`, { answer: 'otra' })).status, 409, 'solo una respuesta');
+  // Con la respuesta, el ticket vuelve a la cola y sigue solo.
+  for (let i = 0; i < 100 && (await call('GET', `/api/tickets/${t.id}`)).data.status !== 'review'; i++) await new Promise((r) => setTimeout(r, 20));
+  ticket = (await call('GET', `/api/tickets/${t.id}`)).data;
+  assert.equal(ticket.status, 'review');
+  assert.match(lastCall().prompt, /Fuera de horario, a las 22:00/, 'el agente lee la respuesta');
+  assert.ok(ticket.comments.some((c) => c.author === 'humano' && /22:00/.test(c.body)), 'la respuesta queda en el hilo');
+  assert.deepEqual(ticket.waiting_on, []);
+  assert.ok(!(await call('GET', '/api/inbox')).data.items.some((i) => i.id === q.id), 'deja de estar pendiente');
+  assert.match(lastCall().prompt, /Fuera de horario, a las 22:00/, 'el agente lee la respuesta');
+  inbox = (await call('GET', '/api/inbox')).data;
+  const review = inbox.items.find((i) => i.kind === 'review' && i.ticket_id === t.id);
+  assert.ok(review, 'el trabajo terminado espera tu visto bueno');
+  const done = review.actions.find((x) => x.id === 'done');
+  assert.equal((await call(done.method, done.path, done.body)).status, 200);
+  assert.ok(!(await call('GET', '/api/inbox')).data.items.some((i) => i.ticket_id === t.id));
+});
+
+test('un agente no pregunta a la persona más de tres veces por ticket', async () => {
+  const ask = (n) => Array.from({ length: n }, (_, i) => ({ to: 'persona', body: `Pregunta ${i + 1}` }));
+  script = async () => 'Dudas.' + block('mensaje', ask(5));
+  const t = await mk('Muchas dudas', 'sysadmin');
+  const r = await run(t.id);
+  assert.equal(r.data.messages.filter((m) => m.kind === 'pregunta').length, 3);
+  assert.equal((await call('POST', '/api/questions/no-existe/answer', { answer: 'x' })).status, 404);
+});

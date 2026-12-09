@@ -10,6 +10,11 @@ fn main() {
             "strip_info",
             "show_surface",
             "open_teamit",
+            "hand_data",
+            "hand_done",
+            "hand_reveal",
+            "hand_focus",
+            "refresh_inbox",
         ]),
     ))
     .expect("no se pudo preparar la app de Tauri");

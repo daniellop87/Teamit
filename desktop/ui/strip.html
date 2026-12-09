@@ -18,12 +18,23 @@ html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
 .ask { flex: 1; min-width: 0; height: calc(100% - 6px); box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); color: var(--mute); font-size: 12.5px; white-space: nowrap; overflow: hidden; }
 .ask svg { flex: none; }
 .ask .t { overflow: hidden; text-overflow: ellipsis; }
+/* Lo que te espera: un contador que brilla; rojo y con latido si hay algo urgente. Clic: sube la mano. */
+.badge { flex: none; height: calc(100% - 6px); display: none; align-items: center; gap: 6px; padding: 0 9px; border-radius: 8px; color: var(--fg); font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.badge.on { display: flex; animation: bin .4s cubic-bezier(.2,.9,.3,1.3); }
+.badge:hover { background: var(--bg2); }
+.badge .n { min-width: 18px; height: 18px; padding: 0 5px; box-sizing: border-box; border-radius: 9px; display: grid; place-items: center; font-size: 11px; color: #1B1A18; background: #F59E5B; box-shadow: 0 0 10px rgba(245,158,91,.55); }
+.badge.urgent .n { background: #FF4D3A; color: #fff; box-shadow: 0 0 12px rgba(255,77,58,.8); animation: beat 1.3s ease-in-out infinite; }
+@keyframes beat { 50% { transform: scale(1.14); box-shadow: 0 0 18px rgba(255,77,58,.95) } }
+@keyframes bin { from { transform: scale(.6); opacity: 0 } }
+.badge.on ~ .ask .k { display: none; }
+.txt:empty { display: none; }
 .k { margin-left: auto; flex: none; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--line); }
 </style>
 </head>
 <body>
 <div class="strip">
   <div class="state" id="state"><span class="dot" id="dot"></span><span class="txt" id="txt">Teamit</span></div>
+  <div class="badge" id="badge"><span class="n" id="n">0</span><span id="bl">te espera</span></div>
   <div class="ask" id="ask" title="Pide algo al IT Manager (Ctrl+Espacio)">
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"></circle><path d="m20 20-4-4"></path></svg>
     <span class="t">Pregunta al equipo…</span>
@@ -45,12 +56,24 @@ async function tick() {
     const dot = $('dot');
     dot.style.setProperty('--c', COLORS[s.state] || COLORS.idle);
     dot.className = 'dot' + (['listening', 'thinking', 'working'].includes(s.state) ? ' pulse' : '') + (['login', 'offline'].includes(s.state) ? ' hollow' : '');
-    $('txt').textContent = s.detail ? s.detail.charAt(0).toUpperCase() + s.detail.slice(1) : s.label;
+    const c = s.counts || {};
+    const n = c.waiting || 0;
+    // El contador dice lo que te espera; el estado, qué hace el equipo.
+    $('txt').textContent = ['login', 'offline'].includes(s.state) ? (s.detail ? s.label + ' · ' + s.detail : s.label)
+      : ['listening', 'thinking'].includes(s.state) ? s.label
+      : s.running ? s.running + ' en marcha' : s.quiet ? 'No molestar' : n ? '' : 'En reposo';
+    const badge = $('badge');
+    badge.classList.toggle('on', n > 0);
+    badge.classList.toggle('urgent', (c.urgent || 0) > 0);
+    $('n').textContent = n;
+    $('bl').textContent = c.urgent && c.urgent === n ? (n === 1 ? 'urgente' : 'urgentes') : c.questions ? (c.questions === 1 ? 'pregunta' : 'preguntas') : n === 1 ? 'te espera' : 'te esperan';
+    badge.title = 'Lo que te espera' + (s.quiet ? ' (No molestar: solo sube lo urgente)' : '') + '. Clic para verlo.';
     $('state').title = 'Teamit · ' + s.label + (s.detail ? ' · ' + s.detail : '') + '\nClic: misiones (Ctrl+Mayús+Espacio)';
   } catch { /* la siguiente vuelta lo intenta otra vez */ }
 }
 $('state').onclick = () => inv('show_surface', { name: 'panel' });
 $('ask').onclick = () => inv('show_surface', { name: 'hud' });
+$('badge').onclick = () => inv('show_surface', { name: 'hand' });
 tick();
 setInterval(tick, 1500);
 </script>

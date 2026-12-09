@@ -1,0 +1,212 @@
+import { listItems } from './watch.js';
+import { listActions } from './connector_actions.js';
+import { answerQuestion } from './messaging.js';
+
+/**
+ * Bandeja de lo que espera a una persona, en un solo sitio: preguntas de los agentes, decisiones (planes, cambios,
+ * propuestas del IT Manager, máquinas), avisos de las vigilancias y trabajo terminado que revisar.
+ * Cada elemento trae quién lo pide, qué pide, qué propone y las acciones que puede hacer esa persona, con su ruta de la API:
+ * así Teamit de escritorio (y cualquier pantalla) lo enseña y actúa sin saber de cada tipo.
+ *
+ * { key, kind, id, severity: urgent|normal|info, who: {id, name, title}, from, title, body, ask, proposal, link, source,
+ *   options[], project_id, ticket_id, created_at, actions: [{ id, label, method, path, body?, primary?, reply? }] }
+ */
+
+const RECENT_MS = 14 * 86400e3;
+const RANK = { urgent: 0, normal: 1, info: 2 };
+const KIND_RANK = { question: 0, approval: 1, change: 1, vm: 1, proposal: 2, notice: 2, blocked: 3, review: 4 };
+
+const json = (s, fallback) => { try { return s ? JSON.parse(s) : fallback; } catch { return fallback; } };
+const clip = (s, n) => (s == null ? '' : String(s).replace(/\s+\n/g, '\n').trim().slice(0, n));
+const act = (id, label, method, path, extra = {}) => ({ id, label, method, path, ...extra });
+
+export function buildInbox(db, user, access, now = Date.now()) {
+  const agents = new Map(db.prepare('SELECT id, name, title FROM agents').all().map((a) => [a.id, a]));
+  const who = (id) => {
+    const a = agents.get(id);
+    return a ? { id: a.id, name: a.name, title: a.title } : { id: id ?? null, name: id === 'it-manager' || !id ? 'IT Manager' : id, title: '' };
+  };
+  const manager = (pid) => (pid ? access.isManager(pid) : access.admin);
+  const scope = (col) => {
+    const s = access.sql(col);
+    return access.admin ? s : { clause: `(${s.clause})`, args: s.args };
+  };
+  const items = [];
+
+  // Preguntas de los agentes: el ticket está parado hasta que contestes.
+  {
+    const s = scope('t.project_id');
+    const rows = db.prepare(
+      `SELECT m.*, t.title AS ticket_title, t.project_id FROM messages m JOIN tickets t ON t.id = m.ticket_id
+       WHERE m.kind = 'pregunta' AND m.status = 'pending' AND ${s.clause} ORDER BY m.created_at DESC LIMIT 50`,
+    ).all(...s.args);
+    for (const m of rows) {
+      items.push({
+        key: `question:${m.id}`, kind: 'question', id: m.id, severity: 'normal', who: who(m.from_agent),
+        title: clip(m.body, 400), body: '', ask: '', context: m.ticket_title, options: json(m.options, []),
+        project_id: m.project_id, ticket_id: m.ticket_id, created_at: m.created_at, link: `#/tickets/${m.ticket_id}`,
+        actions: [act('answer', 'Responder', 'POST', `/api/questions/${m.id}/answer`, { primary: true, reply: true })],
+      });
+    }
+  }
+
+  // Planes que esperan permiso para actuar.
+  {
+    const s = scope('ap.project_id');
+    const rows = db.prepare(
+      `SELECT ap.*, t.title AS ticket_title FROM approvals ap JOIN tickets t ON t.id = ap.ticket_id
+       WHERE ap.status = 'pending' AND ${s.clause} ORDER BY ap.created_at DESC LIMIT 50`,
+    ).all(...s.args);
+    for (const a of rows) {
+      if (!manager(a.project_id)) continue;
+      items.push({
+        key: `approval:${a.id}`, kind: 'approval', id: a.id, severity: 'normal', who: who(a.agent_id),
+        title: a.ticket_title, ask: 'Pide permiso para actuar', body: clip(a.plan_text, 700), proposal: '',
+        project_id: a.project_id, ticket_id: a.ticket_id, created_at: a.created_at, link: `#/tickets/${a.ticket_id}`,
+        actions: [
+          act('approve', 'Aprobar', 'POST', `/api/approvals/${a.id}/approve`, { primary: true, body: {} }),
+          act('reject', 'Rechazar', 'POST', `/api/approvals/${a.id}/reject`, { body: { reason: 'Rechazado desde el escritorio' } }),
+        ],
+      });
+    }
+  }
+
+  // Cambios en sistemas externos que un agente ha preparado y no se hacen sin ti.
+  for (const c of listActions(db, access, { status: 'proposed' })) {
+    if (!manager(c.project_id)) continue;
+    items.push({
+      key: `change:${c.id}`, kind: 'change', id: c.id, severity: 'normal', who: who(c.agent_id),
+      title: c.title, ask: `Quiere cambiar algo en ${c.connector_name || 'un sistema externo'}`, body: clip(c.reason, 500),
+      proposal: `${c.connector_name ?? ''} › ${c.tool}`.trim(), context: c.ticket_title,
+      project_id: c.project_id, ticket_id: c.source_type === 'ticket' ? c.source_id : null, created_at: c.created_at, link: '#/avisos',
+      actions: [
+        act('apply', 'Aplicar', 'POST', `/api/changes/${c.id}/apply`, { primary: true, body: {} }),
+        act('dismiss', 'Descartar', 'POST', `/api/changes/${c.id}/dismiss`, { body: {} }),
+      ],
+    });
+  }
+
+  // Avisos de las vigilancias (lo pospuesto vuelve solo cuando toca).
+  for (const i of listItems(db, user, { status: 'new', limit: 100 })) {
+    if (i.snoozed_until && i.snoozed_until > now) continue;
+    const b = i.brief ?? {};
+    items.push({
+      key: `notice:${i.id}`, kind: 'notice', id: i.id, severity: i.severity === 'urgent' ? 'urgent' : i.severity === 'info' ? 'info' : 'normal',
+      who: who('it-manager'), from: clip(b.who, 120), title: i.title, ask: clip(b.ask, 300), body: clip(i.summary, 600),
+      proposal: clip(b.action || i.proposal, 300), source: b.source || '', link: b.link || '#/avisos', reminder: Boolean(i.reminded_at),
+      created_at: i.reminded_at || i.created_at,
+      actions: [
+        ...(Array.isArray(i.tickets) && i.tickets.length
+          ? [act('accept', 'Encargar', 'POST', `/api/watch/items/${i.id}/accept`, { primary: true, body: {} })]
+          : []),
+        act('snooze', 'En 1 h', 'POST', `/api/watch/items/${i.id}/snooze`, { body: { until: now + 3600e3 }, later: true }),
+        act('dismiss', 'Descartar', 'POST', `/api/watch/items/${i.id}/dismiss`, { body: {} }),
+      ],
+    });
+  }
+
+  // Lo que el IT Manager te propuso en una conversación y sigue sin respuesta.
+  {
+    const rows = db.prepare(
+      `SELECT a.* FROM chat_actions a JOIN chat_conversations c ON c.id = a.conversation_id
+       WHERE c.created_by = ? AND a.status = 'proposed' ORDER BY a.created_at DESC LIMIT 20`,
+    ).all(user.username);
+    for (const a of rows) {
+      const p = json(a.payload, {});
+      const list = Array.isArray(p.tickets) ? p.tickets.map((t) => t?.title).filter(Boolean) : [];
+      items.push({
+        key: `proposal:${a.id}`, kind: 'proposal', id: a.id, severity: 'info', who: who('it-manager'),
+        title: a.title, ask: 'Te lo propuso en una conversación', body: list.slice(0, 5).map((t) => '· ' + t).join('\n'),
+        created_at: a.created_at, link: '#/inicio',
+        actions: [
+          act('apply', 'Adelante', 'POST', `/api/chat/actions/${a.id}/apply`, { primary: true, body: {} }),
+          act('dismiss', 'Descartar', 'POST', `/api/chat/actions/${a.id}/dismiss`, { body: {} }),
+        ],
+      });
+    }
+  }
+
+  // Máquinas virtuales que un agente ha pedido.
+  {
+    const s = scope('v.project_id');
+    const rows = db.prepare(`SELECT v.* FROM vms v WHERE v.status = 'pending_approval' AND ${s.clause} ORDER BY v.created_at DESC LIMIT 20`).all(...s.args);
+    for (const v of rows) {
+      if (!manager(v.project_id)) continue;
+      items.push({
+        key: `vm:${v.id}`, kind: 'vm', id: v.id, severity: 'normal', who: who(v.agent_id),
+        title: `Máquina «${v.name}»`, ask: 'Pide una máquina de pruebas', body: clip(v.purpose, 400),
+        proposal: `${v.template} · ${v.cores} CPU · ${Math.round((v.memory_mb || 0) / 1024)} GB`,
+        project_id: v.project_id, ticket_id: v.ticket_id, created_at: v.created_at, link: '#/laboratorio',
+        actions: [
+          act('approve', 'Aprobar', 'POST', `/api/vms/${v.id}/approve`, { primary: true, body: {} }),
+          act('reject', 'Rechazar', 'POST', `/api/vms/${v.id}/reject`, { body: { reason: 'Rechazada desde el escritorio' } }),
+        ],
+      });
+    }
+  }
+
+  // Trabajo terminado que espera tu visto bueno, y trabajo atascado.
+  {
+    const s = scope('t.project_id');
+    const rows = db.prepare(
+      `SELECT t.* FROM tickets t WHERE t.status IN ('review', 'blocked') AND t.kind = 'work' AND t.updated_at > ? AND ${s.clause}
+       ORDER BY t.updated_at DESC LIMIT 30`,
+    ).all(now - RECENT_MS, ...s.args);
+    for (const t of rows) {
+      const review = t.status === 'review';
+      items.push({
+        key: `${review ? 'review' : 'blocked'}:${t.id}:${t.updated_at}`, kind: review ? 'review' : 'blocked', id: t.id,
+        severity: review ? 'info' : 'normal', who: who(t.assignee_id), title: t.title,
+        ask: review ? 'Ha terminado: ¿lo das por bueno?' : 'Se ha atascado y no puede seguir solo',
+        project_id: t.project_id, ticket_id: t.id, created_at: t.updated_at, link: `#/tickets/${t.id}`,
+        actions: review
+          ? [
+            act('done', 'Dar por bueno', 'PATCH', `/api/tickets/${t.id}`, { primary: true, body: { status: 'done' } }),
+            act('redo', 'Rehacer', 'PATCH', `/api/tickets/${t.id}`, { body: { status: 'todo' } }),
+          ]
+          : [act('retry', 'Reintentar', 'POST', `/api/tickets/${t.id}/run?async=1`, { primary: true, body: {} })],
+      });
+    }
+  }
+
+  items.sort((a, b) => RANK[a.severity] - RANK[b.severity] || KIND_RANK[a.kind] - KIND_RANK[b.kind] || b.created_at - a.created_at);
+
+  const s = scope('t.project_id');
+  const running = db.prepare(
+    `SELECT t.id, t.title, t.assignee_id, j.status FROM jobs j JOIN tickets t ON t.id = j.ticket_id
+     WHERE j.status IN ('queued', 'running') AND ${s.clause} ORDER BY j.status DESC, j.enqueued_at LIMIT 20`,
+  ).all(...s.args).map((r) => ({ ticket_id: r.id, title: r.title, status: r.status, who: who(r.assignee_id) }));
+
+  const waiting = items.filter((i) => i.severity !== 'info').length;
+  return {
+    items,
+    running,
+    counts: {
+      waiting,
+      urgent: items.filter((i) => i.severity === 'urgent').length,
+      questions: items.filter((i) => i.kind === 'question').length,
+      total: items.length,
+    },
+    at: now,
+  };
+}
+
+/** /api/inbox (la bandeja) y /api/questions/:id/answer (responder a un agente). */
+export async function inboxApi({ db, req, res, user, parts, h, access, worker }) {
+  const [resource, id, sub] = parts;
+  if (resource === 'inbox' && !id && req.method === 'GET') {
+    h.send(res, 200, buildInbox(db, user, access));
+    return true;
+  }
+  if (resource === 'questions' && id && sub === 'answer' && req.method === 'POST') {
+    const body = await h.readJson(req);
+    const r = answerQuestion(db, id, { answer: body.answer, by: user.username });
+    if (r.error) throw new h.HttpError(r.status, r.error);
+    // Sigue en cuanto tiene la respuesta, aunque el trabajo automático esté apagado.
+    if (r.resumed && worker) worker.enqueue(r.ticketId, `user:${user.username}`);
+    res.auditEntity = r.ticketId;
+    h.send(res, 200, { question: r.question, resumed: r.resumed });
+    return true;
+  }
+  return false;
+}
