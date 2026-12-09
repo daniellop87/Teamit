@@ -113,6 +113,9 @@
   .action:hover { border-color: var(--accent); filter: none; }
   .action b { font-size: 15px; } .action span { color: var(--muted); font-size: 13px; }
   .action.primary { border-color: var(--accent); background: var(--accent-soft); }
+  a.app-link { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); font-weight: 600; text-decoration: none; white-space: nowrap; }
+  a.app-link::after { content: '→'; font-weight: 400; }
+  a.app-link:hover { text-decoration: underline; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 22px; }
   .tile { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; cursor: pointer; }
   .tile:hover { border-color: var(--accent); }
@@ -2323,7 +2326,10 @@ function route() {
   if (name === 'inicio') enterChat().catch((e) => toast(e.message, 'bad'));
   if (name === 'resumen') renderHome().catch(() => {});
   if (name === 'disenos') renderReviews().catch(failReview);
-  if (name === 'integraciones') renderMcp().catch(() => {});
+  // Enlaces directos (los pone el IT Manager en el chat): #/integraciones/<integración>[/credenciales|herramientas|detalles] y #/tickets/<id>.
+  const sub = location.hash.split('?')[0].split('/').slice(2).map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
+  if (name === 'integraciones') renderMcp().then(() => { if (sub[0]) focusMcp(sub[0], sub[1]); }).catch(() => {});
+  if (name === 'tickets' && sub[0]) openTicket(sub[0]).catch((e) => toast(e.message, 'bad'));
   if (name === 'avisos') renderWatch().catch(watchFail);
   if (name === 'aprobaciones') renderChanges().catch(() => {});
   window.scrollTo(0, 0);
@@ -2446,6 +2452,7 @@ function mcpState(c) {
   const used = c.tools.filter((t) => t.policy !== 'off').length;
   const failed = c.last_discovery && !c.last_discovery.ok;
   if (c.enabled && !c.pinned) return { label: 'Cambió', kind: 'bad', next: 'Su comando cambió desde que se revisó: vuelve a listar sus herramientas.', act: 'discover' };
+  if (c.auth_error) return { label: 'Credencial rechazada', kind: 'bad', next: 'Su sistema rechazó la credencial al usar «' + c.auth_error.tool + '»' + (c.auth_error.detail ? ': ' + c.auth_error.detail : '') + '. Pega una nueva.', act: 'secrets' };
   if (missing.length) return { label: 'Falta credencial', kind: 'warn', next: 'Falta ' + missing.map((n) => n.label).join(', ') + '.', act: 'secrets' };
   if (failed) return { label: 'No arranca', kind: 'bad', next: 'No arrancó: ' + c.last_discovery.error, act: 'details' };
   if (!c.native && !c.pinned) return { label: 'Sin revisar', kind: 'warn', next: 'Lista sus herramientas para revisarla.', act: 'discover' };
@@ -2456,6 +2463,20 @@ function mcpState(c) {
 // Requiere atención: algo roto, o algo a medias en una integración activa o a la que solo le falta la credencial. Las importadas sin revisar no cuentan.
 const mcpNeedsAttention = (c) => { const st = mcpState(c); return st.kind === 'bad' || (st.kind === 'warn' && (c.enabled || st.act === 'secrets')); };
 const mcpView = { filter: 'all', q: '', open: new Set(), tab: {}, toolQ: {} };
+// Abre una integración desde un enlace directo: por su id, su nombre corto o su nombre.
+const MCP_TABS = { credenciales: 'secrets', herramientas: 'tools', detalles: 'details' };
+function focusMcp(key, tab) {
+  const norm = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const k = norm(key);
+  const c = mcpConnectors.find((x) => x.id === key || norm(x.slug) === k || norm(x.name) === k) || mcpConnectors.find((x) => norm(x.name).startsWith(k) || norm(x.slug).startsWith(k));
+  if (!c) { toast('No encuentro la integración «' + key + '»', 'bad'); return; }
+  mcpView.filter = 'all'; mcpView.q = '';
+  const search = $('#mcpSearch'); if (search) search.value = '';
+  mcpView.open.add(c.id);
+  mcpView.tab[c.id] = MCP_TABS[norm(tab)] || (mcpState(c).act === 'secrets' ? 'secrets' : 'tools');
+  paintMcpList();
+  setTimeout(() => { const row = document.querySelector('[data-mcp="' + c.id + '"]'); if (row) row.scrollIntoView({ block: 'start', behavior: 'smooth' }); }, 50);
+}
 async function renderMcp() {
   if (!me || me.role !== 'admin') return;
   $('#mcpError').textContent = '';
@@ -2474,6 +2495,8 @@ async function renderMcp() {
   const banners = [];
   if (!st.enabled) banners.push(el('div', { class: 'banner' }, 'Las integraciones MCP están desactivadas en este servidor (TEAMIT_MCP_DISABLED=1).'));
   if (!st.vault) banners.push(el('div', { class: 'banner' }, 'El Vault no está activo: las credenciales de las integraciones no se pueden guardar.'));
+  const rejected = st.connectors.filter((c) => c.enabled && c.auth_error);
+  if (rejected.length) banners.push(el('div', { class: 'banner' }, 'Credencial rechazada en ' + rejected.map((c) => c.name).join(', ') + ': el equipo no puede usarla hasta que pegues una nueva en su pestaña Credenciales.'));
   $('#mcpBanners').replaceChildren(...banners);
   paintMcpStats();
   paintMcpList();
@@ -2603,7 +2626,7 @@ function mcpRow(c) {
     el('div', { class: 'meter', title: used + ' de ' + c.tools.length + ' herramientas en uso' }, el('span', {}, c.tools.length ? used + ' de ' + c.tools.length + ' en uso' : 'Sin herramientas'), el('i', {}, el('span', { style: 'width:' + pct + '%' }))),
     sw,
     el('span', { class: 'chev', ariaHidden: 'true' }, '›'));
-  const wrap = el('div', { class: 'int-item' + (open ? ' open' : '') + (c.enabled ? '' : ' off') }, row);
+  const wrap = el('div', { class: 'int-item' + (open ? ' open' : '') + (c.enabled ? '' : ' off'), 'data-mcp': c.id }, row);
   if (open) wrap.append(mcpPanel(c, run));
   return wrap;
 }
@@ -2902,14 +2925,21 @@ const SUGGESTIONS = [
 // Markdown mínimo y seguro: todo se construye como nodos de texto, nunca como HTML.
 function mdInline(text) {
   const frag = document.createDocumentFragment();
-  const re = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|\*[^*\s][^*\n]*\*)/g;
+  const re = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\((?:https?:\/\/|#\/)[^)\s]+\)|\*[^*\s][^*\n]*\*)/g;
   let last = 0, m;
   while ((m = re.exec(text))) {
     if (m.index > last) frag.append(text.slice(last, m.index));
     const t = m[0];
     if (t.startsWith('**')) frag.append(el('strong', {}, t.slice(2, -2)));
     else if (t.startsWith('`')) frag.append(el('code', {}, t.slice(1, -1)));
-    else if (t.startsWith('[')) { const mm = /^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/.exec(t); frag.append(el('a', { href: mm[2], target: '_blank', rel: 'noopener noreferrer' }, mm[1])); }
+    else if (t.startsWith('[')) {
+      const mm = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(t);
+      // Enlace a una pantalla de Teamit (#/vista/...): se abre aquí mismo, como un botón. Solo vistas que existen.
+      const inApp = /^#\/([\w-]+)(?:\/[\w%.~-]+){0,2}$/.exec(mm[2]);
+      if (inApp && document.querySelector('.view[data-view="' + inApp[1] + '"]')) frag.append(el('a', { href: mm[2], class: 'app-link' }, mm[1]));
+      else if (/^https?:\/\//.test(mm[2])) frag.append(el('a', { href: mm[2], target: '_blank', rel: 'noopener noreferrer' }, mm[1]));
+      else frag.append(mm[1]);
+    }
     else frag.append(el('em', {}, t.slice(1, -1)));
     last = m.index + t.length;
   }

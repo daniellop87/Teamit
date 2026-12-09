@@ -3,10 +3,11 @@ import { RunError, slaHours } from './runner.js';
 import { parseBlock } from './protocol.js';
 import { callAgent } from './agentcall.js';
 import { createReview, runReview } from './review/engine.js';
-import { assertCallable, checkArgs, createMcpPool, mcpCatalog } from './mcp/registry.js';
+import { assertCallable, checkArgs, createMcpPool, mcpCatalog, noteToolHealth } from './mcp/registry.js';
 import { availableConnectors } from './connectors.js';
 import { logEvent } from './events.js';
 import { nativeMcp, nativePromptLines } from './mcp/native.js';
+import { teamitGuideLines } from './chat_guide.js';
 import { parsePolicy } from './vm-policy.js';
 import { startTickets } from './dispatch.js';
 import { DEPARTMENTS, createAgent, validateAgent } from './agents.js';
@@ -109,9 +110,10 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
   const projectId = conv.project_id ?? 'general';
   const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);
   const open = db
-    .prepare("SELECT title, status, assignee_id FROM tickets WHERE project_id = ? AND status != 'done' ORDER BY created_at DESC LIMIT 12")
+    .prepare("SELECT id, title, status, assignee_id FROM tickets WHERE project_id = ? AND status != 'done' ORDER BY created_at DESC LIMIT 12")
     .all(projectId)
-    .map((t) => `- ${t.title} (${t.status}${t.assignee_id ? `, ${t.assignee_id}` : ''})`);
+    .map((t) => `- ${t.title} (${t.status}${t.assignee_id ? `, ${t.assignee_id}` : ''}; enlace #/tickets/${t.id})`);
+  const admin = db.prepare('SELECT role FROM users WHERE username = ?').get(conv.created_by ?? '')?.role === 'admin';
   const tag = `chat_${randomBytes(8).toString('hex')}`;
 
   let chars = 0;
@@ -147,6 +149,8 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     open.length ? 'Tickets abiertos en el proyecto (no los dupliques):' : 'No hay tickets abiertos en el proyecto.',
     ...open,
     ...labLines(project),
+    '',
+    ...teamitGuideLines(db, { admin, projectId }),
   ];
 
   if (native) {
@@ -391,6 +395,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault) {
           for (const t of u.tool_calls.slice(0, 100)) {
             ins.run(randomUUID(), conversationId, turnId, t.connector_id, t.write ? `${t.connector_name} (cambio)` : t.connector_name, t.tool, t.arguments, t.status, t.status === 'ok' ? t.preview : '', t.status === 'ok' ? '' : t.preview.slice(0, 300), Date.now());
           }
+          try { noteToolHealth(db, u.tool_calls); } catch { /* solo es un aviso para Integraciones */ }
           const writes = u.tool_calls.filter((t) => t.write && t.status === 'ok');
           if (writes.length) logEvent(db, { actor: `agent:${MANAGER_ID}`, type: 'mcp_tools_used', entity_type: 'chat', entity_id: conversationId, project_id: conv.project_id, detail: { calls: u.tool_calls.length, writes: writes.map((t) => `${t.connector_name} › ${t.tool}`).slice(0, 20) } });
         },

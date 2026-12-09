@@ -3,7 +3,7 @@ import { publicCandidate, scanDesktop } from './mcp/desktop.js';
 import { discoverAccount, scanClaudeCode } from './mcp/claudecode.js';
 import {
   McpConfigError, autoWrite, bulkConnectors, discoverTools, getMcp, listMcp, mcpEnabled, publicMcp, recommendedPolicy, registerMcp, setAllToolPolicies, setAutoWrite, setMcpEnabled,
-  setToolPolicy, storeSecrets, syncNative,
+  setToolPolicy, storeSecrets, syncNative, clearAuthError,
 } from './mcp/registry.js';
 import { projectWorkdir } from './runner.js';
 import { AGENT_SANDBOX_DIR } from './agentcall.js';
@@ -123,6 +123,7 @@ export async function mcpApi({ db, vault, req, res, user, parts, h, access }) {
     if (typeof b.value !== 'string' || b.value.length < 6 || b.value.length > 4000) throw new h.HttpError(400, 'value debe tener entre 6 y 4000 caracteres');
     const [r] = storeSecrets(vault, connector, { [b.env]: b.value }, actor);
     if (!r.stored) throw new h.HttpError(400, r.reason);
+    clearAuthError(db, connector.id);
     send(201, { stored: true, name: r.name, connector: publicMcp(db, connector, vault) });
     return true;
   }
