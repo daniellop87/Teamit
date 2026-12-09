@@ -489,6 +489,14 @@ test('lo que dice el modelo en un aviso se valida y se limita', () => {
   assert.equal(it.title.length, 200);
   assert.deepEqual([it.summary, it.tickets, it.severity], ['', [], 'normal']);
   assert.match(it.source_key, /^h-/);
+  assert.deepEqual(it.brief, { who: '', ask: '', action: '' });
+});
+
+test('cada aviso trae su resumen corto (quién, qué te piden, qué propone) y se guarda', () => {
+  const [it] = parseItems(db, block('avisos', [{ source_key: 'm1', title: 'Copia espejo perdida', who: 'Inés Fernández · DAKS', ask: 'Recuperar la copia espejo de su escritorio en RDP', action: 'Abrir incidencia a Service Desk para restaurarla', extra: 'x'.repeat(500) }]));
+  assert.deepEqual(it.brief, { who: 'Inés Fernández · DAKS', ask: 'Recuperar la copia espejo de su escritorio en RDP', action: 'Abrir incidencia a Service Desk para restaurarla' });
+  const [long] = parseItems(db, block('avisos', [{ title: 't', ask: 'y'.repeat(400) }]));
+  assert.equal(long.brief.ask.length, 160);
 });
 
 test('sin sistemas que consultar, la vigilancia no gasta: falla con un mensaje claro y no reintenta enseguida', async () => {
