@@ -6,8 +6,9 @@
 <style>
 :root { color-scheme: dark; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
 html, body { margin: 0; height: 100%; background: transparent; color: #F7F6F3; }
-html.solid body { background: rgba(27, 26, 24, .97); }
-body { display: flex; flex-direction: column; }
+/* La ventana es transparente: el panel redondeado y su sombra los dibuja la página, igual en todos los Windows. */
+/* (en un div y no en body: el fondo de body se extendería a toda la ventana) */
+.shell { display: flex; flex-direction: column; box-sizing: border-box; height: calc(100% - 20px); margin: 10px; overflow: hidden; background: #1D1C1A; border: 1px solid rgba(255,255,255,.08); border-radius: 14px; box-shadow: 0 14px 40px rgba(0,0,0,.38), 0 2px 8px rgba(0,0,0,.2); }
 header { padding: 18px 20px 12px; display: flex; align-items: center; gap: 12px; }
 .dot { width: 12px; height: 12px; border-radius: 50%; background: #A39E95; flex: none; }
 .dot.working { background: #E8692A; animation: pulse 1.6s ease-out infinite; }
@@ -45,6 +46,7 @@ button.b:disabled { opacity: .5; }
 </style>
 </head>
 <body>
+<div class="shell">
 <header>
   <span class="dot" id="dot" aria-hidden="true"></span>
   <div style="flex:1">
@@ -59,16 +61,20 @@ button.b:disabled { opacity: .5; }
   <button role="tab" data-tab="log">Registro de hoy</button>
 </div>
 <main id="main"></main>
+</div>
 <script>
 const T = window.__TAURI__ && window.__TAURI__.core;
 const inv = (c, a) => (T ? T.invoke(c, a) : Promise.resolve());
 const $ = (id) => document.getElementById(id);
 let tab = 'now', timer = null;
 
+// Todo pasa por el programa (comando «api»): él habla con Teamit con el código local que le da Teamit.exe.
 async function api(path, { method = 'GET', body } = {}) {
-  const r = await fetch(path, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(j.error || 'Teamit respondió ' + r.status); e.status = r.status; throw e; }
+  const r = T ? await T.invoke('api', { method, path, body: body ?? null }) : { status: 0, data: {} };
+  const j = (r && r.data) || {};
+  if (!r || r.status === 0) { const e = new Error(j.error || 'No hay conexión con Teamit. ¿Está abierto?'); e.status = 0; throw e; }
+  if (r.status === 401) { const e = new Error('Teamit todavía no tiene una cuenta en este equipo, o no se ha abierto desde su icono. Ábrelo una vez y la barra ya funciona.'); e.status = 401; e.login = true; throw e; }
+  if (r.status >= 400) { const e = new Error(j.error || 'Teamit respondió ' + r.status); e.status = r.status; throw e; }
   return j;
 }
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));

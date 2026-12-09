@@ -149,6 +149,13 @@ test('primer arranque: la cuenta se crea desde el navegador con el código del l
     assert.equal((await app.call('GET', '/api/local/summary', undefined, { 'x-teamit-local': 'no-es-el-codigo-00000000000' })).status, 404);
     assert.deepEqual((await app.call('GET', '/api/local/summary', undefined, { 'x-teamit-local': LOCAL })).data, { notices: 0, urgent: 0, approvals: 0, changes: 0, vms: 0, setup: false });
 
+    // Teamit de escritorio entra con el código local, como la última persona que entró. Sin código, con otro o desde una página web (Origin), no.
+    const desk = (headers) => fetch(`http://127.0.0.1:${port}/api/auth/me`, { headers }).then(async (r) => (r.status === 200 ? (await r.json()).user.username : r.status));
+    assert.equal(await desk({}), 401);
+    assert.equal(await desk({ 'x-teamit-desktop': 'no-es-el-codigo-00000000000' }), 401);
+    assert.equal(await desk({ 'x-teamit-desktop': LOCAL, origin: 'http://otra-web.example' }), 401);
+    assert.equal(await desk({ 'x-teamit-desktop': LOCAL }), 'dani');
+
     // Los ficheros de la aplicación se sirven con su tipo (la ventana de Windows usa el manifiesto y el icono).
     for (const [path, type] of [['/manifest.webmanifest', 'application/manifest+json'], ['/icon.svg', 'image/svg+xml'], ['/icon-192.png', 'image/png'], ['/favicon.ico', 'image/x-icon']]) {
       const r = await fetch(`http://127.0.0.1:${port}${path}`);

@@ -1,25 +1,21 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "teamit-desktop",
-  "description": "Las ventanas de escritorio cargan páginas del servidor local de Teamit y solo pueden llamar a los comandos propios de la app.",
+  "description": "Las pantallas van dentro del programa y solo pueden usar los comandos propios de Teamit de escritorio.",
   "windows": [
     "hud",
     "panel",
-    "presence"
+    "strip"
   ],
-  "remote": {
-    "urls": [
-      "http://127.0.0.1:*/*",
-      "http://localhost:*/*"
-    ]
-  },
   "permissions": [
     "core:default",
-    "allow-set-presence",
+    "allow-api",
     "allow-hud-state",
     "allow-hide-window",
     "allow-fit",
-    "allow-clipboard-text",
+    "allow-hud-context",
+    "allow-strip-info",
+    "allow-show-surface",
     "allow-open-teamit"
   ]
 }

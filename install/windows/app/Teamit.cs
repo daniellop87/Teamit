@@ -520,11 +520,29 @@ namespace Teamit
                     }
                     bool setup = health.ContainsKey("setup") && true.Equals(health["setup"]);
                     string url = "http://127.0.0.1:" + port + "/";
+                    string where = TakeOpenPath();
                     if (setup) url += "#instalar=" + setupToken;
+                    else if (where != null) url += where; // Teamit de escritorio pide una pantalla concreta (p. ej. los avisos)
                     else if (FocusExistingWindow()) return;
                     LaunchBrowser(url);
                 });
             });
+        }
+
+        // Teamit de escritorio deja en el registro la pantalla que quiere abrir («#/avisos») antes de avisar con TeamitAppOpen.
+        private static string TakeOpenPath()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(PrefsKey, true))
+                {
+                    if (k == null) return null;
+                    string v = k.GetValue("AbrirEn") as string;
+                    if (v != null) k.DeleteValue("AbrirEn", false);
+                    return v != null && Regex.IsMatch(v, @"^#/[A-Za-z0-9/_-]*$") ? v : null;
+                }
+            }
+            catch (Exception) { return null; }
         }
 
         private Dictionary<string, object> WaitReady(int seconds)

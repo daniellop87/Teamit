@@ -22,7 +22,7 @@ import { createProxmox } from './proxmox.js';
 import { vmsApi } from './api_vms.js';
 import { VmError } from './vms.js';
 import { setupNeeded, systemApi, systemPublicApi } from './api_system.js';
-import { appVersion } from './appmode.js';
+import { appVersion, isLoopback, sameToken } from './appmode.js';
 import { ProxmoxError } from './proxmox.js';
 import { VaultError } from './vault/vault.js';
 import { ApprovalError } from './approvals.js';
@@ -816,6 +816,17 @@ export function createApp({
     }
   }
 
+  // Teamit de escritorio no tiene sesión propia: el lanzador (Teamit.exe) le pasa el código local de este arranque y él lo
+  // manda en X-Teamit-Desktop. Solo vale desde este equipo y sin Origin (no lo puede usar una página web). Actúa como la
+  // última persona que entró en Teamit aquí; si nadie ha entrado todavía, como el primer administrador.
+  function desktopUser(req) {
+    const token = req.headers['x-teamit-desktop'];
+    if (!token || !app?.localToken || req.headers.origin || !isLoopback(req.socket.remoteAddress) || !sameToken(token, app.localToken)) return null;
+    return db.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.disabled = 0 ORDER BY s.created_at DESC LIMIT 1').get()
+      ?? db.prepare("SELECT * FROM users WHERE disabled = 0 AND role = 'admin' ORDER BY created_at LIMIT 1").get()
+      ?? null;
+  }
+
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
@@ -829,7 +840,7 @@ export function createApp({
           try { host = new URL(origin).host; } catch { /* origen invalido ("null") */ }
           if (host !== req.headers.host) throw new HttpError(403, 'Origen no permitido');
         }
-        const user = insecureNoAuth ? { id: 'test', username: 'test', role: 'admin' } : currentUser(db, req);
+        const user = insecureNoAuth ? { id: 'test', username: 'test', role: 'admin' } : currentUser(db, req) ?? desktopUser(req);
         const out = await api(req, res, url, user);
         // Auditoria generica de todo cambio hecho por una persona (sin cuerpos: nunca contrasenas ni secretos).
         const [resource, rid] = url.pathname.split('/').filter(Boolean).slice(1);

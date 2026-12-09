@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Teamit · tira</title>
+<style>
+:root { font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; --fg: #F3F2EF; --mute: rgba(243,242,239,.62); --bg: rgba(255,255,255,.07); --bg2: rgba(255,255,255,.13); --line: rgba(255,255,255,.10); }
+html.light { --fg: #1B1A18; --mute: rgba(27,26,24,.6); --bg: rgba(0,0,0,.045); --bg2: rgba(0,0,0,.085); --line: rgba(0,0,0,.09); }
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; cursor: default; }
+.strip { height: 100%; box-sizing: border-box; display: flex; align-items: center; gap: 6px; }
+.state { display: flex; align-items: center; gap: 8px; height: calc(100% - 6px); padding: 0 10px; border-radius: 8px; color: var(--fg); font-size: 12.5px; white-space: nowrap; overflow: hidden; min-width: 0; flex: none; max-width: 50%; }
+.state:hover, .ask:hover { background: var(--bg2); }
+.dot { --c: #A39E95; width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--c); position: relative; }
+.dot.hollow { background: transparent; box-shadow: inset 0 0 0 1.6px var(--c); }
+.dot.pulse::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--c); animation: p 1.6s ease-out infinite; }
+@keyframes p { from { transform: scale(1); opacity: .9 } to { transform: scale(2.6); opacity: 0 } }
+.txt { overflow: hidden; text-overflow: ellipsis; }
+.ask { flex: 1; min-width: 0; height: calc(100% - 6px); box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); color: var(--mute); font-size: 12.5px; white-space: nowrap; overflow: hidden; }
+.ask svg { flex: none; }
+.ask .t { overflow: hidden; text-overflow: ellipsis; }
+.k { margin-left: auto; flex: none; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<div class="strip">
+  <div class="state" id="state"><span class="dot" id="dot"></span><span class="txt" id="txt">Teamit</span></div>
+  <div class="ask" id="ask" title="Pide algo al IT Manager (Ctrl+Espacio)">
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"></circle><path d="m20 20-4-4"></path></svg>
+    <span class="t">Pregunta al equipo…</span>
+    <span class="k">Ctrl+Espacio</span>
+  </div>
+</div>
+<script>
+// Tira de Teamit en el hueco libre de la barra de tareas: el estado del equipo y un acceso a la barra flotante.
+const T = window.__TAURI__ && window.__TAURI__.core;
+const inv = (c, a) => (T ? T.invoke(c, a) : Promise.resolve());
+const $ = (id) => document.getElementById(id);
+const COLORS = { listening: '#3B82F6', thinking: '#F59E0B', working: '#E8692A', attention: '#C2410C', login: '#96928C', offline: '#96928C', idle: '#A39E95' };
+
+async function tick() {
+  try {
+    const s = await inv('strip_info');
+    if (!s) return;
+    document.documentElement.classList.toggle('light', !!s.light);
+    const dot = $('dot');
+    dot.style.setProperty('--c', COLORS[s.state] || COLORS.idle);
+    dot.className = 'dot' + (['listening', 'thinking', 'working'].includes(s.state) ? ' pulse' : '') + (['login', 'offline'].includes(s.state) ? ' hollow' : '');
+    $('txt').textContent = s.detail ? s.detail.charAt(0).toUpperCase() + s.detail.slice(1) : s.label;
+    $('state').title = 'Teamit · ' + s.label + (s.detail ? ' · ' + s.detail : '') + '\nClic: misiones (Ctrl+Mayús+Espacio)';
+  } catch { /* la siguiente vuelta lo intenta otra vez */ }
+}
+$('state').onclick = () => inv('show_surface', { name: 'panel' });
+$('ask').onclick = () => inv('show_surface', { name: 'hud' });
+tick();
+setInterval(tick, 1500);
+</script>
+</body>
+</html>

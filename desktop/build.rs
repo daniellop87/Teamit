@@ -1,13 +1,14 @@
 fn main() {
-    // Las ventanas cargan páginas del servidor de Teamit (origen remoto para Tauri). A un origen remoto
-    // solo se le dejan usar los comandos propios declarados aquí y permitidos en capabilities/default.json.
+    // Las pantallas solo pueden usar los comandos propios declarados aquí y permitidos en capabilities/default.json.
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
-            "set_presence",
+            "api",
             "hud_state",
             "hide_window",
             "fit",
-            "clipboard_text",
+            "hud_context",
+            "strip_info",
+            "show_surface",
             "open_teamit",
         ]),
     ))
