@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Teamit · misiones</title>
+<link rel="stylesheet" href="inbox.css">
 <style>
 :root { color-scheme: dark; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
 html, body { margin: 0; height: 100%; background: transparent; color: #F7F6F3; }
@@ -12,7 +13,9 @@ html, body { margin: 0; height: 100%; background: transparent; color: #F7F6F3; }
 header { padding: 18px 20px 12px; display: flex; align-items: center; gap: 12px; }
 .dot { width: 12px; height: 12px; border-radius: 50%; background: #A39E95; flex: none; }
 .dot.working { background: #E8692A; animation: pulse 1.6s ease-out infinite; }
-.dot.attention { background: #C2410C; }
+.dot.attention { background: #F59E5B; }
+.dot.urgent { background: #FF4D3A; animation: pulseu 1.4s ease-out infinite; }
+@keyframes pulseu { 0% { box-shadow: 0 0 0 0 rgba(255,77,58,.7) } 70% { box-shadow: 0 0 0 9px transparent } 100% { box-shadow: 0 0 0 0 transparent } }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(232,105,42,.6) } 70% { box-shadow: 0 0 0 9px transparent } 100% { box-shadow: 0 0 0 0 transparent } }
 h1 { margin: 0; font-size: 19px; font-weight: 700; }
 .sum { font-size: 13px; color: rgba(247,246,243,.65); margin-top: 2px; }
@@ -26,23 +29,28 @@ main { flex: 1; overflow: auto; padding: 16px 20px 24px; display: flex; flex-dir
 .sec { display: flex; flex-direction: column; gap: 10px; }
 .h { font-size: 11px; font-weight: 700; letter-spacing: .06em; color: rgba(247,246,243,.6); text-transform: uppercase; }
 .h.warm { color: #F59E5B; }
-.card { background: #F7F6F3; color: #1B1A18; border-radius: 12px; padding: 12px 14px; display: grid; gap: 7px; }
-.card.wait { box-shadow: inset 3px 0 0 #C2410C; }
-.t { font-size: 14px; font-weight: 600; line-height: 1.35; }
-.m { font-size: 12px; color: #6B6862; line-height: 1.4; }
-.chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.chip { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #EAE7E1; color: #4A4741; }
-.chip.run { background: #E7F2E9; color: #2F6B3A; }
-.btns { display: flex; gap: 6px; flex-wrap: wrap; }
-button.b { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid #E2DED6; background: #fff; color: #1B1A18; font: 600 12px inherit; font-family: inherit; cursor: pointer; }
-button.b.primary { background: #C2410C; border-color: #C2410C; color: #fff; }
-button.b:disabled { opacity: .5; }
+.card { position: relative; border-radius: 16px; padding: 13px 14px 14px; background: radial-gradient(120% 90% at 0% 0%, hsla(var(--h, 24), 85%, 55%, .10), transparent 60%), #232220; border: 1px solid rgba(255,255,255,.07); animation: in .32s cubic-bezier(.2,.9,.3,1) both; }
+.card.urgent { border-color: rgba(255,77,58,.55); box-shadow: 0 0 0 1px rgba(255,77,58,.18), 0 0 22px rgba(255,77,58,.12); }
+@keyframes in { from { transform: translateY(6px); opacity: 0 } }
+.item { display: grid; gap: 8px; }
+.head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.head .who { flex: 1; }
+.h { display: flex; align-items: center; gap: 8px; }
+.h .n { font-size: 11px; font-weight: 700; padding: 0 7px; border-radius: 999px; background: rgba(255,255,255,.1); color: #F7F6F3; letter-spacing: 0; }
+.h.warm .n { background: #F59E5B; color: #1B1A18; }
+.h.urgent { color: #FF7A66; } .h.urgent .n { background: #FF4D3A; color: #fff; box-shadow: 0 0 10px rgba(255,77,58,.6); }
+.run { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 12px; background: rgba(255,255,255,.04); font-size: 13px; }
+.run .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run .st { font-size: 11.5px; color: rgba(247,246,243,.5); flex: none; }
+.spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(255,255,255,.12); border-top-color: hsl(var(--h) 90% 62%); animation: rot .9s linear infinite; flex: none; }
+.spin.q { animation: none; border-top-color: rgba(255,255,255,.3); }
+@keyframes rot { to { transform: rotate(360deg) } }
 .empty { font-size: 13px; color: rgba(247,246,243,.6); }
 .log { display: grid; grid-template-columns: 44px minmax(0,1fr); gap: 10px; padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,.08); font-size: 13px; }
 .log .time { color: rgba(247,246,243,.55); font-size: 12px; padding-top: 1px; }
 .log .who { color: rgba(247,246,243,.55); font-size: 12px; margin-top: 2px; }
-.sev { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: #A39E95; }
-.sev.urgent { background: #C92A2A; } .sev.normal { background: #D97706; }
+.calm { display: grid; place-items: center; gap: 8px; padding: 40px 0 20px; text-align: center; color: rgba(247,246,243,.6); font-size: 13px; }
+.calm .ring { width: 54px; height: 54px; border-radius: 50%; background: radial-gradient(circle, rgba(63,185,122,.25), transparent 70%); display: grid; place-items: center; font-size: 22px; color: #3FB97A; }
 </style>
 </head>
 <body>
@@ -57,79 +65,56 @@ button.b:disabled { opacity: .5; }
   <button class="x" id="close" aria-label="Cerrar panel">×</button>
 </header>
 <div class="tabs" role="tablist">
-  <button role="tab" class="on" data-tab="now">Ahora</button>
+  <button role="tab" class="on" data-tab="now">Lo que te espera</button>
   <button role="tab" data-tab="log">Registro de hoy</button>
 </div>
 <main id="main"></main>
 </div>
+<script src="inbox.js"></script>
 <script>
-const T = window.__TAURI__ && window.__TAURI__.core;
-const inv = (c, a) => (T ? T.invoke(c, a) : Promise.resolve());
+const { T, inv, api, esc, el, render, hue } = window.Inbox;
 const $ = (id) => document.getElementById(id);
-let tab = 'now', timer = null;
-
-// Todo pasa por el programa (comando «api»): él habla con Teamit con el código local que le da Teamit.exe.
-async function api(path, { method = 'GET', body } = {}) {
-  const r = T ? await T.invoke('api', { method, path, body: body ?? null }) : { status: 0, data: {} };
-  const j = (r && r.data) || {};
-  if (!r || r.status === 0) { const e = new Error(j.error || 'No hay conexión con Teamit. ¿Está abierto?'); e.status = 0; throw e; }
-  if (r.status === 401) { const e = new Error('Teamit todavía no tiene una cuenta en este equipo, o no se ha abierto desde su icono. Ábrelo una vez y la barra ya funciona.'); e.status = 401; e.login = true; throw e; }
-  if (r.status >= 400) { const e = new Error(j.error || 'Teamit respondió ' + r.status); e.status = r.status; throw e; }
-  return j;
-}
-const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const el = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstChild; };
+let tab = 'now', timer = null, busy = false;
 const hhmm = (ms) => new Date(ms).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
 
-function button(label, cls, fn) {
-  const b = document.createElement('button'); b.className = 'b ' + cls; b.textContent = label;
-  b.onclick = async () => { b.disabled = true; try { await fn(); } catch (e) { b.textContent = e.message.slice(0, 40); return; } refresh(); };
-  return b;
-}
+const SECTIONS = [
+  { title: 'Urgente', warm: true, urgent: true },
+  { title: 'Te preguntan', warm: true, kinds: ['question'] },
+  { title: 'Te esperan', warm: true, kinds: ['approval', 'change', 'vm', 'blocked', 'proposal'] },
+  { title: 'Avisos', kinds: ['notice'] },
+  { title: 'Para revisar', kinds: ['review'] },
+];
 
 async function renderNow(main) {
-  const [watch, tickets, changes] = await Promise.all([
-    api('/api/watch'),
-    api('/api/tickets').catch(() => []),
-    api('/api/changes?status=proposed').catch(() => []),
-  ]);
-  const now = Date.now();
-  const waiting = watch.items.filter((i) => i.status === 'new' && !(i.snoozed_until > now));
-  const running = tickets.filter((t) => t.job_status === 'running' || t.job_status === 'queued');
+  const inbox = await api('/api/inbox');
+  const { items, running, counts } = inbox;
+  const parts = [];
+  if (counts.waiting) parts.push(counts.waiting + (counts.waiting === 1 ? ' te espera' : ' te esperan'));
+  if (running.length) parts.push(running.length + ' en marcha');
+  $('sum').textContent = parts.join(' · ') || 'Todo al día';
+  $('dot').className = 'dot ' + (counts.urgent ? 'urgent' : counts.waiting ? 'attention' : running.length ? 'working' : '');
 
-  $('sum').textContent = running.length + ' en marcha · ' + (waiting.length + changes.length) + ' te esperan';
-  $('dot').className = 'dot ' + (running.length ? 'working' : waiting.length + changes.length ? 'attention' : '');
-
-  const s1 = el('<div class="sec"><div class="h warm">Te esperan</div></div>');
-  if (!waiting.length && !changes.length) s1.append(el('<div class="empty">Nada pendiente. Buen momento para lo tuyo.</div>'));
-  for (const i of waiting.slice(0, 8)) {
-    const b = i.brief || {};
-    const c = el('<div class="card wait"><div class="t"><span class="sev ' + esc(i.severity) + '"></span>' + esc(b.title || i.title) + '</div>' +
-      '<div class="m">' + esc([b.who, b.ask || i.summary].filter(Boolean).join(' · ')).slice(0, 220) + '</div></div>');
-    const w = el('<div class="btns"></div>');
-    w.append(
-      button('Encargar', 'primary', () => api('/api/watch/items/' + i.id + '/accept', { method: 'POST', body: {} })),
-      button('En 1 h', '', () => api('/api/watch/items/' + i.id + '/snooze', { method: 'POST', body: { until: Date.now() + 3600e3 } })),
-      button('Ver', '', () => inv('open_teamit', { path: '/#/avisos' })),
-    );
-    c.append(w); s1.append(c);
+  if (!items.length && !running.length) {
+    main.append(el('<div class="calm"><div class="ring">✓</div><div>Nada te espera. El equipo te avisará si hace falta.</div></div>'));
+    return;
   }
-  for (const a of changes.slice(0, 5)) {
-    const c = el('<div class="card wait"><div class="t">' + esc(a.title || a.summary || a.tool || 'Cambio propuesto') + '</div>' +
-      '<div class="m">Cambio en un sistema real' + (a.ticket_title ? ' · ' + esc(a.ticket_title) : '') + '</div></div>');
-    const w = el('<div class="btns"></div>');
-    w.append(button('Revisar en Teamit', 'primary', () => inv('open_teamit', { path: '/#/avisos' })));
-    c.append(w); s1.append(c);
+  for (const sec of SECTIONS) {
+    // Lo urgente, arriba y solo una vez, sea del tipo que sea.
+    const list = items.filter((i) => (sec.urgent ? i.severity === 'urgent' : i.severity !== 'urgent' && sec.kinds.includes(i.kind)));
+    if (!list.length) continue;
+    const box = el('<div class="sec"><div class="h' + (sec.urgent ? ' urgent' : sec.warm ? ' warm' : '') + '">' + esc(sec.title) + '<span class="n">' + list.length + '</span></div></div>');
+    for (const item of list.slice(0, 12)) {
+      const card = el('<div class="card' + (item.severity === 'urgent' ? ' urgent' : '') + '" style="--h:' + hue(item.who && item.who.id) + '"></div>');
+      card.append(render(item, { orbSize: 28, onDone: () => { busy = true; setTimeout(() => { busy = false; refresh(); }, 900); } }));
+      box.append(card);
+    }
+    main.append(box);
   }
-  main.append(s1);
-
-  const s2 = el('<div class="sec"><div class="h">En marcha</div></div>');
+  const s2 = el('<div class="sec"><div class="h">En marcha' + (running.length ? '<span class="n">' + running.length + '</span>' : '') + '</div></div>');
   if (!running.length) s2.append(el('<div class="empty">Ningún agente trabajando ahora mismo.</div>'));
-  for (const t of running.slice(0, 10)) {
-    s2.append(el('<div class="card"><div class="t">' + esc(t.title) + '</div><div class="chips">' +
-      '<span class="chip run">' + (t.job_status === 'running' ? 'trabajando' : 'en cola') + '</span>' +
-      (t.assignee_id ? '<span class="chip">' + esc(t.assignee_id) + '</span>' : '') +
-      (t.origin ? '<span class="chip">' + esc(t.origin) + '</span>' : '') + '</div></div>'));
+  for (const r of running.slice(0, 10)) {
+    s2.append(el('<div class="run" style="--h:' + hue(r.who && r.who.id) + '"><span class="spin' + (r.status === 'queued' ? ' q' : '') + '"></span><span class="t">' + esc(r.title) + '</span>' +
+      '<span class="st">' + esc((r.who && r.who.name) || '') + ' · ' + (r.status === 'running' ? 'trabajando' : 'en cola') + '</span></div>'));
   }
   main.append(s2);
 }
@@ -158,12 +143,14 @@ async function renderLog(main) {
 }
 
 async function refresh() {
+  // No redibujes mientras escribes una respuesta o acabas de actuar.
+  if (busy || document.querySelector('.reply:focus-within')) return;
   const main = $('main');
   const next = document.createElement('main'); next.id = 'main';
   try { await (tab === 'now' ? renderNow(next) : renderLog(next)); }
   catch (e) {
     next.append(el('<div class="empty">' + (e.status === 401 ? 'Entra en Teamit para ver tus misiones.' : esc(e.message)) + '</div>'));
-    if (e.status === 401) { const w = el('<div class="btns"></div>'); w.append(button('Entrar en Teamit', 'primary', () => inv('open_teamit', { path: '/' }))); next.append(w); }
+    if (e.status === 401) { const b = el('<button class="btn primary">Entrar en Teamit</button>'); b.onclick = () => inv('open_teamit', { path: '/' }); next.append(b); }
   }
   main.replaceWith(next);
 }
@@ -177,7 +164,7 @@ $('close').onclick = () => inv('hide_window', { label: 'panel' });
 $('open').onclick = () => inv('open_teamit', { path: '/' });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') inv('hide_window', { label: 'panel' }); });
 
-window.panelOpen = () => { refresh(); clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); }, 15000); };
+window.panelOpen = () => { refresh(); clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); }, 8000); };
 refresh();
 </script>
 </body>

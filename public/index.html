@@ -1009,6 +1009,28 @@ async function api(path, opts = {}) {
   return data;
 }
 const agentName = (id) => (agents.find((a) => a.id === id) || {}).name || 'Sin asignar';
+
+/** Pregunta de un agente a la persona, con respuestas de un toque y campo libre. El ticket sigue en cuanto contestas. */
+function questionBox(t, m) {
+  const input = el('input', { placeholder: 'Tu respuesta…', 'aria-label': 'Tu respuesta', style: 'flex:1;min-width:200px' });
+  const answer = async (text) => {
+    if (!String(text || '').trim()) return input.focus();
+    try {
+      await api('questions/' + m.id + '/answer', { method: 'POST', body: { answer: text } });
+      toast('Respuesta enviada a ' + agentName(m.from_agent), 'ok');
+      openTicket(t.id);
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') answer(input.value); });
+  let options = [];
+  try { options = JSON.parse(m.options || '[]'); } catch { /* sin opciones */ }
+  return el('div', { class: 'card', style: 'border-left:3px solid var(--accent);margin:8px 0' },
+    el('small', {}, agentName(m.from_agent) + ' te pregunta'),
+    el('p', { style: 'margin:4px 0 8px;font-weight:600' }, m.body),
+    el('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+      ...options.map((o) => el('button', { class: 'secondary', onclick: () => answer(o) }, o)),
+      input, el('button', { onclick: () => answer(input.value) }, 'Responder')));
+}
 function fail(e) { $('#error').textContent = e.message; toast(e.message, 'bad'); }
 
 const DEPT_ORDER = ['direccion', 'infraestructura', 'seguridad_soporte', 'auditoria', 'expertos'];
@@ -1254,7 +1276,8 @@ async function openTicket(id) {
     el('div', { class: 'row' }, 'Fecha límite', el('input', { type: 'datetime-local', value: toLocalInput(t.due_at), onchange: (e) => patch({ due_at: e.target.value ? new Date(e.target.value).toISOString() : null }) }),
       ...(t.sla_breached_at && t.status !== 'done' ? [el('b', { style: 'color:var(--bad)' }, 'SLA vencido')] : [])),
     ...approvalBox(t),
-    ...(t.waiting_on.length ? [el('p', { style: 'color:var(--warn)' }, 'Esperando respuesta de: ' + t.waiting_on.map(agentName).join(', '))] : []),
+    ...t.messages.filter((m) => m.kind === 'pregunta' && m.status === 'pending').map((m) => questionBox(t, m)),
+    ...(t.waiting_on.length ? [el('p', { style: 'color:var(--warn)' }, 'Esperando respuesta de: ' + t.waiting_on.map((w) => (w === 'persona' ? 'ti' : agentName(w))).join(', '))] : []),
     ...(t.status === 'review' ? [el('div', { class: 'row' }, 'Tu valoración enseña al sistema:',
       el('button', { onclick: () => patch({ status: 'done' }) }, 'Aprobar (hecho)'),
       el('button', { class: 'secondary', onclick: () => patch({ status: 'todo' }) }, 'Rehacer'))] : []),
@@ -1262,7 +1285,7 @@ async function openTicket(id) {
       el('div', { class: 'comment', title: r.route_reason || '' }, agentName(r.agent_id) + ' · ' + (r.model || '-') + (r.effort ? '/' + r.effort : '') + ' · $' + Number(r.cost_usd).toFixed(4) + ' · ' + (r.input_tokens + r.output_tokens) + ' tokens · ' + (r.mode === 'act' ? 'ACCIÓN (aprobada) · ' : '') + (r.sandbox && r.sandbox !== 'none' ? 'aislada (' + r.sandbox + ') · ' : '') + egressText(r) + (JSON.parse(r.secrets || '[]').length ? 'credenciales: ' + JSON.parse(r.secrets).map((x) => x.name).join(', ') + ' · ' : '') + (r.outcome === 'good' ? 'aprobada' : r.outcome === 'bad' ? 'devuelta' : r.status),
         el('small', {}, r.route_reason ? '\n' + r.route_reason : ''))))] : []),
     ...(t.messages.length ? [el('h3', {}, 'Mensajes entre agentes'), ...t.messages.map((m) =>
-      el('div', { class: 'comment' }, el('b', {}, agentName(m.from_agent) + ' → ' + agentName(m.to_agent) + ' (' + m.kind + ', ' + m.status + '): '), m.body))] : []),
+      el('div', { class: 'comment' }, el('b', {}, agentName(m.from_agent) + ' → ' + (m.to_agent ? agentName(m.to_agent) : 'ti') + ' (' + m.kind + ', ' + m.status + '): '), m.body, m.answer && m.kind === 'pregunta' ? el('small', {}, '\nTu respuesta: ' + m.answer) : ''))] : []),
     ...(t.subtickets.length ? [el('h3', {}, 'Subtickets'), ...t.subtickets.map((s) =>
       el('div', { class: 'comment', style: 'cursor:pointer', onclick: () => openTicket(s.id) },
         s.title, el('small', {}, ' · ' + agentName(s.assignee_id) + ' · ' + STATUS[s.status])))] : []),

@@ -37,6 +37,7 @@ export function targetOf(db, resource, id) {
     case 'improvements': return project('SELECT project_id AS pid FROM improvement_requests WHERE id = ?');
     case 'vms': return project('SELECT project_id AS pid FROM vms WHERE id = ?');
     case 'approvals': return project('SELECT project_id AS pid FROM approvals WHERE id = ?');
+    case 'questions': return project('SELECT t.project_id AS pid FROM messages m JOIN tickets t ON t.id = m.ticket_id WHERE m.id = ?');
     case 'findings': return project('SELECT project_id AS pid FROM audit_findings WHERE id = ?');
     case 'memory': {
       const m = db.prepare('SELECT scope, project_id AS pid FROM memory_nodes WHERE id = ?').get(id);

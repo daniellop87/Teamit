@@ -3,6 +3,10 @@ import { randomUUID } from 'node:crypto';
 const MAX_PER_RUN = 5;
 const MAX_ROUNDS = 3; // consultas por ticket: evita conversaciones infinitas entre agentes
 const MAX_DEPTH = 4; // profundidad maxima de la cadena de tickets
+const MAX_QUESTIONS = 3; // preguntas a la persona por ticket: que no se convierta en un interrogatorio
+
+/** Como aparece la persona en "esperando a ...": las preguntas para ella no tienen agente destinatario. */
+export const HUMAN = 'persona';
 
 export function ticketDepth(db, ticket) {
   let depth = 0;
@@ -19,10 +23,27 @@ export function ticketDepth(db, ticket) {
 export function sendMessages(db, { ticket, agent, plan }) {
   const out = [];
   let rounds = Number(db.prepare("SELECT COUNT(*) AS n FROM messages WHERE ticket_id = ? AND kind = 'consulta'").get(ticket.id).n);
+  let asked = Number(db.prepare("SELECT COUNT(*) AS n FROM messages WHERE ticket_id = ? AND kind = 'pregunta'").get(ticket.id).n);
   const now = Date.now();
   for (const item of plan.slice(0, MAX_PER_RUN)) {
-    const to = db.prepare('SELECT * FROM agents WHERE id = ? AND retired_at IS NULL').get(item?.to);
     const body = typeof item?.body === 'string' ? item.body.trim().slice(0, 4000) : '';
+    // Pregunta a la persona: un dato o una decisión que solo ella puede dar. El ticket espera su respuesta.
+    if (item?.to === HUMAN || item?.to === 'humano') {
+      if (!body || asked >= MAX_QUESTIONS) continue;
+      asked += 1;
+      const options = Array.isArray(item.options)
+        ? [...new Set(item.options.filter((o) => typeof o === 'string' && o.trim()).map((o) => o.trim().slice(0, 80)))].slice(0, 4)
+        : [];
+      const id = randomUUID();
+      const wait = item.wait !== false;
+      db.prepare(
+        `INSERT INTO messages (id, ticket_id, from_agent, to_agent, kind, body, wait, status, created_at, options)
+         VALUES (?, ?, ?, NULL, 'pregunta', ?, ?, 'pending', ?, ?)`,
+      ).run(id, ticket.id, agent.id, body, wait ? 1 : 0, now, options.length ? JSON.stringify(options) : null);
+      out.push({ id, to: HUMAN, kind: 'pregunta', wait });
+      continue;
+    }
+    const to = db.prepare('SELECT * FROM agents WHERE id = ? AND retired_at IS NULL').get(item?.to);
     if (!to || to.id === agent.id || !body) continue;
     const id = randomUUID();
     if (item.kind === 'aviso') {
@@ -91,5 +112,30 @@ export function resolveConsulta(db, consultaTicketId, ok, output) {
 
 /** Mensajes pendientes de respuesta de un ticket (para mostrar "esperando a ..."). */
 export function waitingOn(db, ticketId) {
-  return db.prepare("SELECT to_agent FROM messages WHERE ticket_id = ? AND wait = 1 AND status = 'pending'").all(ticketId).map((r) => r.to_agent);
+  return db.prepare("SELECT to_agent FROM messages WHERE ticket_id = ? AND wait = 1 AND status = 'pending'").all(ticketId).map((r) => r.to_agent ?? HUMAN);
+}
+
+/**
+ * La persona responde a la pregunta de un agente. La respuesta queda como comentario del ticket (así el agente la lee al
+ * continuar) y, si ya no espera nada más, el ticket vuelve a "Por hacer". Devuelve { question, ticketId, resumed }.
+ */
+export function answerQuestion(db, id, { answer, by }) {
+  const q = db.prepare("SELECT * FROM messages WHERE id = ? AND kind = 'pregunta'").get(id);
+  if (!q) return { status: 404, error: 'Pregunta no encontrada' };
+  if (q.status !== 'pending') return { status: 409, error: 'Esta pregunta ya tiene respuesta' };
+  const text = String(answer ?? '').trim().slice(0, 4000);
+  if (!text) return { status: 400, error: 'Escribe una respuesta' };
+  const now = Date.now();
+  db.prepare("UPDATE messages SET status = 'answered', answer = ?, answered_at = ? WHERE id = ?").run(text, now, id);
+  db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(
+    randomUUID(), q.ticket_id, 'humano', `${by} responde a tu pregunta «${q.body.replace(/\s+/g, ' ').slice(0, 300)}»:\n${text}`, now,
+  );
+  let resumed = false;
+  const pending = Number(db.prepare("SELECT COUNT(*) AS n FROM messages WHERE ticket_id = ? AND wait = 1 AND status = 'pending'").get(q.ticket_id).n);
+  const ticket = db.prepare('SELECT status FROM tickets WHERE id = ?').get(q.ticket_id);
+  if (q.wait && pending === 0 && ticket?.status === 'in_progress') {
+    db.prepare("UPDATE tickets SET status = 'todo', updated_at = ? WHERE id = ?").run(now, q.ticket_id);
+    resumed = true;
+  }
+  return { question: { ...q, status: 'answered', answer: text, answered_at: now }, ticketId: q.ticket_id, resumed };
 }
