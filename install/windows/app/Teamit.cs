@@ -9,6 +9,9 @@
 //
 // Opciones:  --background  arranca sin abrir la ventana (inicio con Windows)
 //            --quit        pide a la copia en marcha que se cierre y espera a que lo haga (lo usa el instalador)
+//
+// Teamit de escritorio (escritorio\TeamitEscritorio.exe: presencia, barra flotante y misiones) lo arranca y lo cierra este
+// programa. Mientras está en marcha, su punto de presencia sustituye a este icono y su menú abre las opciones de aquí.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -37,6 +40,7 @@ namespace Teamit
         internal const string MutexName = "TeamitAppMutex";
         internal const string OpenEventName = "TeamitAppOpen";
         internal const string QuitEventName = "TeamitAppQuit";
+        internal const string MenuEventName = "TeamitAppMenu"; // lo manda Teamit de escritorio para enseñar este menú
 
         [STAThread]
         private static int Main(string[] args)
@@ -138,12 +142,18 @@ namespace Teamit
         private readonly ToolStripMenuItem autostartItem = new ToolStripMenuItem("Iniciar con Windows");
         private readonly ToolStripMenuItem ownWindowItem = new ToolStripMenuItem("Abrir en ventana propia");
         private readonly ToolStripMenuItem autoUpdateItem = new ToolStripMenuItem("Avisar de versiones nuevas");
+        private readonly ToolStripMenuItem desktopItem = new ToolStripMenuItem("Presencia y barra flotante (Ctrl+Espacio)");
+        private readonly System.Windows.Forms.Timer balloonHide = new System.Windows.Forms.Timer();
+        private readonly List<DateTime> desktopCrashes = new List<DateTime>();
+        private readonly string desktopExe;
+        private Process desktop;
         private readonly System.Windows.Forms.Timer pollTimer = new System.Windows.Forms.Timer();
         private readonly System.Windows.Forms.Timer retryTimer = new System.Windows.Forms.Timer();
         private readonly object logLock = new object();
         private readonly List<DateTime> crashes = new List<DateTime>();
         private readonly EventWaitHandle openEvent;
         private readonly EventWaitHandle quitEvent;
+        private readonly EventWaitHandle menuEvent;
 
         private Process node;
         private volatile bool quitting;
@@ -166,6 +176,7 @@ namespace Teamit
             string exeDir = Path.GetDirectoryName(exePath);
             nodeExe = Path.Combine(exeDir, "node", "node.exe");
             indexJs = Path.Combine(exeDir, "app", "src", "index.js");
+            desktopExe = Path.Combine(exeDir, "escritorio", "TeamitEscritorio.exe");
             if (!File.Exists(nodeExe) || !File.Exists(indexJs))
                 throw new FileNotFoundException("La instalación está incompleta (falta " + (File.Exists(nodeExe) ? indexJs : nodeExe) + "). Vuelve a instalar Teamit.");
 
@@ -190,6 +201,7 @@ namespace Teamit
 
             openEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.OpenEventName);
             quitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.QuitEventName);
+            menuEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.MenuEventName);
             Thread waiter = new Thread(WaitForSignals);
             waiter.IsBackground = true;
             waiter.Start();
@@ -202,6 +214,10 @@ namespace Teamit
             pollTimer.Tick += delegate { PollSummary(); MaybeCheckUpdates(); };
             pollTimer.Start();
             retryTimer.Tick += delegate { retryTimer.Stop(); if (!quitting && node == null && !stopped) StartNode(); };
+            balloonHide.Interval = 12000;
+            balloonHide.Tick += delegate { balloonHide.Stop(); if (DesktopRunning()) tray.Visible = false; };
+            // Sus ventanas cargan páginas del servidor: se abre cuando ya responde.
+            ThreadPool.QueueUserWorkItem(delegate { if (WaitReady(120) != null) Post(delegate { StartDesktop(); }); });
 
             if (!background) OpenWindow();
         }
@@ -224,6 +240,12 @@ namespace Teamit
             autostartItem.Click += delegate { SetAutostart(!IsAutostart()); };
             ownWindowItem.Click += delegate { SetPref("VentanaPropia", !GetPref("VentanaPropia", true)); };
             autoUpdateItem.Click += delegate { SetPref("AvisarVersiones", !GetPref("AvisarVersiones", true)); };
+            desktopItem.Click += delegate
+            {
+                bool on = !GetPref("Escritorio", true);
+                SetPref("Escritorio", on);
+                if (on) { desktopCrashes.Clear(); StartDesktop(); } else StopDesktop();
+            };
 
             ToolStripMenuItem update = new ToolStripMenuItem("Buscar actualizaciones…");
             update.Click += delegate { CheckUpdates(true); };
@@ -243,6 +265,7 @@ namespace Teamit
             menu.Items.Add(open);
             menu.Items.Add(statusItem);
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(desktopItem);
             menu.Items.Add(autostartItem);
             menu.Items.Add(ownWindowItem);
             menu.Items.Add(autoUpdateItem);
@@ -258,6 +281,8 @@ namespace Teamit
                 autostartItem.Checked = IsAutostart();
                 ownWindowItem.Checked = GetPref("VentanaPropia", true);
                 autoUpdateItem.Checked = GetPref("AvisarVersiones", true);
+                desktopItem.Checked = GetPref("Escritorio", true) && File.Exists(desktopExe);
+                desktopItem.Enabled = File.Exists(desktopExe);
                 statusItem.Text = "Teamit " + version + " · " + (stopped ? "detenido" : node == null ? "arrancando…" : "en marcha");
             };
             tray.ContextMenuStrip = menu;
@@ -273,6 +298,8 @@ namespace Teamit
         private void Balloon(string title, string text, string action)
         {
             balloonAction = action;
+            // Con Teamit de escritorio este icono está oculto: aparece un momento para el aviso y se vuelve a ir.
+            if (!tray.Visible && !quitting) { tray.Visible = true; balloonHide.Stop(); balloonHide.Start(); }
             try { tray.ShowBalloonTip(8000, title, text, ToolTipIcon.Info); } catch (Exception) { }
         }
 
@@ -450,6 +477,8 @@ namespace Teamit
             quitting = true;
             pollTimer.Stop();
             retryTimer.Stop();
+            balloonHide.Stop();
+            KillDesktop();
             tray.Visible = false;
             Process p = node;
             node = null;
@@ -777,13 +806,91 @@ namespace Teamit
 
         private void WaitForSignals()
         {
-            WaitHandle[] handles = { openEvent, quitEvent };
+            WaitHandle[] handles = { openEvent, quitEvent, menuEvent };
             while (!quitting)
             {
                 int i = WaitHandle.WaitAny(handles);
                 if (i == 0) Post(delegate { OpenWindow(); });
+                else if (i == 2) Post(delegate { ShowMenuAtCursor(); });
                 else { Post(delegate { Quit(); }); return; }
             }
+        }
+
+        private void ShowMenuAtCursor()
+        {
+            if (quitting || tray.ContextMenuStrip == null) return;
+            try { SetForegroundWindow(ui.Handle); } catch (Exception) { }
+            tray.ContextMenuStrip.Show(Cursor.Position);
+        }
+
+        // ------------------------------------------------------------------ Teamit de escritorio
+
+        private bool DesktopRunning()
+        {
+            Process p = desktop;
+            try { return p != null && !p.HasExited; } catch (Exception) { return false; }
+        }
+
+        private void StartDesktop()
+        {
+            if (quitting || DesktopRunning() || !GetPref("Escritorio", true) || !File.Exists(desktopExe)) return;
+            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TEAMIT_NO_DESKTOP"))) return;
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(desktopExe, "--supervised");
+                psi.UseShellExecute = false;
+                psi.WorkingDirectory = Path.GetDirectoryName(desktopExe);
+                Environment.SetEnvironmentVariable("TEAMIT_URL", "http://127.0.0.1:" + port);
+                Process p = new Process();
+                p.StartInfo = psi;
+                p.EnableRaisingEvents = true;
+                p.Exited += delegate { Post(delegate { DesktopExited(p); }); };
+                p.Start();
+                desktop = p;
+                tray.Visible = false;
+                Log("[lanzador] escritorio en marcha: presencia, barra flotante (Ctrl+Espacio) y misiones");
+            }
+            catch (Exception e)
+            {
+                desktop = null;
+                tray.Visible = true;
+                Log("[lanzador] no se pudo abrir el escritorio: " + e.Message);
+            }
+        }
+
+        private void DesktopExited(Process p)
+        {
+            if (desktop != p) return;
+            desktop = null;
+            if (quitting) return;
+            tray.Visible = true;
+            int code = -1;
+            try { code = p.ExitCode; } catch (Exception) { }
+            Log("[lanzador] el escritorio se ha cerrado (codigo " + code + ")");
+            if (!GetPref("Escritorio", true)) return;
+            // Si se cae, se vuelve a abrir; si se cae una y otra vez, se deja este icono y se avisa en el registro.
+            DateTime now = DateTime.Now;
+            desktopCrashes.RemoveAll(delegate(DateTime t) { return (now - t).TotalMinutes > 10; });
+            desktopCrashes.Add(now);
+            if (desktopCrashes.Count > 3) { Log("[lanzador] el escritorio se ha cerrado varias veces seguidas: se deja de abrir hasta reiniciar Teamit"); return; }
+            System.Windows.Forms.Timer again = new System.Windows.Forms.Timer();
+            again.Interval = 3000;
+            again.Tick += delegate { again.Stop(); again.Dispose(); StartDesktop(); };
+            again.Start();
+        }
+
+        private void StopDesktop()
+        {
+            KillDesktop();
+            if (!quitting) tray.Visible = true;
+        }
+
+        private void KillDesktop()
+        {
+            Process p = desktop;
+            desktop = null;
+            if (p == null) return;
+            try { if (!p.HasExited) { p.Kill(); p.WaitForExit(5000); } } catch (Exception) { }
         }
 
         private void Post(MethodInvoker action)
