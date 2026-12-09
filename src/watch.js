@@ -132,7 +132,47 @@ export function listItems(db, user, { status = null, limit = 100 } = {}) {
   ).all(user.username, status, status, Math.min(Math.max(Number(limit) || 100, 1), 300)).map(publicItem);
 }
 
-export const countNew = (db, user) => Number(db.prepare("SELECT COUNT(*) AS n FROM watch_items i JOIN watches w ON w.id = i.watch_id WHERE w.created_by = ? AND i.status = 'new'").get(user.username).n);
+// Lo pospuesto no cuenta como pendiente hasta que vuelve.
+export const countNew = (db, user, now = Date.now()) => Number(db.prepare("SELECT COUNT(*) AS n FROM watch_items i JOIN watches w ON w.id = i.watch_id WHERE w.created_by = ? AND i.status = 'new' AND (i.snoozed_until IS NULL OR i.snoozed_until <= ?)").get(user.username, now).n);
+
+/** Recordatorios de las últimas 24 h que siguen sin decidir: la pantalla los enseña una vez (toast y notificación). */
+export const recentReminders = (db, user, now = Date.now()) => db.prepare(
+  `SELECT i.id, i.title, i.reminded_at FROM watch_items i JOIN watches w ON w.id = i.watch_id
+   WHERE w.created_by = ? AND i.status = 'new' AND i.reminded_at IS NOT NULL AND i.reminded_at > ? AND (i.snoozed_until IS NULL OR i.snoozed_until <= ?)
+   ORDER BY i.reminded_at DESC LIMIT 20`,
+).all(user.username, now - 86_400_000, now);
+
+export const MAX_SNOOZE_DAYS = 60;
+
+/** «Posponer»: el aviso sale de lo pendiente hasta `until` y entonces vuelve como recordatorio. Sin `until`, vuelve ya. */
+export function snoozeItem(db, id, user, until, now = Date.now()) {
+  const item = ownItem(db, id, user);
+  if (item.status !== 'new') throw new WatchError('Este aviso ya está decidido', 409);
+  if (until == null) {
+    db.prepare('UPDATE watch_items SET snoozed_until = NULL WHERE id = ?').run(id);
+  } else {
+    const t = typeof until === 'number' ? until : Date.parse(until);
+    if (!Number.isFinite(t) || t <= now + 60_000) throw new WatchError('Elige un momento futuro para que te lo recuerde', 400);
+    if (t > now + MAX_SNOOZE_DAYS * 86_400_000) throw new WatchError(`Como mucho se pospone ${MAX_SNOOZE_DAYS} días`, 400);
+    db.prepare('UPDATE watch_items SET snoozed_until = ?, reminded_at = NULL, snooze_count = snooze_count + 1 WHERE id = ?').run(Math.round(t), id);
+    logEvent(db, { actor: `user:${user.username}`, type: 'watch_item_snoozed', entity_type: 'watch_item', entity_id: id, project_id: item.project_id, detail: { until: new Date(t).toISOString() } });
+  }
+  return publicItem(db.prepare('SELECT i.*, w.name AS watch_name FROM watch_items i JOIN watches w ON w.id = i.watch_id WHERE i.id = ?').get(id));
+}
+
+/** Planificador: los pospuestos cuyo momento ha llegado vuelven a pendientes, marcados como recordatorio. */
+export function remindDue(db, now = Date.now()) {
+  const due = db.prepare(
+    `SELECT i.id, i.title, w.name AS watch_name, w.project_id FROM watch_items i JOIN watches w ON w.id = i.watch_id
+     WHERE i.status = 'new' AND i.snoozed_until IS NOT NULL AND i.snoozed_until <= ? LIMIT 200`,
+  ).all(now);
+  const mark = db.prepare('UPDATE watch_items SET snoozed_until = NULL, reminded_at = ? WHERE id = ? AND snoozed_until IS NOT NULL');
+  for (const i of due) {
+    mark.run(now, i.id);
+    logEvent(db, { actor: 'system', type: 'watch_item_reminder', entity_type: 'watch_item', entity_id: i.id, project_id: i.project_id, detail: { watch: i.watch_name } });
+  }
+  return due.length;
+}
 
 // ------------------------------------------------------------------ la revisión
 
@@ -316,7 +356,7 @@ export function acceptItem(db, id, user, access, { worker = null } = {}) {
   const now = Date.now();
   db.exec('BEGIN');
   try {
-    const claim = db.prepare("UPDATE watch_items SET status = 'accepted', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'new'").run(now, user.username, id);
+    const claim = db.prepare("UPDATE watch_items SET status = 'accepted', snoozed_until = NULL, decided_at = ?, decided_by = ? WHERE id = ? AND status = 'new'").run(now, user.username, id);
     if (Number(claim.changes) !== 1) throw new WatchError('Este aviso ya está decidido', 409);
     const insert = db.prepare('INSERT INTO tickets (id, title, description, status, priority, assignee_id, project_id, due_at, created_at, updated_at, origin, origin_link) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     let brief = {};
@@ -343,7 +383,7 @@ export function acceptItem(db, id, user, access, { worker = null } = {}) {
 
 export function dismissItem(db, id, user) {
   ownItem(db, id, user);
-  const done = db.prepare("UPDATE watch_items SET status = 'dismissed', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'new'").run(Date.now(), user.username, id);
+  const done = db.prepare("UPDATE watch_items SET status = 'dismissed', snoozed_until = NULL, decided_at = ?, decided_by = ? WHERE id = ? AND status = 'new'").run(Date.now(), user.username, id);
   if (Number(done.changes) !== 1) throw new WatchError('Este aviso ya está decidido', 409);
   return publicItem(db.prepare('SELECT i.*, w.name AS watch_name FROM watch_items i JOIN watches w ON w.id = i.watch_id WHERE i.id = ?').get(id));
 }
@@ -352,6 +392,7 @@ export function dismissItem(db, id, user) {
 
 /** Lanza las vigilancias que tocan, de una en una. Devuelve cuántas ha lanzado. */
 export async function watchTick(db, runtime, vault, { env = process.env, now = Date.now() } = {}) {
+  try { remindDue(db, now); } catch { /* los recordatorios no paran las revisiones */ }
   if (activeWatches.size) return 0;
   const due = db.prepare('SELECT id FROM watches WHERE enabled = 1 AND (next_run_at IS NULL OR next_run_at <= ?) ORDER BY next_run_at LIMIT 5').all(now);
   let n = 0;

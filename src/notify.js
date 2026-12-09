@@ -4,7 +4,7 @@ import { assertSafeUrl } from './netsafe.js';
 export const DEFAULT_NOTIFY_EVENTS = [
   'approval_requested', 'run_orphaned', 'budget_blocked', 'audit_completed', 'finding_created', 'sla_breached', 'run_failed', 'job_failed', 'login_failed',
   'secret_requested', 'secret_expired', 'secret_expiring', 'secret_stale', 'egress_denied', 'vm_requested', 'vm_failed',
-  'watch_item_urgent',
+  'watch_item_urgent', 'watch_item_reminder',
 ];
 
 // Texto que acaba en un chat compartido: sin saltos de linea, sin menciones masivas ni marcado de enlaces.
@@ -84,6 +84,9 @@ export function createNotifier(db, { url, events = DEFAULT_NOTIFY_EVENTS, public
       case 'watch_item_urgent':
         // Los avisos son privados y salen de correos y tickets: al canal compartido solo va que hay uno, nunca su contenido.
         return `Aviso URGENTE del IT Manager (vigilancia "${clean(e.detail?.watch, 60)}"). Abre Avisos en Teamit para verlo.`;
+      case 'watch_item_reminder':
+        // Igual que los urgentes: al canal compartido solo va que hay un recordatorio, nunca el contenido del aviso.
+        return `Recordatorio: vuelve un aviso que pospusiste (vigilancia "${clean(e.detail?.watch, 60)}"). Abre Avisos en Teamit.`;
       case 'secret_stale':
         return `Credencial sin rotar mas de lo previsto: ${clean(e.detail?.secret, 80)}.`;
       default:
