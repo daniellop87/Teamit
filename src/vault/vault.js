@@ -606,6 +606,20 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
       return { params: parse(r.params, {}), fields, version: r.version };
     },
 
+    /**
+     * Credenciales que no sirven: guardan el texto cifrado de Claude Desktop («__encrypted__:…») en vez del valor real.
+     * Pasaba al importar extensiones de Claude Desktop antes de la 0.3.2. Devuelve solo los identificadores y nombres.
+     */
+    desktopPlaceholders() {
+      const out = [];
+      for (const r of db.prepare('SELECT * FROM secrets').all()) {
+        let fields;
+        try { fields = readVersion(r.id, r.version); } catch { continue; }
+        if (Object.values(fields ?? {}).some((v) => /^__encrypted__:/.test(String(v)))) out.push({ id: r.id, name: r.name, connector_id: r.connector_id });
+      }
+      return out;
+    },
+
     /** Pide (o renueva) los tokens de las credenciales OAuth que va a recibir una ejecucion. Los fallos se informan en `errors` al resolver. */
     async prefetch(ctx) {
       const { candidates } = selectFor(ctx);

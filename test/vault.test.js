@@ -295,3 +295,11 @@ test('salud: caducados, a punto de caducar y sin rotar; el registro de uso no ll
   assert.equal(viejo.last_used_at, clock.now());
   assert.ok(vault.sweep() >= 0);
 });
+
+// Lo que pasó con Gestión y la CMDB: al importar de Claude Desktop se guardó su texto cifrado como si fuera la credencial.
+test('se detectan las credenciales que guardan el texto cifrado de Claude Desktop en vez del valor', () => {
+  const { vault } = mem();
+  mkToken(vault);
+  const bad = vault.create({ name: 'mcp-gestion-api-key', type: 'generic', scope: 'global', fields: { value: '__encrypted__:djEwAAAA' } }, 'user:ana');
+  assert.deepEqual(vault.desktopPlaceholders().map((p) => p.id), [bad]);
+});

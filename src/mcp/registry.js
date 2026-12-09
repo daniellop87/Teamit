@@ -141,6 +141,8 @@ export function storeSecrets(vault, connector, secrets, actor = 'system') {
   const out = [];
   const slug = mcpOf(connector).slug;
   for (const [env, value] of Object.entries(secrets)) {
+    // El texto cifrado de Claude Desktop no es la credencial: guardarlo haría que el conector fallara (401/403).
+    if (/^__encrypted__:/.test(String(value))) { out.push({ env, stored: false, reason: 'Claude Desktop la guarda cifrada: pégala en Teamit' }); continue; }
     let name = `mcp-${slug}-${env.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`.slice(0, 60);
     try {
       let n = 2;
