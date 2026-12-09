@@ -76,6 +76,14 @@ const concurrency = Number(process.env.TEAMIT_CONCURRENCY ?? 3);
 // Vault de secretos: base de datos y clave PROPIAS (data/vault/), separadas de la base principal.
 const vault = openVault({ dir: process.env.TEAMIT_VAULT_DIR ?? join(dirname(dbPath), 'vault') });
 for (const w of vault.status().warnings) console.warn(`Vault: ${w}`);
+// Credenciales importadas de Claude Desktop antes de la 0.3.2: guardaban su texto cifrado, no el valor. Se quitan para
+// que el conector las pida otra vez (si no, falla con 401/403 sin que se vea por qué).
+try {
+  for (const p of vault.desktopPlaceholders?.() ?? []) {
+    vault.remove(p.id, 'system:arranque');
+    console.warn(`Vault: se quita «${p.name}»: era el texto cifrado de Claude Desktop, no la credencial. Pégala en Integraciones.`);
+  }
+} catch (err) { console.warn(`Vault: no se pudieron revisar las credenciales importadas: ${err.message}`); }
 
 // Maquinas virtuales de los agentes (Proxmox): el token vive en el vault y solo lo usa este servicio, nunca los agentes.
 const vms = createVmService({ db, vault });
