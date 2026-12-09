@@ -807,7 +807,9 @@ export function createApp({
     try {
       const data = await readFile(file);
       const ext = file.slice(file.lastIndexOf('.'));
-      res.writeHead(200, { 'content-type': MIME[ext] ?? 'application/octet-stream', ...SECURITY_HEADERS });
+      // no-cache: el navegador puede guardarla, pero pregunta antes de usarla. Sin esto, la ventana de Teamit seguía
+      // enseñando la pantalla de la versión anterior después de actualizar.
+      res.writeHead(200, { 'content-type': MIME[ext] ?? 'application/octet-stream', 'cache-control': 'no-cache', ...SECURITY_HEADERS });
       res.end(data);
     } catch {
       throw new HttpError(404, 'No encontrado');
