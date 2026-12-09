@@ -907,6 +907,21 @@ document.getElementById('themeBtn').addEventListener('click', () => {
 });
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', paintTheme);
 paintTheme();
+// Versión nueva: si Teamit se actualiza (o reinicia con otra versión) con esta ventana abierta, la página se recarga sola.
+// Sin esto, la ventana seguía enseñando la pantalla de la versión anterior hasta cerrarla.
+const pageVersion = { loaded: null, reloading: false };
+async function checkNewVersion() {
+  if (pageVersion.reloading) return;
+  let v = null;
+  try { const r = await fetch('/api/health', { cache: 'no-store' }); if (r.ok) v = (await r.json()).version || null; } catch { return; }
+  if (!v) return;
+  if (!pageVersion.loaded) { pageVersion.loaded = v; return; }
+  if (v !== pageVersion.loaded) { pageVersion.reloading = true; location.reload(); }
+}
+checkNewVersion();
+setInterval(checkNewVersion, 60_000);
+window.addEventListener('focus', checkNewVersion);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkNewVersion(); });
 function el(tag, props = {}, ...kids) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
