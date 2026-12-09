@@ -12,6 +12,8 @@ import { createInterface } from 'node:readline';
 const mode = new Set((process.env.FAKE_MCP ?? '').split(',').filter(Boolean));
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 if (mode.has('noisy')) process.stdout.write('Arrancando servidor de prueba...\n');
+// Como muchos conectores reales, deja dicho en stderr cómo ha arrancado (Teamit lo guarda al listar sus herramientas).
+process.stderr.write(`fake-mcp: listo (${process.env.CMDB_TOKEN ? 'con' : 'sin'} credencial)\n`);
 
 const TOOLS = [
   { name: 'buscar', description: 'Busca elementos (solo lectura).', inputSchema: { type: 'object', properties: { texto: { type: 'string' } }, required: ['texto'] }, annotations: { readOnlyHint: true } },

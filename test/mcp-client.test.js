@@ -61,7 +61,9 @@ test('si el conector no contesta, se agota el tiempo y el proceso muere (tambié
   await assert.rejects(mute.start(), (e) => e instanceof McpError && e.code === 'timeout');
   assert.throws(() => process.kill(mute.child.pid, 0), 'tras un arranque fallido no queda ningún proceso');
   // contesta a initialize pero luego se queda colgado
-  const hang = await open('hang', { timeoutMs: 300 });
+  // El arranque usa el tiempo normal (en Windows arrancar node ya puede pasar de 300 ms); el tope corto se aplica despues.
+  const hang = await open('hang');
+  hang.timeoutMs = 300;
   const pid = hang.child.pid;
   await assert.rejects(hang.listTools(), /no respondió en 0 s|no respondió/);
   await assert.rejects(hang.callTool('buscar', {}, 200), (e) => e.code === 'timeout');

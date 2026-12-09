@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { claudeCommand } from './claudebin.js';
 
 /**
@@ -172,4 +172,51 @@ export function probeAuth({ exec = execFile, command = claudeCommand, now = () =
     });
     child?.stdin?.end?.();
   });
+}
+
+/** La orden que hay que escribir a mano para iniciar sesión (la que de verdad fuerza el login). */
+export const LOGIN_COMMAND = 'claude auth login';
+
+/**
+ * Abre en este equipo una ventana de consola con `claude auth login` para que la persona inicie sesión.
+ *
+ * Por qué no `claude` + `/login`: si Claude Code guarda una sesión caducada, al abrirlo arranca directamente sin ofrecer
+ * entrar, y no hay forma de dar con la opción. `claude auth login` abre siempre el navegador para entrar.
+ * El inicio de sesión lo completa la persona (navegador y, si se lo pide, pegar el código en la ventana): Teamit no ve
+ * ni guarda nada; después basta con volver a preguntar con probeAuth.
+ *
+ * Solo en Windows, donde Teamit es una aplicación de escritorio con alguien delante. En otros sistemas el servidor
+ * puede no tener pantalla: devuelve { ok:false, manual } con la orden para escribirla en una terminal.
+ * Nunca lanza.
+ */
+export function startClaudeLogin({ spawnFn = spawn, command = claudeCommand, platform = process.platform } = {}) {
+  if (platform !== 'win32') return { ok: false, manual: LOGIN_COMMAND, error: `Abre una terminal en el equipo donde corre Teamit y ejecuta «${LOGIN_COMMAND}».` };
+  let bin;
+  try { bin = command(); } catch (e) { return { ok: false, manual: LOGIN_COMMAND, error: String(e.message).slice(0, 200) }; }
+  const parts = [bin.file, ...bin.args, 'auth', 'login'];
+  // Va dentro de una línea de cmd.exe: una comilla o un metacarácter romperían el entrecomillado. Las rutas normales no los llevan.
+  if (parts.some((p) => /["%&|<>^\r\n]/.test(p))) return { ok: false, manual: LOGIN_COMMAND, error: 'La ruta de Claude Code tiene caracteres que no se pueden pasar a una ventana de consola' };
+  const quoted = parts.map((p) => (/[\s()]/.test(p) ? `"${p}"` : p)).join(' ');
+  // `start` abre una ventana de consola propia (visible aunque Teamit corra sin ventana) y deja leer lo que se pegue en ella.
+  // `cmd /k` la mantiene abierta al terminar para que se vea si ha ido bien. Con más de dos comillas, cmd quita la primera y
+  // la última de lo que sigue a /k: por eso la orden va envuelta en un par de comillas más.
+  const line = `start "Teamit - iniciar sesion en Claude" cmd /d /k "${quoted}"`;
+  try {
+    const child = spawnFn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true });
+    child?.on?.('error', () => {});
+    child?.unref?.();
+  } catch (e) {
+    return { ok: false, manual: LOGIN_COMMAND, error: String(e.message).slice(0, 200) };
+  }
+  return { ok: true, manual: LOGIN_COMMAND };
+}
+
+/** Una llamada ha dicho que no hay sesión: el chat y Ajustes lo avisan con el botón para entrar. */
+export function noteLoggedOut(now = Date.now()) {
+  state.auth = { ...(state.auth ?? { method: null, plan: null }), logged_in: false, checked_at: now };
+}
+
+/** El modelo ha contestado: hay sesión (se haya entrado desde Teamit o desde una terminal). Quita el aviso sin esperar a otra comprobación. */
+export function noteSessionWorks(now = Date.now()) {
+  if (state.auth && state.auth.logged_in === false) state.auth = { ...state.auth, logged_in: true, checked_at: now };
 }

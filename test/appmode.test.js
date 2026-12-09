@@ -76,8 +76,8 @@ test('los ajustes se validan, se guardan en un fichero y una variable de entorno
   const r = applySettings(file, env);
   assert.deepEqual(r.locked, ['port'], 'el puerto viene del entorno: no se puede cambiar desde el panel');
   assert.deepEqual(env, { PORT: '4000', TEAMIT_RUNTIME: 'claude', TEAMIT_BUDGET_USD_MONTH: '40', TEAMIT_AUTORUN: '0' });
-  assert.deepEqual(effectiveSettings(env), { runtime: 'claude', port: 4000, budget_usd_month: 40, autorun: false, billing: 'auto' });
-  assert.deepEqual(effectiveSettings({}), { runtime: 'mock', port: 3000, budget_usd_month: null, autorun: true, billing: 'auto' });
+  assert.deepEqual(effectiveSettings(env), { runtime: 'claude', port: 4000, budget_usd_month: 40, autorun: false, billing: 'auto', default_model: null, chat_model: null });
+  assert.deepEqual(effectiveSettings({}), { runtime: 'mock', port: 3000, budget_usd_month: null, autorun: true, billing: 'auto', default_model: null, chat_model: null });
 
   // Cómo se usa Claude: en automático no se fija nada (se le pregunta a Claude Code); elegido a mano, manda.
   assert.throws(() => validateSettings({ billing: 'gratis' }), /subscription/);
@@ -233,4 +233,35 @@ test('sin lanzador (instalación de servidor) todo sigue como antes: no hay alta
     const ana = await session('ana');
     assert.equal((await ana('GET', '/api/system')).status, 403, 'los ajustes de la instalación son cosa de administradores');
   } finally { server.worker.shutdown(100); server.closeAllConnections(); server.close(); }
+});
+
+test('«Iniciar sesión en Claude»: solo administradores, abre la ventana una vez y el chat avisa mientras no haya sesión', async () => {
+  const { noteAuthStatus, resetBilling } = await import('../src/billing.js');
+  const db = openDb(':memory:');
+  migrate(db); seedDefaultTeam(db);
+  await createUser(db, { username: 'root', password: PASS, role: 'admin' });
+  await createUser(db, { username: 'ana', password: PASS, role: 'member' });
+  let opened = 0;
+  const server = createApp({ db, runtime: async () => 'ok', settings: { runtime: 'claude' }, app: { startClaudeLogin: () => { opened++; return { ok: true, manual: 'claude auth login' }; } } });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const session = async (username) => {
+    const r = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username, password: PASS }) });
+    const cookie = r.headers.get('set-cookie').split(';')[0];
+    return (method, path, body) => fetch(base + path, { method, headers: { 'content-type': 'application/json', cookie, origin: base }, body: body === undefined ? undefined : JSON.stringify(body) }).then(async (x) => ({ status: x.status, data: await x.json() }));
+  };
+  try {
+    resetBilling();
+    noteAuthStatus({ loggedIn: false, authMethod: 'none' });
+    const root = await session('root');
+    const ana = await session('ana');
+    assert.equal((await ana('POST', '/api/system/claude-login')).status, 403);
+    assert.equal((await root('GET', '/api/chat/info')).data.login_needed, true, 'el chat avisa con el botón');
+    const r = await root('POST', '/api/system/claude-login');
+    assert.deepEqual([r.status, r.data.started, opened], [202, true, 1]);
+    assert.equal((await root('POST', '/api/system/claude-login')).status, 409, 'no se abren ventanas en cadena');
+    assert.equal(opened, 1);
+    noteAuthStatus({ loggedIn: true, authMethod: 'claude.ai' });
+    assert.equal((await root('GET', '/api/chat/info')).data.login_needed, false);
+  } finally { resetBilling(); server.worker.shutdown(100); server.closeAllConnections(); server.close(); }
 });

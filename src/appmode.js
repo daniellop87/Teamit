@@ -19,7 +19,13 @@ import { claudeCommand } from './claudebin.js';
 export const RESTART_CODE = 75;
 export const PORT_BUSY_CODE = 76;
 
-const ENV_OF = { runtime: 'TEAMIT_RUNTIME', port: 'PORT', budget_usd_month: 'TEAMIT_BUDGET_USD_MONTH', autorun: 'TEAMIT_AUTORUN', billing: 'TEAMIT_BILLING' };
+const ENV_OF = {
+  runtime: 'TEAMIT_RUNTIME', port: 'PORT', budget_usd_month: 'TEAMIT_BUDGET_USD_MONTH', autorun: 'TEAMIT_AUTORUN', billing: 'TEAMIT_BILLING',
+  // Modelos: el de los agentes que no tienen uno fijado ('auto' = Teamit elige según la tarea) y el del chat con el IT Manager.
+  default_model: 'TEAMIT_DEFAULT_MODEL', chat_model: 'TEAMIT_CHAT_MODEL',
+};
+// Un alias de Claude Code (haiku, sonnet, opus) o el identificador completo de un modelo (p. ej. claude-sonnet-5-5).
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,99}$/;
 // Cómo se usa Claude: 'auto' (lo que diga Claude Code), 'subscription' (plan: cuenta el uso, no el dinero) o 'api' (pago por uso).
 export const BILLING_CHOICES = ['auto', 'subscription', 'api'];
 export const SETTING_KEYS = Object.keys(ENV_OF);
@@ -57,6 +63,13 @@ export function validateSettings(raw) {
   if ('billing' in r) {
     if (!BILLING_CHOICES.includes(r.billing)) throw new SettingsError('billing debe ser "auto", "subscription" (suscripción de Claude) o "api" (pago por uso)');
     out.billing = r.billing;
+  }
+  for (const key of ['default_model', 'chat_model']) {
+    if (!(key in r)) continue;
+    const v = r[key] === null || r[key] === undefined ? '' : String(r[key]).trim();
+    if (!v || v === 'auto') { out[key] = null; continue; }
+    if (!MODEL_ID.test(v)) throw new SettingsError(`El modelo «${v.slice(0, 60)}» no es válido: usa haiku, sonnet, opus o el identificador completo del modelo`);
+    out[key] = v;
   }
   return out;
 }
@@ -105,6 +118,8 @@ export function effectiveSettings(env = process.env) {
     budget_usd_month: budget === undefined || budget === '' || !Number.isFinite(Number(budget)) ? null : Number(budget),
     autorun: env.TEAMIT_AUTORUN !== '0',
     billing: ['subscription', 'api'].includes(String(env.TEAMIT_BILLING ?? '').toLowerCase()) ? String(env.TEAMIT_BILLING).toLowerCase() : 'auto',
+    default_model: env.TEAMIT_DEFAULT_MODEL && env.TEAMIT_DEFAULT_MODEL !== 'auto' ? env.TEAMIT_DEFAULT_MODEL : null,
+    chat_model: env.TEAMIT_CHAT_MODEL || null,
   };
 }
 

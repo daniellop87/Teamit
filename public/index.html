@@ -463,6 +463,7 @@
             <span class="chip-info" id="chatProject"></span>
             <button class="secondary" id="chatToggle" type="button">Conversaciones</button>
           </div>
+          <div class="chat-demo" id="chatLogin" hidden><b>Claude Code no tiene la sesión iniciada en este equipo:</b> hasta que entres, el IT Manager y los agentes no pueden trabajar. <span id="chatLoginAct"></span></div>
           <div class="chat-demo" id="chatDemo" hidden><b>Modo demostración:</b> respuestas de ejemplo. Para que el IT Manager razone de verdad hacen falta agentes reales. <a href="#/entorno" class="admin-only">Activarlos</a></div>
           <div id="chatMessages" role="log" aria-live="polite"></div>
           <form class="chat-composer" id="chatForm">
@@ -1030,10 +1031,10 @@ const MODEL_CHOICES = [
   ['other', 'Otro modelo (escribe su identificador)'],
 ];
 const modelChoice = (a) => (a.model_mode !== 'fixed' || !a.model ? 'auto' : ['haiku', 'sonnet', 'opus'].includes(a.model) ? a.model : 'other');
-const modelLabel = (a) => (a.model_mode === 'fixed' && a.model ? a.model : 'automático');
+const modelLabel = (a) => (a.model_mode === 'fixed' && a.model ? a.model : 'el de por defecto (Ajustes)');
 const tuningValues = (a) => ({ model_choice: modelChoice(a), model: modelChoice(a) === 'other' ? a.model : '' });
 const tuningFields = [
-  { name: 'model_choice', label: 'Modelo de IA', type: 'select', options: MODEL_CHOICES, hint: 'En automático, Teamit elige según la dificultad de cada tarea y aprende de tus valoraciones: si un modelo más ligero acierta, lo usa; si falla, sube. Fijar uno vale también para sus conversaciones.' },
+  { name: 'model_choice', label: 'Modelo de IA', type: 'select', options: MODEL_CHOICES.map(([v, t]) => [v, v === 'auto' ? 'El de por defecto de Teamit (se elige en Ajustes)' : t]), hint: 'Por defecto usa el modelo que se elige en Ajustes; en automático, Teamit elige según la dificultad de cada tarea y aprende de tus valoraciones. Fijar uno aquí vale para este agente, también en sus conversaciones.' },
   { name: 'model', label: 'Identificador del modelo (solo con «Otro modelo»)', hint: 'El nombre que acepta Claude Code con --model.' },
   { name: 'effort', label: 'Esfuerzo', type: 'select', options: EFFORT_OPTS },
   { name: 'budget_usd_month', label: 'Presupuesto mensual (USD, vacío = sin límite)', hint: 'Solo con pago por uso; con suscripción no se aplica. Cuenta también lo que gasten sus subagentes.' },
@@ -1156,7 +1157,7 @@ async function renderSystem() {
   const billingNote = el('div', { class: 'muted', style: 'margin:6px 0 0' });
   const paintBilling = () => {
     budgetBox.hidden = subscription();
-    const auth = b.auth && b.auth.logged_in === false ? ' Claude Code no tiene la sesión iniciada: abre una terminal, ejecuta «claude» y entra con /login.' : '';
+    const auth = b.auth && b.auth.logged_in === false ? ' Claude Code no tiene la sesión iniciada en este equipo.' : '';
     billingNote.style.color = auth ? 'var(--bad)' : '';
     billingNote.textContent = (subscription()
       ? 'Con suscripción no se ponen topes en dólares: lo que cuenta es el uso de tu plan, que vigila Claude Code. Si se agota, el equipo espera a que se renueve.'
@@ -1165,14 +1166,31 @@ async function renderSystem() {
   };
   billing.addEventListener('change', paintBilling); paintBilling();
   const auto = el('input', { type: 'checkbox', checked: s.settings.autorun, disabled: lock('autorun'), style: 'width:auto' });
+  // Modelos de IA: el de los agentes que no tienen uno propio y el del chat. Cada agente puede fijar el suyo al editarlo.
+  const modelPicker = (key, label, help, autoText) => {
+    const cur = s.settings[key] || 'auto';
+    const known = ['auto', 'haiku', 'sonnet', 'opus'].includes(cur);
+    const sel = el('select', { disabled: lock(key), ariaLabel: label },
+      ...MODEL_CHOICES.map(([v, t]) => el('option', { value: v, selected: known ? cur === v : v === 'other' }, v === 'auto' ? autoText : t)));
+    const custom = el('input', { placeholder: 'Ej.: claude-sonnet-5-5', value: known ? '' : cur, disabled: lock(key), ariaLabel: label + ': identificador' });
+    const paint = () => { custom.hidden = sel.value !== 'other'; };
+    sel.addEventListener('change', paint); paint();
+    return { box: el('label', {}, el('b', {}, label), el('div', { class: 'muted', style: 'margin:2px 0 6px' }, help), sel, custom),
+      value: () => (sel.value === 'other' ? custom.value.trim() || null : sel.value === 'auto' ? null : sel.value) };
+  };
+  const defModel = modelPicker('default_model', 'Modelo de IA por defecto de los agentes', 'Lo usan los agentes que no tienen un modelo propio (en Equipo → abre un agente → Editar agente puedes fijar uno distinto para cada uno).', 'Automático (recomendado): el más ligero que resuelve bien cada tarea, y sube solo cuando hace falta');
+  const chatModel = modelPicker('chat_model', 'Modelo de IA del chat', 'El que usa el IT Manager para contestarte en el chat.', 'El mismo que el IT Manager');
   const lockedNote = s.locked.length && s.can_save ? el('p', { class: 'muted', style: 'margin:0' }, 'Lo que aparece desactivado está fijado al arrancar con una variable de entorno.') : null;
   $('#appSettings').replaceChildren(
     el('div', {}, el('b', {}, 'Agentes'), el('div', { style: 'display:grid;gap:8px;margin-top:6px' },
       choice('mock', 'Demostración', 'Respuestas de ejemplo para ver cómo funciona. No gasta nada.'),
       choice('claude', 'Reales, con Claude Code', 'Los agentes razonan y trabajan de verdad con la sesión de Claude Code de este equipo.')),
       el('p', { class: 'muted', style: 'margin:6px 0 0' + (c && !c.found ? ';color:var(--bad)' : '') }, claudeLine)),
-    el('div', {}, el('label', {}, el('b', {}, 'Cómo usas Claude'), el('div', { style: 'margin-top:6px' }, billing)), billingNote, ...(b.mode === 'subscription' ? [planUsage(b)] : [])),
+    el('div', {}, el('label', {}, el('b', {}, 'Cómo usas Claude'), el('div', { style: 'margin-top:6px' }, billing)), billingNote,
+      ...(b.auth && b.auth.logged_in === false ? [el('div', { style: 'margin-top:6px' }, claudeLoginControl(() => renderSystem()))] : []),
+      ...(b.mode === 'subscription' ? [planUsage(b)] : [])),
     budgetBox,
+    el('div', { style: 'display:grid;gap:12px' }, defModel.box, chatModel.box),
     el('label', { style: 'display:flex;gap:8px;align-items:center' }, auto, el('span', {}, 'Los agentes empiezan solos los tickets que tienen pendientes')),
     ...(lockedNote ? [lockedNote] : []),
     el('div', { class: 'row' },
@@ -1182,6 +1200,8 @@ async function renderSystem() {
         if (!lock('budget_usd_month')) body.budget_usd_month = budget.value === '' ? null : Number(budget.value);
         if (!lock('autorun')) body.autorun = auto.checked;
         if (!lock('billing')) body.billing = billing.value;
+        if (!lock('default_model')) body.default_model = defModel.value();
+        if (!lock('chat_model')) body.chat_model = chatModel.value();
         if (!subscription() && body.runtime === 'claude' && s.settings.runtime !== 'claude' && body.budget_usd_month == null && !confirm('Vas a activar los agentes reales con pago por uso y sin presupuesto mensual: trabajarán (y gastarán) sin límite. ¿Continuar?')) return;
         saveSystem(body);
       } }, s.supervised ? 'Guardar y reiniciar' : 'Guardar')] : []),
@@ -2000,6 +2020,40 @@ $('#newReview').addEventListener('submit', async (e) => {
 });
 
 // ---- Estructura del panel: vistas, cajones laterales, avisos e inicio
+// Iniciar sesión en Claude Code desde Teamit. `claude` + /login no sirve cuando hay una sesión caducada guardada
+// (arranca sin ofrecer entrar): Teamit abre una ventana con `claude auth login`, que siempre lleva al navegador.
+async function claudeLoggedIn() {
+  const s = await api('system', { headers: { 'x-fresh': '1' } });
+  return !!(s.billing && s.billing.auth && s.billing.auth.logged_in);
+}
+function claudeLoginControl(onDone) {
+  const manual = el('code', {}, 'claude auth login');
+  if (!me || me.role !== 'admin') return el('span', {}, 'Pide a un administrador que inicie sesión, o ejecuta ', manual, ' en una terminal de este equipo.');
+  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+  const note = el('span', { class: 'muted', style: 'margin-left:6px' });
+  const check = el('button', { class: 'secondary', onclick: async () => {
+    check.disabled = true;
+    try {
+      if (await claudeLoggedIn()) { toast('Claude Code ya tiene la sesión iniciada', 'ok'); onDone && onDone(); }
+      else note.textContent = 'Todavía no hay sesión. Termina de entrar en el navegador (y, si te lo pide, pega el código en la ventana).';
+    } catch (e) { toast(e.message, 'bad'); } finally { check.disabled = false; }
+  } }, 'Ya he entrado: comprobar');
+  if (!local) return el('span', {}, 'Ejecuta ', manual, ' en una terminal del equipo donde está instalado Teamit y después ', check);
+  const go = el('button', { onclick: async () => {
+    go.disabled = true;
+    try {
+      await api('system/claude-login', { method: 'POST' });
+      note.textContent = 'Se ha abierto una ventana y tu navegador: entra con tu cuenta de Claude y, si te lo pide, pega el código en esa ventana. Esto se actualiza solo.';
+      for (let i = 0; i < 60; i++) { // hasta 5 minutos
+        await new Promise((r) => setTimeout(r, 5000));
+        if (!note.isConnected) return;
+        if (await claudeLoggedIn().catch(() => false)) { toast('Sesión de Claude Code iniciada: los agentes ya pueden trabajar', 'ok'); onDone && onDone(); return; }
+      }
+      note.textContent = 'No he visto la sesión iniciada. Si ya has entrado, pulsa «Ya he entrado: comprobar».';
+    } catch (e) { toast(e.message, 'bad'); note.textContent = 'Si no se abre, ejecuta «claude auth login» en una terminal.'; } finally { go.disabled = false; }
+  } }, 'Iniciar sesión en Claude');
+  return el('span', {}, go, ' ', check, note);
+}
 function toast(msg, kind = '') {
   const t = $('#toast'); t.textContent = msg; t.className = 'show ' + kind;
   clearTimeout(toast.timer); toast.timer = setTimeout(() => { t.className = ''; }, kind === 'bad' ? 6000 : 3000);
@@ -2283,6 +2337,8 @@ function mcpCard(c) {
     c.native ? el('small', { class: 'muted' }, c.tools.filter((t) => t.policy !== 'off').length + ' de ' + c.tools.length + ' herramientas en uso') :
     c.last_discovery ? el('small', { class: 'muted' }, c.last_discovery.ok ? c.last_discovery.tools + ' herramientas · ' + new Date(c.last_discovery.at).toLocaleString() : 'Falló: ' + c.last_discovery.error) : el('small', { class: 'muted' }, 'Arranca la herramienta en este equipo para ver qué ofrece.')));
   if (c.last_discovery && !c.last_discovery.ok) nodes.push(el('div', { class: 'err' }, c.last_discovery.error));
+  // Lo que dijo el propio conector al arrancar: suele explicar por qué ofrece menos herramientas (credencial caducada, sin red…).
+  if (c.last_discovery && c.last_discovery.log) nodes.push(el('details', {}, el('summary', { class: 'muted' }, 'Lo que dijo el conector al arrancar'), el('pre', { class: 'mcp-cmd', style: 'white-space:pre-wrap' }, c.last_discovery.log)));
 
   if (c.tools.length) {
     nodes.push(el('div', {}, el('strong', {}, (c.native ? '' : '2. ') + 'Elige qué pueden hacer los agentes con cada herramienta'),
@@ -2685,6 +2741,8 @@ function pollChat() {
 async function enterChat() {
   chat.info = await api('chat/info' + (projects.some((p) => p.id === projectId) ? '?project_id=' + encodeURIComponent(projectId) : '')).catch(() => ({ demo: false, manager: null, connectors: [] }));
   $('#chatDemo').hidden = !chat.info.demo;
+  $('#chatLogin').hidden = !chat.info.login_needed;
+  if (chat.info.login_needed) $('#chatLoginAct').replaceChildren(claudeLoginControl(() => enterChat()));
   $('#chatInput').placeholder = window.innerWidth <= 900 ? 'Escribe lo que necesitas…' : 'Escribe lo que necesitas, p. ej. «Quiero montar un servidor de ficheros»';
   await refreshChatList().catch(() => {});
   renderChat();

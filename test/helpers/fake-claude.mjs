@@ -12,7 +12,7 @@ if (args.includes('--version')) { console.log('9.9.9 (Claude Code de pruebas)');
 const cfgFile = join(dirname(fileURLToPath(import.meta.url)), 'fake-claude.json');
 const cfg = existsSync(cfgFile) ? JSON.parse(readFileSync(cfgFile, 'utf8')) : {};
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
-const seen = { args, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(TMCP_|TEAMIT_|FAKE_)/.test(k))), cwd: process.cwd() };
+const seen = { args, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(TMCP_|TEAMIT_|FAKE_|MCP_)/.test(k))), cwd: process.cwd() };
 const result = { type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(seen), total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } };
 
 const fmt = args[args.indexOf('--output-format') + 1];

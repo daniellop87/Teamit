@@ -130,7 +130,7 @@ if (runtimeName === 'claude' && sandboxCfg.mode === 'none') {
   // Con qué cuenta está Claude Code: si es una suscripción, Teamit se guía por el uso del plan y no por dólares.
   probeAuth().then((a) => {
     if (!a.ok) return;
-    if (!a.logged_in) console.warn('AVISO: Claude Code no tiene la sesion iniciada en este equipo. Abre una terminal, ejecuta "claude" y entra con /login: hasta entonces los agentes no pueden trabajar.');
+    if (!a.logged_in) console.warn('AVISO: Claude Code no tiene la sesion iniciada en este equipo: pulsa "Iniciar sesion en Claude" en el chat o en Ajustes (o ejecuta "claude auth login" en una terminal). Hasta entonces los agentes no pueden trabajar.');
     else console.log(`Uso de Claude: ${billingMode() === 'subscription' ? `suscripcion${a.plan ? ` (${a.plan})` : ''}: sin topes en dolares, manda el uso del plan` : 'pago por uso (API): mandan los presupuestos en dolares'}.`);
   });
 }
