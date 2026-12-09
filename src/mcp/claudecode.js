@@ -70,7 +70,10 @@ export function discoverAccount({ bin = claudeCommand(), cwd, env = process.env,
     if (cwd) mkdirSync(cwd, { recursive: true });
     let child;
     try {
-      child = spawn(bin.file, [...bin.args, '-p', 'ok', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'plan', '--tools', ''], { cwd, env: agentEnv(env), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      // MCP_CONNECTION_NONBLOCKING=false: que Claude Code espere a conectar los conectores (los de claude.ai tardan unos
+      // segundos) antes de informar. Si no, salen «pending» y sin herramientas, y parecía que Microsoft 365 no existía.
+      const childEnv = { ...agentEnv(env), MCP_CONNECTION_NONBLOCKING: 'false' };
+      child = spawn(bin.file, [...bin.args, '-p', 'ok', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'plan', '--tools', ''], { cwd, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     } catch (err) {
       reject(new Error(`No se pudo arrancar Claude Code: ${err.message}`));
       return;
