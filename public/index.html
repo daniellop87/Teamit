@@ -8,32 +8,53 @@
 <link rel="alternate icon" href="/favicon.ico">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#e8590c">
+<script>
+  // Tema antes de pintar nada (sin destello): claro, oscuro o el del sistema.
+  (function () { try { var t = localStorage.getItem('teamit-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {} })();
+</script>
 <style>
+  /* Tema claro (por defecto) */
   :root {
-    --bg: #f6f6f7; --panel: #fff; --text: #1b1d22; --muted: #6b7079; --line: #e7e8eb; --soft: #f1f2f4;
-    --accent: #e8590c; --accent-soft: #fdeee5; --ok: #2b8a3e; --warn: #b7791f; --bad: #c92a2a; --info: #3b82c4;
-    --radius: 10px; --shadow: 0 1px 2px rgba(16, 24, 40, .05);
+    color-scheme: light;
+    --bg: #fafafa; --panel: #ffffff; --text: #18181b; --muted: #71717a; --line: #ececef; --soft: #f4f4f5; --hover: #f7f7f8;
+    --accent: #e8590c; --accent-soft: #fff1e8; --accent-text: #c2410c; --ok: #15803d; --warn: #b45309; --bad: #dc2626; --info: #2563eb;
+    --radius: 12px; --shadow: 0 1px 2px rgba(24, 24, 27, .04), 0 1px 3px rgba(24, 24, 27, .03); --shadow-lg: 0 12px 32px rgba(24, 24, 27, .10), 0 2px 6px rgba(24, 24, 27, .05);
+    --ring: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  /* Tema oscuro: elegido a mano, o el del sistema si no se ha elegido nada */
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0c0c0e; --panel: #141417; --text: #ededf0; --muted: #9d9da7; --line: #26262c; --soft: #1d1d22; --hover: #19191d;
+    --accent-soft: #2b180c; --accent-text: #fb923c; --ok: #4ade80; --warn: #fbbf24; --bad: #f87171; --info: #60a5fa;
+    --shadow: none; --shadow-lg: 0 16px 40px rgba(0, 0, 0, .5);
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #121419; --panel: #1a1d24; --text: #e8eaef; --muted: #9aa1ad; --line: #2a2e37; --soft: #22262e; --accent-soft: #3a2417; --shadow: none; }
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --bg: #0c0c0e; --panel: #141417; --text: #ededf0; --muted: #9d9da7; --line: #26262c; --soft: #1d1d22; --hover: #19191d;
+      --accent-soft: #2b180c; --accent-text: #fb923c; --ok: #4ade80; --warn: #fbbf24; --bad: #f87171; --info: #60a5fa;
+      --shadow: none; --shadow-lg: 0 16px 40px rgba(0, 0, 0, .5);
+    }
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   html, body { height: 100%; }
-  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+  body { margin: 0; font: 14px/1.55 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif; letter-spacing: -.003em; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
   a { color: var(--accent); }
-  h1 { font-size: 22px; margin: 0 0 4px; font-weight: 650; letter-spacing: -.01em; }
+  h1 { font-size: 24px; margin: 0 0 6px; font-weight: 650; letter-spacing: -.022em; }
   h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; }
   h3 { font-size: 14px; margin: 16px 0 8px; font-weight: 600; }
   small, .muted { color: var(--muted); }
 
   /* Controles */
   input, select, textarea, button { font: inherit; color: var(--text); }
-  input, select, textarea { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); min-width: 0; }
-  input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+  input, select, textarea { padding: 8px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); min-width: 0; transition: border-color .15s, box-shadow .15s; }
+  input:hover, select:hover, textarea:hover { border-color: color-mix(in srgb, var(--muted) 35%, var(--line)); }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: var(--ring); }
   textarea { width: 100%; min-height: 80px; resize: vertical; }
-  button { cursor: pointer; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent); color: #fff; font-weight: 550; }
-  button:hover { filter: brightness(.96); }
+  button { cursor: pointer; padding: 8px 14px; border-radius: 9px; border: 1px solid var(--accent); background: var(--accent); color: #fff; font-weight: 550; transition: background-color .15s, border-color .15s, filter .15s, box-shadow .15s; }
+  button:hover { filter: brightness(.95); }
+  button:focus-visible, a:focus-visible, summary:focus-visible { outline: none; box-shadow: var(--ring); }
   button:disabled { opacity: .6; cursor: default; }
   button.secondary { background: var(--panel); color: var(--text); border-color: var(--line); font-weight: 500; }
   button.secondary:hover { background: var(--soft); filter: none; }
@@ -44,9 +65,9 @@
   code { background: var(--soft); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
 
   /* Barra superior */
-  .topbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 10px; padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .topbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 10px; padding: 10px 20px; background: color-mix(in srgb, var(--panel) 82%, transparent); backdrop-filter: saturate(1.6) blur(12px); border-bottom: 1px solid var(--line); }
   .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; margin-right: 12px; }
-  .logo { width: 26px; height: 26px; border-radius: 7px; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 14px; }
+  .logo { width: 26px; height: 26px; border-radius: 8px; background: linear-gradient(135deg, #f97316, var(--accent)); color: #fff; display: grid; place-items: center; font-size: 14px; }
   .project-pick { color: var(--muted); font-size: 13px; }
   .project-pick select { font-weight: 600; color: var(--text); max-width: 240px; }
   .spacer { flex: 1; }
@@ -54,24 +75,24 @@
   .usermenu > summary { list-style: none; color: var(--text); padding: 6px 10px; border-radius: 8px; }
   .usermenu > summary::-webkit-details-marker { display: none; }
   .usermenu > summary:hover { background: var(--soft); }
-  .usermenu .menu { position: absolute; right: 0; top: 40px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px; display: grid; min-width: 200px; box-shadow: 0 8px 24px rgba(0,0,0,.12); }
+  .usermenu .menu { position: absolute; right: 0; top: 40px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px; display: grid; min-width: 220px; box-shadow: var(--shadow-lg); }
   .usermenu .menu button { text-align: left; }
 
   /* Estructura */
   .shell { display: grid; grid-template-columns: 220px 1fr; min-height: calc(100vh - 53px); }
-  .sidenav { border-right: 1px solid var(--line); padding: 16px 10px; position: sticky; top: 53px; height: calc(100vh - 53px); overflow-y: auto; background: var(--panel); }
+  .sidenav { border-right: 1px solid var(--line); padding: 18px 12px; position: sticky; top: 53px; height: calc(100vh - 53px); overflow-y: auto; background: var(--panel); }
   .navgroup { margin-bottom: 18px; display: grid; gap: 2px; }
-  .navgroup > span { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 0 10px 4px; }
-  .sidenav a { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; border-radius: 8px; color: var(--text); text-decoration: none; }
-  .sidenav a:hover { background: var(--soft); }
-  .sidenav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .navgroup > span { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); padding: 0 10px 6px; opacity: .85; }
+  .sidenav a { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; border-radius: 8px; color: color-mix(in srgb, var(--text) 80%, var(--muted)); text-decoration: none; transition: background-color .12s, color .12s; }
+  .sidenav a:hover { background: var(--soft); color: var(--text); }
+  .sidenav a.active { background: var(--soft); color: var(--text); font-weight: 600; box-shadow: inset 2px 0 0 var(--accent); }
   .count { background: var(--accent); color: #fff; border-radius: 10px; font-size: 11px; padding: 0 7px; font-weight: 600; }
   .count:empty { display: none; }
-  .content { padding: 28px 32px 60px; max-width: 1180px; width: 100%; min-width: 0; overflow-x: clip; }
+  .content { padding: 32px 40px 64px; max-width: 1200px; width: 100%; min-width: 0; overflow-x: clip; }
   .view[hidden] { display: none !important; }
-  .view-head { margin-bottom: 18px; }
+  .view-head { margin-bottom: 22px; }
   .view-head p { margin: 0; color: var(--muted); max-width: 720px; }
-  section { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; box-shadow: var(--shadow); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; box-shadow: var(--shadow); }
   section + section, .view > * + section { margin-top: 16px; }
   .notice { border-color: var(--warn); background: var(--panel); margin-bottom: 16px; }
   @media (max-width: 900px) {
@@ -224,8 +245,8 @@
   .lab-script { font-family: ui-monospace, Consolas, monospace; font-size: 12px; min-height: 200px; white-space: pre; }
 
   /* Dialogo del editor */
-  dialog { border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; box-shadow: 0 20px 50px rgba(0,0,0,.2); }
-  dialog::backdrop { background: rgba(10, 12, 16, .35); }
+  dialog { border: 1px solid var(--line); border-radius: 16px; padding: 24px; box-shadow: var(--shadow-lg); }
+  dialog::backdrop { background: rgba(10, 12, 16, .4); backdrop-filter: blur(2px); }
 
   /* Evaluacion de disenos */
   .rv-form { display: grid; gap: 10px; margin: 14px 0 4px; }
@@ -369,6 +390,128 @@
   .switch { position: relative; width: 46px; height: 26px; flex: none; border-radius: 999px; border: 0; background: var(--line); cursor: pointer; padding: 0; transition: background .15s; }
   .switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: left .15s; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
   .switch[aria-checked="true"] { background: var(--warn); } .switch[aria-checked="true"]::after { left: 23px; }
+  .switch:disabled { opacity: .45; cursor: not-allowed; }
+
+  /* Botones secundarios: pequeños, de icono, de enlace y de peligro */
+  button.sm, select.sm, input.sm { padding: 5px 10px; font-size: 13px; border-radius: 8px; }
+  button.danger { background: transparent; color: var(--bad); border-color: color-mix(in srgb, var(--bad) 35%, var(--line)); font-weight: 500; }
+  button.danger:hover { background: color-mix(in srgb, var(--bad) 8%, var(--panel)); filter: none; }
+  .link-btn { background: none; border: 0; padding: 0; color: var(--accent-text); font-weight: 600; font-size: 13px; }
+  .link-btn:hover { text-decoration: underline; filter: none; }
+  .icon-btn { width: 34px; height: 34px; padding: 0; display: grid; place-items: center; font-size: 16px; line-height: 1; background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 9px; }
+  .icon-btn:hover { background: var(--soft); color: var(--text); filter: none; }
+
+  /* Cabecera de página con acción principal */
+  .page-head { display: flex; gap: 20px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; margin-bottom: 22px; }
+  .page-head > div:first-child { flex: 1; min-width: 280px; }
+  .page-head p { color: var(--muted); margin: 0; max-width: 680px; }
+  .add-menu { position: relative; }
+  .add-menu > summary { list-style: none; cursor: pointer; }
+  .add-menu > summary::-webkit-details-marker { display: none; }
+  .btn-primary { display: inline-flex; align-items: center; gap: 6px; padding: 9px 16px; border-radius: 10px; background: var(--accent); color: #fff; font-weight: 600; user-select: none; box-shadow: 0 1px 2px rgba(232, 89, 12, .25); }
+  .btn-primary:hover { filter: brightness(.95); }
+  .add-menu .menu { position: absolute; right: 0; top: calc(100% + 8px); z-index: 30; width: 320px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 6px; box-shadow: var(--shadow-lg); display: grid; gap: 2px; }
+  .menu-item { display: grid; gap: 2px; text-align: left; background: transparent; color: var(--text); border: 0; padding: 10px 12px; border-radius: 10px; font-weight: 500; }
+  .menu-item:hover { background: var(--soft); filter: none; }
+  .menu-item small { color: var(--muted); font-weight: 400; }
+
+  /* Cifras de un vistazo (también filtran) */
+  .stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .stat { display: grid; gap: 2px; text-align: left; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-weight: 400; box-shadow: var(--shadow); }
+  button.stat:hover { border-color: color-mix(in srgb, var(--muted) 40%, var(--line)); filter: none; }
+  .stat.on:not(:first-child) { border-color: var(--accent); box-shadow: var(--ring); }
+  .stat b { font-size: 22px; font-weight: 650; letter-spacing: -.02em; line-height: 1.2; }
+  .stat span { color: var(--muted); font-size: 13px; }
+  .stat.attn b { color: var(--warn); }
+  @media (max-width: 760px) { .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+  .switch-card { display: flex; gap: 16px; align-items: center; border: 1px solid var(--line); border-radius: 14px; padding: 14px 18px; margin-bottom: 18px; background: var(--panel); box-shadow: var(--shadow); }
+  .switch-card .grow { flex: 1; } .switch-card small { color: var(--muted); display: block; margin-top: 2px; }
+  .switch-card.on { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); background: color-mix(in srgb, var(--warn) 7%, var(--panel)); }
+
+  /* Barra de búsqueda y filtros */
+  .toolbar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .search { flex: 1; min-width: 220px; padding-left: 34px; background: var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' viewBox='0 0 24 24'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") no-repeat 11px center; }
+  .search.sm { flex: 0 1 220px; min-width: 160px; padding-left: 30px; background-position: 9px center; }
+  .segmented { display: inline-flex; padding: 3px; gap: 2px; border-radius: 10px; background: var(--soft); border: 1px solid var(--line); }
+  .segmented button { background: transparent; border: 0; color: var(--muted); padding: 5px 12px; border-radius: 7px; font-weight: 500; font-size: 13px; }
+  .segmented button:hover { color: var(--text); filter: none; }
+  .segmented button[aria-pressed="true"] { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); font-weight: 600; }
+  .segmented.sm button { padding: 4px 10px; font-size: 12px; }
+  .segmented .opt-allow[aria-pressed="true"] { color: var(--ok); }
+  .segmented .opt-approve[aria-pressed="true"] { color: var(--warn); }
+
+  .bulk-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 12px; margin-bottom: 8px; border-radius: 12px; }
+  .bulk-bar.picked { background: var(--accent-soft); }
+  .bulk-bar select { width: auto; max-width: 100%; }
+  .bulk-bar .grow { flex: 1; }
+  .mcp-pick { display: flex; gap: 8px; align-items: center; font-weight: 500; font-size: 13px; } .mcp-pick input { width: auto; }
+
+  /* Lista de integraciones */
+  .int-list { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: var(--shadow); overflow: hidden; }
+  .int-list.empty-state { border-style: dashed; box-shadow: none; }
+  .int-item + .int-item { border-top: 1px solid var(--line); }
+  .int-row { display: grid; grid-template-columns: auto 38px minmax(0, 1fr) 170px auto 18px; gap: 14px; align-items: center; padding: 14px 18px; cursor: pointer; transition: background-color .12s; outline: none; }
+  .int-row:hover, .int-row:focus-visible { background: var(--hover); }
+  .int-row input[type=checkbox] { width: auto; margin: 0; }
+  .int-row .switch[aria-checked="true"] { background: var(--ok); }
+  .int-ico { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; font-weight: 650; font-size: 13px; color: var(--text); background: var(--soft); border: 1px solid var(--line); letter-spacing: .02em; }
+  .int-item.off .int-ico { color: var(--muted); }
+  .int-name { min-width: 0; }
+  .int-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .int-title b { font-size: 14.5px; font-weight: 600; }
+  .int-name > small { display: block; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .int-next { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; font-size: 13px; margin-top: 4px; color: var(--muted); }
+  .int-next.bad > span { color: var(--bad); } .int-next.warn > span { color: var(--warn); }
+  .meter { display: grid; gap: 5px; font-size: 12px; color: var(--muted); }
+  .meter i { display: block; height: 4px; border-radius: 99px; background: var(--soft); overflow: hidden; }
+  .meter i span { display: block; height: 100%; background: var(--ok); border-radius: 99px; }
+  .chev { color: var(--muted); font-size: 18px; transition: transform .15s; text-align: center; }
+  .int-item.open .chev { transform: rotate(90deg); }
+  .int-item.open .int-row { background: var(--hover); }
+  .int-panel { padding: 0 18px 18px 18px; background: var(--hover); }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 0 0 14px; }
+  .tabs button { background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); padding: 8px 12px; font-weight: 500; margin-bottom: -1px; }
+  .tabs button:hover { color: var(--text); filter: none; }
+  .tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+  .int-tabbody { display: grid; gap: 10px; }
+  .tool-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .tool-head .grow { flex: 1; }
+  .preset { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+  .legend { display: flex; gap: 12px; font-size: 13px; color: var(--muted); }
+  .lg::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--line); vertical-align: 1px; }
+  .lg.allow::before { background: var(--ok); } .lg.approve::before { background: var(--warn); }
+  .hint { margin: 0; color: var(--muted); font-size: 13px; }
+  .tool-list { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); max-height: 460px; overflow: auto; }
+  .tool-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 10px 14px; }
+  .tool-row + .tool-row { border-top: 1px solid var(--line); }
+  .tool-name { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .tool-name code { font-size: 13px; font-weight: 600; background: none; padding: 0; }
+  .tool-info small { display: block; color: var(--muted); margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .secret-line { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+  .secret-line .grow { flex: 1; min-width: 180px; } .secret-line small { display: block; color: var(--muted); }
+  .secret-line input { flex: 1; min-width: 200px; max-width: 340px; }
+  .secret-line.missing { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+  .secret-ok, .secret-miss { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; flex: none; }
+  .secret-ok { background: color-mix(in srgb, var(--ok) 15%, var(--panel)); color: var(--ok); }
+  .secret-miss { background: color-mix(in srgb, var(--warn) 18%, var(--panel)); color: var(--warn); }
+  .facts { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 8px 16px; margin: 0; font-size: 13px; }
+  .facts dt { color: var(--muted); } .facts dd { margin: 0; min-width: 0; }
+  details.log summary { color: var(--muted); cursor: pointer; font-size: 13px; }
+  .empty-box { padding: 22px; border: 1px dashed var(--line); border-radius: 12px; text-align: center; color: var(--muted); background: var(--panel); }
+  .empty-hero { display: grid; justify-items: center; gap: 6px; padding: 48px 20px; text-align: center; }
+  .empty-hero p { color: var(--muted); margin: 0 0 10px; max-width: 420px; }
+  .empty-ico { width: 48px; height: 48px; border-radius: 14px; display: grid; place-items: center; font-size: 22px; background: var(--accent-soft); color: var(--accent); margin-bottom: 6px; }
+  .import-panel { border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; margin-bottom: 16px; background: var(--panel); box-shadow: var(--shadow); display: grid; gap: 4px; }
+  .import-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+  .more-block { margin-top: 28px; }
+  .more-block > summary { cursor: pointer; color: var(--muted); font-weight: 500; padding: 6px 0; }
+  .more-block > section { margin-top: 12px; }
+  @media (max-width: 760px) {
+    .int-row { grid-template-columns: auto 34px minmax(0, 1fr) auto; }
+    .int-row .meter, .int-row .chev { display: none; }
+    .facts { grid-template-columns: 1fr; }
+  }
 </style>
 </head>
 <body>
@@ -379,6 +522,7 @@
     <div class="menu" style="left:0;right:auto"><button class="ghost" id="newProject">Nuevo proyecto</button><button class="ghost" id="editProject">Ajustes del proyecto (miembros, presupuesto…)</button></div>
   </details>
   <div class="spacer"></div>
+  <button class="icon-btn" id="themeBtn" type="button" title="Tema" aria-label="Cambiar entre tema claro, oscuro o el del sistema"></button>
   <details class="usermenu"><summary id="who"></summary>
     <div class="menu"><button class="ghost" id="pwBtn">Cambiar contraseña</button><button class="ghost" id="logout">Cerrar sesión</button></div>
   </details>
@@ -669,48 +813,66 @@
 
       <!-- Integraciones -->
       <div class="view" data-view="integraciones" hidden>
-        <div class="view-head"><h1>Integraciones</h1><p>Herramientas a las que se conectan los agentes (Microsoft 365, BookStack…). Las compartidas las ven todos los proyectos; las de proyecto, solo el proyecto elegido.</p></div>
-        <section class="admin-only" id="mcpBox">
-          <h2>Conectores de Claude</h2>
-          <p class="muted" style="margin-top:0">Conecta a tu equipo con tus sistemas (correo, tickets, Microsoft 365, CMDB, BookStack…) usando lo que ya tienes en Claude Desktop y en Claude Code. Todos los agentes los usan mientras trabajan. Tú decides, herramienta a herramienta, cuáles son consultas y cuáles son cambios.</p>
-          <div class="switch-row" id="writeRow">
-            <button class="switch" id="writeSwitch" role="switch" aria-checked="false" aria-label="Los agentes pueden hacer cambios sin pedir aprobación"></button>
+        <div class="page-head">
+          <div><h1>Integraciones</h1><p>Conecta tus sistemas (correo, tickets, Microsoft 365, CMDB, BookStack…) para que el equipo pueda consultarlos y, si tú lo permites, hacer cambios.</p></div>
+          <details class="add-menu admin-only" id="mcpAddMenu">
+            <summary class="btn-primary">+ Añadir integración</summary>
+            <div class="menu">
+              <button type="button" class="menu-item" id="mcpScan"><b>Desde Claude Desktop o Claude Code</b><small>Importa lo que ya usas en este equipo</small></button>
+              <button type="button" class="menu-item" id="mcpAccount"><b>Conectores de tu cuenta de Claude</b><small>Los de claude.ai: Gmail, Drive, Notion…</small></button>
+              <button type="button" class="menu-item" id="mcpAdd"><b>Añadir a mano</b><small>Un servidor MCP con su comando</small></button>
+            </div>
+          </details>
+        </div>
+        <div class="admin-only" id="mcpBox">
+          <div class="stat-grid" id="mcpStats"></div>
+          <div class="switch-card" id="writeRow">
             <div class="grow"><b id="writeTitle">Los agentes piden aprobación antes de cambiar nada</b><small id="writeHelp"></small></div>
+            <button class="switch" id="writeSwitch" role="switch" aria-checked="false" aria-label="Los agentes pueden hacer cambios sin pedir aprobación"></button>
           </div>
-          <div class="row" style="margin-top:0"><button id="mcpScan">Buscar en Claude Desktop y Claude Code</button><button class="secondary" id="mcpAccount">Conectores de mi cuenta de Claude</button><button class="secondary" id="mcpAdd">Añadir a mano</button></div>
+          <div id="mcpBanners"></div>
           <div class="err" id="mcpError"></div>
           <div id="mcpCandidates"></div>
-          <div class="mcp-bulk" id="mcpBulk" hidden>
-            <label class="mcp-pick"><input type="checkbox" id="mcpPickAll" aria-label="Seleccionar todos los conectores"><span id="mcpPickCount">Todos</span></label>
-            <button id="mcpBulkOn" title="Activa los conectores y clasifica sus herramientas: las de consulta las usan solos; las demás quedan como cambio y piden aprobación">Activar todo</button>
-            <button class="secondary" id="mcpBulkOff">Desactivar</button>
-            <select id="mcpBulkPolicy" aria-label="Clasificar todas las herramientas de los conectores elegidos">
-              <option value="">Clasificar sus herramientas…</option>
+          <div class="toolbar">
+            <input type="search" class="search" id="mcpSearch" placeholder="Buscar integración o herramienta…" aria-label="Buscar integración">
+            <div class="segmented" id="mcpFilter" role="group" aria-label="Filtrar"></div>
+          </div>
+          <div class="bulk-bar" id="mcpBulk" hidden>
+            <label class="mcp-pick"><input type="checkbox" id="mcpPickAll" aria-label="Seleccionar todas las integraciones"><span id="mcpPickCount">Todas</span></label>
+            <span class="grow"></span>
+            <small class="muted" id="mcpBulkNote"></small>
+            <button class="secondary sm" id="mcpBulkOn" title="Activa y clasifica sus herramientas: las de consulta las usan solos; las demás piden aprobación">Activar</button>
+            <button class="secondary sm" id="mcpBulkOff">Desactivar</button>
+            <select class="sm" id="mcpBulkPolicy" aria-label="Clasificar todas las herramientas de las integraciones elegidas">
+              <option value="">Clasificar herramientas…</option>
               <option value="recommended">Lo recomendado: consultas solos, el resto pide aprobación</option>
               <option value="approve">Todo como cambio: siempre pide aprobación</option>
               <option value="off">No usar ninguna</option>
             </select>
-            <small class="muted" id="mcpBulkNote"></small>
           </div>
-          <div id="mcpList"></div>
-        </section>
-        <section>
-          <h2>Conectores</h2>
-          <div id="connectors"></div>
-          <form class="new admin-only" id="newConnector" style="grid-template-columns:1fr 1fr 1fr 1fr auto;margin-top:10px">
-            <input name="name" placeholder="Nombre (p. ej. BookStack)" required maxlength="100">
-            <input name="type" placeholder="Tipo (m365, bookstack…)" required maxlength="50">
-            <select name="scope"><option value="shared">Compartido (todos los proyectos)</option><option value="project">Solo este proyecto</option></select>
-            <input name="secret_env" placeholder="Variable del secreto (opcional)" pattern="[A-Z][A-Z0-9_]*">
-            <button>Añadir</button>
-          </form>
-          <p class="muted">El secreto es el <i>nombre</i> de una variable de entorno, nunca el valor.</p>
-        </section>
-        <section>
-          <h2>Solicitudes de mejora</h2>
-          <p class="muted" style="margin-top:0">Lo que los expertos detectan sobre cada herramienta conectada. Si el conector tiene <code>config.improvements_webhook</code>, se envía ahí automáticamente.</p>
-          <div id="improvements"></div>
-        </section>
+          <div id="mcpList" class="int-list"></div>
+        </div>
+        <details class="more-block">
+          <summary>Otros conectores y solicitudes de mejora</summary>
+          <section>
+            <h2>Conectores sin herramientas</h2>
+            <p class="muted" style="margin-top:0">Sistemas que los agentes conocen solo por su nombre y una credencial (sin herramientas MCP). Las compartidas las ven todos los proyectos; las de proyecto, solo el proyecto elegido.</p>
+            <div id="connectors"></div>
+            <form class="new admin-only" id="newConnector" style="grid-template-columns:1fr 1fr 1fr 1fr auto;margin-top:10px">
+              <input name="name" placeholder="Nombre (p. ej. BookStack)" required maxlength="100">
+              <input name="type" placeholder="Tipo (m365, bookstack…)" required maxlength="50">
+              <select name="scope"><option value="shared">Compartido (todos los proyectos)</option><option value="project">Solo este proyecto</option></select>
+              <input name="secret_env" placeholder="Variable del secreto (opcional)" pattern="[A-Z][A-Z0-9_]*">
+              <button>Añadir</button>
+            </form>
+            <p class="muted">El secreto es el <i>nombre</i> de una variable de entorno, nunca el valor.</p>
+          </section>
+          <section>
+            <h2>Solicitudes de mejora</h2>
+            <p class="muted" style="margin-top:0">Lo que los expertos detectan sobre cada herramienta conectada. Si el conector tiene <code>config.improvements_webhook</code>, se envía ahí automáticamente.</p>
+            <div id="improvements"></div>
+          </section>
+        </details>
       </div>
     </div>
   </div>
@@ -727,10 +889,28 @@ const PRIO = { low: 'Baja', medium: 'Media', high: 'Alta', urgent: 'Urgente' };
 let agents = [], tickets = [], projects = [], connectors = [], improvements = [], projectId = localStorage.getItem('project') || 'general', openId = null;
 
 const $ = (s) => document.querySelector(s);
+// Tema: sistema → claro → oscuro. Se guarda en este navegador.
+const THEMES = { system: ['◐', 'Tema: el del sistema'], light: ['☀', 'Tema: claro'], dark: ['☾', 'Tema: oscuro'] };
+function paintTheme() {
+  let t = 'system'; try { t = localStorage.getItem('teamit-theme') || 'system'; } catch {}
+  if (!THEMES[t]) t = 'system';
+  if (t === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+  const b = document.getElementById('themeBtn'); if (b) { b.textContent = THEMES[t][0]; b.title = THEMES[t][1] + ' (pulsa para cambiar)'; }
+  const dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#0c0c0e' : '#ffffff');
+}
+document.getElementById('themeBtn').addEventListener('click', () => {
+  let t = 'system'; try { t = localStorage.getItem('teamit-theme') || 'system'; } catch {}
+  const nextT = t === 'system' ? 'light' : t === 'light' ? 'dark' : 'system';
+  try { if (nextT === 'system') localStorage.removeItem('teamit-theme'); else localStorage.setItem('teamit-theme', nextT); } catch {}
+  paintTheme(); toast(THEMES[nextT][1]);
+});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', paintTheme);
+paintTheme();
 function el(tag, props = {}, ...kids) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
-    if (k === 'class') n.className = v; else if (k.startsWith('on')) n.addEventListener(k.slice(2), v); else n[k] = v;
+    if (k === 'class') n.className = v; else if (k.startsWith('on')) n.addEventListener(k.slice(2), v); else if (k.includes('-')) n.setAttribute(k, v); else n[k] = v;
   }
   for (const kid of kids) n.append(kid);
   return n;
@@ -2204,12 +2384,22 @@ const LOOKS_READ = /(^|[_-])(search|list|get|read|find|fetch|query|view|show|loo
 const LOOKS_WRITE = /(^|[_-])(create|update|delete|remove|send|write|set|add|modify|move|copy|rename|trash|untrash|post|reply|forward|upload|respond|batch|edit|patch|put|insert|drop|run|execute|exec|start|stop|restart|approve|reject|assign|close|open|archive|merge|share|unshare|certify|uncertify|generate|import|export|sync|reset|enable|disable|invite|kick|ban|pay|buy|order|cancel|schedule)([_-]|$)/i;
 const looksRead = (t) => !t.destructive && (t.read_only || (LOOKS_READ.test(t.name) && !LOOKS_WRITE.test(t.name)));
 const mcpFail = (e) => { $('#mcpError').textContent = e.message; toast(e.message, 'bad'); };
-function mcpStatus(c) {
-  if (c.enabled && c.pinned) return ['Activo', 'ok'];
-  if (c.enabled && !c.pinned) return ['Cambió: hay que revisarlo otra vez', 'bad'];
-  if (c.pinned) return ['Revisado, sin activar', 'warn'];
-  return ['Sin revisar', 'warn'];
+// Estado de una integración y lo siguiente que hay que hacer con ella (lo que la pantalla destaca).
+function mcpState(c) {
+  const missing = c.needs.filter((n) => !n.stored);
+  const used = c.tools.filter((t) => t.policy !== 'off').length;
+  const failed = c.last_discovery && !c.last_discovery.ok;
+  if (c.enabled && !c.pinned) return { label: 'Cambió', kind: 'bad', next: 'Su comando cambió desde que se revisó: vuelve a listar sus herramientas.', act: 'discover' };
+  if (missing.length) return { label: 'Falta credencial', kind: 'warn', next: 'Falta ' + missing.map((n) => n.label).join(', ') + '.', act: 'secrets' };
+  if (failed) return { label: 'No arranca', kind: 'bad', next: 'No arrancó: ' + c.last_discovery.error, act: 'details' };
+  if (!c.native && !c.pinned) return { label: 'Sin revisar', kind: 'warn', next: 'Lista sus herramientas para revisarla.', act: 'discover' };
+  if (!c.enabled) return { label: 'Inactiva', kind: '', next: c.tools.length ? '' : 'Lista sus herramientas para revisarla.', act: null };
+  if (!used) return { label: 'Activa', kind: 'warn', next: 'No usa ninguna herramienta: elige cuáles puede usar el equipo.', act: 'tools' };
+  return { label: 'Activa', kind: 'ok', next: '', act: null };
 }
+// Requiere atención: algo roto, o algo a medias en una integración activa o a la que solo le falta la credencial. Las importadas sin revisar no cuentan.
+const mcpNeedsAttention = (c) => { const st = mcpState(c); return st.kind === 'bad' || (st.kind === 'warn' && (c.enabled || st.act === 'secrets')); };
+const mcpView = { filter: 'all', q: '', open: new Set(), tab: {}, toolQ: {} };
 async function renderMcp() {
   if (!me || me.role !== 'admin') return;
   $('#mcpError').textContent = '';
@@ -2221,38 +2411,75 @@ async function renderMcp() {
   $('#writeRow').classList.toggle('on', mcpAutoWrite);
   $('#writeTitle').textContent = mcpAutoWrite ? 'Los agentes pueden hacer cambios sin pedirte aprobación' : 'Los agentes piden aprobación antes de cambiar nada';
   $('#writeHelp').textContent = mcpAutoWrite
-    ? 'Encendido: usan directamente las herramientas marcadas como «Cambio». Las que borran o destruyen siguen pidiendo aprobación, y las vigilancias nunca cambian nada. Todo lo que hacen queda anotado en el ticket o en la conversación.'
-    : 'Apagado: solo consultan. Cuando hace falta un cambio, lo proponen y lo apruebas tú. Enciéndelo cuando quieras que trabajen solos.';
-  const box = $('#mcpList'); box.replaceChildren();
-  if (!st.enabled) box.append(el('div', { class: 'banner' }, 'Las herramientas MCP están desactivadas en este servidor (TEAMIT_MCP_DISABLED=1).'));
-  if (!st.vault) box.append(el('div', { class: 'banner' }, 'El Vault no está activo: las credenciales de las herramientas no se pueden guardar.'));
-  if (!st.connectors.length) box.append(el('p', { class: 'muted' }, 'Todavía no hay ningún sistema conectado. Pulsa «Buscar en Claude Desktop y Claude Code» para importar lo que ya tienes, o «Conectores de mi cuenta de Claude» para usar los de claude.ai.'));
-  for (const c of st.connectors) box.append(mcpCard(c));
+    ? 'Usan directamente las herramientas marcadas como «Cambio». Las que borran o destruyen siguen pidiendo aprobación, y todo queda anotado.'
+    : 'Solo consultan. Cuando hace falta un cambio, lo proponen y lo apruebas tú.';
   mcpConnectors = st.connectors;
   for (const id of [...mcpPicked]) if (!st.connectors.some((c) => c.id === id)) mcpPicked.delete(id);
+  const banners = [];
+  if (!st.enabled) banners.push(el('div', { class: 'banner' }, 'Las integraciones MCP están desactivadas en este servidor (TEAMIT_MCP_DISABLED=1).'));
+  if (!st.vault) banners.push(el('div', { class: 'banner' }, 'El Vault no está activo: las credenciales de las integraciones no se pueden guardar.'));
+  $('#mcpBanners').replaceChildren(...banners);
+  paintMcpStats();
+  paintMcpList();
   paintMcpBulk();
 }
-// ---- Varios conectores a la vez: sin nada marcado, las acciones valen para todos.
+function paintMcpStats() {
+  const cs = mcpConnectors;
+  const tools = cs.reduce((a, c) => a + c.tools.length, 0), used = cs.reduce((a, c) => a + c.tools.filter((t) => t.policy !== 'off').length, 0);
+  const attn = cs.filter(mcpNeedsAttention).length, on = cs.filter((c) => c.enabled && c.pinned).length;
+  const tile = (value, label, filter, cls = '') => el('button', { type: 'button', class: 'stat ' + cls + (mcpView.filter === filter ? ' on' : ''), onclick: () => { mcpView.filter = mcpView.filter === filter ? 'all' : filter; paintMcpStats(); paintMcpList(); } }, el('b', {}, String(value)), el('span', {}, label));
+  $('#mcpStats').replaceChildren(
+    tile(cs.length, cs.length === 1 ? 'integración' : 'integraciones', 'all'),
+    tile(on, on === 1 ? 'activa' : 'activas', 'on'),
+    tile(attn, attn === 1 ? 'necesita atención' : 'necesitan atención', 'attn', attn ? 'attn' : ''),
+    el('div', { class: 'stat static' }, el('b', {}, used + ' / ' + tools), el('span', {}, 'herramientas en uso')));
+  const seg = (v, t) => el('button', { type: 'button', 'aria-pressed': String(mcpView.filter === v), onclick: () => { mcpView.filter = v; paintMcpStats(); paintMcpList(); } }, t);
+  $('#mcpFilter').replaceChildren(seg('all', 'Todas'), seg('on', 'Activas'), seg('attn', 'Requieren atención'), seg('off', 'Inactivas'));
+  $('#mcpFilter').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b.getAttribute('aria-pressed')));
+}
+function paintMcpList() {
+  const box = $('#mcpList'); box.replaceChildren();
+  const q = mcpView.q.trim().toLowerCase();
+  const list = mcpConnectors.filter((c) => {
+    if (mcpView.filter === 'on' && !(c.enabled && c.pinned)) return false;
+    if (mcpView.filter === 'off' && c.enabled) return false;
+    if (mcpView.filter === 'attn' && !mcpNeedsAttention(c)) return false;
+    if (!q) return true;
+    return [c.name, c.slug, c.description].some((x) => String(x || '').toLowerCase().includes(q)) || c.tools.some((t) => t.name.toLowerCase().includes(q));
+  });
+  if (!mcpConnectors.length) {
+    box.classList.add('empty-state');
+    box.append(el('div', { class: 'empty-hero' }, el('div', { class: 'empty-ico' }, '⌁'), el('b', {}, 'Todavía no hay ninguna integración'),
+      el('p', {}, 'Importa las que ya usas en Claude Desktop o Claude Code, o los conectores de tu cuenta de Claude.'),
+      el('button', { type: 'button', onclick: () => $('#mcpScan').click() }, 'Buscar en este equipo')));
+    return;
+  }
+  box.classList.remove('empty-state');
+  if (!list.length) { box.append(el('div', { class: 'empty', style: 'padding:28px' }, 'Ninguna integración coincide con el filtro.')); return; }
+  for (const c of list) box.append(mcpRow(c));
+}
+// ---- Varias integraciones a la vez: sin nada marcado, las acciones valen para todas.
 let mcpConnectors = [];
 const mcpPicked = new Set();
 function paintMcpBulk() {
   const n = mcpConnectors.length, k = mcpPicked.size;
   $('#mcpBulk').hidden = !n;
+  $('#mcpBulk').classList.toggle('picked', k > 0);
   $('#mcpPickAll').checked = n > 0 && k === n; $('#mcpPickAll').indeterminate = k > 0 && k < n;
-  $('#mcpPickCount').textContent = k ? k + ' de ' + n + ' elegidos' : 'Todos (' + n + ')';
-  $('#mcpBulkOn').textContent = k ? 'Activar los elegidos' : 'Activar todo';
-  $('#mcpBulkOff').textContent = k ? 'Desactivar los elegidos' : 'Desactivar todo';
-  const on = mcpConnectors.filter((c) => c.enabled).length, tools = mcpConnectors.reduce((a, c) => a + c.tools.length, 0), used = mcpConnectors.reduce((a, c) => a + c.tools.filter((t) => t.policy !== 'off').length, 0);
-  $('#mcpBulkNote').textContent = on + ' de ' + n + ' activos · ' + used + ' de ' + tools + ' herramientas en uso';
-  document.querySelectorAll('.mcp-card input[data-pick]').forEach((i) => { i.checked = mcpPicked.has(i.dataset.pick); });
+  $('#mcpPickCount').textContent = k ? k + ' de ' + n + ' seleccionadas' : 'Seleccionar todas';
+  $('#mcpBulkOn').textContent = k ? 'Activar' : 'Activar todas';
+  $('#mcpBulkOff').textContent = k ? 'Desactivar' : 'Desactivar todas';
+  $('#mcpBulkNote').textContent = k ? 'Acciones para las seleccionadas' : 'Sin selección, las acciones valen para todas';
+  document.querySelectorAll('#mcpList input[data-pick]').forEach((i) => { i.checked = mcpPicked.has(i.dataset.pick); });
 }
 $('#mcpPickAll').addEventListener('change', (e) => { mcpPicked.clear(); if (e.target.checked) for (const c of mcpConnectors) mcpPicked.add(c.id); paintMcpBulk(); });
+$('#mcpSearch').addEventListener('input', (e) => { mcpView.q = e.target.value; paintMcpList(); });
 async function mcpBulk(action, preset) {
   const chosen = mcpPicked.size ? mcpConnectors.filter((c) => mcpPicked.has(c.id)) : mcpConnectors;
   if (!chosen.length) return;
-  const names = chosen.length + (chosen.length === 1 ? ' conector' : ' conectores');
+  const names = chosen.length + (chosen.length === 1 ? ' integración' : ' integraciones');
   const body = { action, ...(mcpPicked.size ? { ids: chosen.map((c) => c.id) } : {}), ...(preset ? { preset } : {}) };
-  if (action === 'disable') { if (!confirm('Se desactivarán ' + names + ': los agentes dejarán de usarlos (su clasificación se conserva). ¿Continuar?')) return; }
+  if (action === 'disable') { if (!confirm('Se desactivarán ' + names + ': los agentes dejarán de usarlas (su clasificación se conserva). ¿Continuar?')) return; }
   else if (preset === 'off') { if (!confirm('Todas las herramientas de ' + names + ' quedarán en «No usar». ¿Continuar?')) return; }
   else if (preset === 'approve') { if (!confirm('Todas las herramientas de ' + names + ' quedarán como «Cambio»: los agentes pedirán aprobación antes de usar cualquiera. ¿Continuar?')) return; }
   else {
@@ -2274,7 +2501,7 @@ async function mcpBulk(action, preset) {
   try {
     const r = await api('mcp/bulk', { method: 'POST', body });
     const bad = r.results.filter((x) => !x.ok);
-    toast(action === 'disable' ? r.done + ' desactivados' : action === 'activate' ? r.done + ' activados' + (bad.length ? ', ' + bad.length + ' con problemas' : '') : r.done + ' reclasificados', bad.length ? 'bad' : undefined);
+    toast(action === 'disable' ? r.done + ' desactivadas' : action === 'activate' ? r.done + ' activadas' + (bad.length ? ', ' + bad.length + ' con problemas' : '') : r.done + ' reclasificadas', bad.length ? 'bad' : undefined);
     $('#mcpError').textContent = bad.map((x) => x.name + ': ' + x.error).join(' · ');
     mcpPicked.clear();
   } catch (e) { mcpFail(e); } finally { btns.forEach((x) => { x.disabled = false; }); $('#mcpBulkPolicy').value = ''; await renderMcp(); }
@@ -2282,88 +2509,146 @@ async function mcpBulk(action, preset) {
 $('#mcpBulkOn').addEventListener('click', () => mcpBulk('activate', 'recommended'));
 $('#mcpBulkOff').addEventListener('click', () => mcpBulk('disable'));
 $('#mcpBulkPolicy').addEventListener('change', (e) => { if (e.target.value) mcpBulk('policy', e.target.value); });
-function mcpCard(c) {
-  const [label, kind] = mcpStatus(c);
-  const run = async (btn, fn, busy) => { btn.disabled = true; const t = btn.textContent; btn.textContent = busy; try { await fn(); } catch (e) { mcpFail(e); } finally { btn.disabled = false; btn.textContent = t; await renderMcp(); } };
-  const discover = el('button', { class: 'secondary' }, c.tools.length ? 'Volver a listar herramientas' : '1. Listar herramientas');
-  discover.addEventListener('click', () => run(discover, async () => { const r = await api('mcp/' + c.id + '/discover', { method: 'POST' }); toast(r.changed.length ? 'Cambiaron ' + r.changed.length + ' herramientas: revísalas' : 'Herramientas actualizadas'); }, 'Consultando…'));
-  const toggle = el('button', { class: c.enabled ? 'secondary' : '' }, c.enabled ? 'Desactivar' : c.native ? 'Activar' : '3. Activar');
-  toggle.disabled = !c.enabled && !c.pinned;
-  toggle.addEventListener('click', () => run(toggle, () => api('mcp/' + c.id + '/enable', { method: 'POST', body: { enabled: !c.enabled } }), '…'));
-  const del = el('button', { class: 'ghost', title: 'Quitar esta herramienta' }, 'Quitar');
-  del.addEventListener('click', async () => { if (!confirm('¿Quitar «' + c.name + '»? Sus credenciales del Vault no se borran.')) return; try { await api('connectors/' + c.id, { method: 'DELETE' }); await renderMcp(); } catch (e) { mcpFail(e); } });
 
-  const pick = el('input', { type: 'checkbox', checked: mcpPicked.has(c.id), ariaLabel: 'Elegir ' + c.name, style: 'width:auto' });
+// Una integración: fila compacta (estado, uso, interruptor) que se despliega con sus herramientas, credenciales y detalles.
+function mcpRow(c) {
+  const st = mcpState(c);
+  const open = mcpView.open.has(c.id);
+  const used = c.tools.filter((t) => t.policy !== 'off').length;
+  const run = async (btn, fn, busy) => { btn.disabled = true; const t = btn.textContent; btn.textContent = busy; try { await fn(); } catch (e) { mcpFail(e); } finally { btn.disabled = false; btn.textContent = t; await renderMcp(); } };
+  const openTab = (tab) => { mcpView.open.add(c.id); mcpView.tab[c.id] = tab; paintMcpList(); };
+
+  const pick = el('input', { type: 'checkbox', checked: mcpPicked.has(c.id), ariaLabel: 'Seleccionar ' + c.name, onclick: (e) => e.stopPropagation() });
   pick.dataset.pick = c.id;
   pick.addEventListener('change', () => { if (pick.checked) mcpPicked.add(c.id); else mcpPicked.delete(c.id); paintMcpBulk(); });
-  const nodes = [
-    el('div', { class: 'mcp-head' }, pick, el('b', {}, c.name), el('span', { class: 'tag' }, c.slug), el('span', { class: 'status ' + kind }, label), el('span', { class: 'grow' }),
-      el('span', { class: 'tag' }, c.scope === 'shared' ? 'Todos los proyectos' : 'Solo un proyecto'), toggle, del),
-  ];
-  if (c.description) nodes.push(el('div', { class: 'muted' }, c.description));
-  if (c.native) {
-    nodes.push(el('div', { class: 'muted' }, 'Lo usa Claude Code directamente con tu cuenta. Claude Code no dice qué herramientas cambian cosas: clasifícalas una a una o todas de una vez (ante la duda, una herramienta se trata como cambio y pide aprobación).'));
-  } else {
-    nodes.push(el('details', {}, el('summary', {}, 'Qué ejecuta en este equipo'),
-      el('div', { class: 'mcp-cmd', style: 'margin-top:6px' }, [c.command, ...c.args].join(' ')),
-      Object.keys(c.env).length ? el('div', { class: 'muted', style: 'margin-top:6px' }, 'Variables: ' + Object.entries(c.env).map(([k, v]) => k + '=' + v).join(', ')) : ''));
-  }
 
-  const missing = c.needs.filter((n) => !n.stored);
-  if (c.needs.length) {
-    const rows = c.needs.map((n) => {
-      if (n.stored) return el('div', { class: 'secret-row' }, el('span', { class: 'cn-ok' }, '✓'), el('span', {}, n.label + ' guardada en el Vault'));
-      const input = el('input', { type: 'password', placeholder: 'Valor de ' + n.label, autocomplete: 'off' });
-      const save = el('button', { class: 'secondary' }, 'Guardar en el Vault');
-      save.addEventListener('click', () => run(save, async () => { await api('mcp/' + c.id + '/secrets', { method: 'POST', body: { env: n.env, value: input.value } }); toast('Guardada en el Vault'); }, 'Guardando…'));
-      return el('div', { class: 'secret-row' }, el('span', {}, n.label + ':'), input, save);
-    });
-    nodes.push(el('div', {}, el('strong', {}, 'Credenciales'), ...(missing.length ? [el('div', { class: 'muted' }, 'Se guardan cifradas en el Vault; Teamit nunca las muestra.')] : []), ...rows));
-  }
+  const sw = el('button', { type: 'button', class: 'switch', role: 'switch', ariaLabel: (c.enabled ? 'Desactivar ' : 'Activar ') + c.name, title: !c.enabled && !c.pinned ? 'Primero lista sus herramientas para revisarla' : c.enabled ? 'Desactivar' : 'Activar' });
+  sw.setAttribute('aria-checked', String(!!c.enabled));
+  sw.disabled = !c.enabled && !c.pinned;
+  sw.addEventListener('click', (e) => { e.stopPropagation(); run(sw, () => api('mcp/' + c.id + '/enable', { method: 'POST', body: { enabled: !c.enabled } }), ''); });
 
-  // Todas las herramientas de este conector de una vez.
-  const bulk = el('select', { ariaLabel: 'Clasificar todas las herramientas de ' + c.name },
-    ...[['', 'Clasificarlas todas…'], ['recommended', 'Lo recomendado: consultas solos, el resto pide aprobación'], ['approve', 'Todas como cambio: siempre piden aprobación'], ['off', 'No usar ninguna']].map(([v, t]) => el('option', { value: v }, t)));
-  bulk.addEventListener('change', async () => {
-    const preset = bulk.value; bulk.value = '';
-    if (!preset) return;
-    const guessed = preset === 'recommended' ? c.tools.filter((t) => looksRead(t) && !t.read_only) : [];
-    if (guessed.length && !confirm(guessed.length + ' herramientas de «' + c.name + '» parecen de consulta por su nombre, pero no lo declaran:\n\n' + guessed.slice(0, 30).map((t) => t.name).join(', ') + (guessed.length > 30 ? '…' : '') + '\n\nLos agentes podrán usarlas solos. El resto quedará como «Cambio». ¿Continuar?')) return;
-    if (preset === 'off' && !confirm('Todas las herramientas de «' + c.name + '» quedarán en «No usar». ¿Continuar?')) return;
-    try { const r = await api('mcp/' + c.id + '/tools', { method: 'PUT', body: { preset, confirm: true } }); toast(r.allow + ' consultas · ' + r.approve + ' cambios · ' + r.off + ' sin usar'); } catch (e) { mcpFail(e); }
-    await renderMcp();
-  });
-  nodes.push(el('div', { class: 'row', style: 'margin:0' }, ...(c.native ? [] : [discover]), ...(c.tools.length ? [bulk] : []),
-    c.native ? el('small', { class: 'muted' }, c.tools.filter((t) => t.policy !== 'off').length + ' de ' + c.tools.length + ' herramientas en uso') :
-    c.last_discovery ? el('small', { class: 'muted' }, c.last_discovery.ok ? c.last_discovery.tools + ' herramientas · ' + new Date(c.last_discovery.at).toLocaleString() : 'Falló: ' + c.last_discovery.error) : el('small', { class: 'muted' }, 'Arranca la herramienta en este equipo para ver qué ofrece.')));
-  if (c.last_discovery && !c.last_discovery.ok) nodes.push(el('div', { class: 'err' }, c.last_discovery.error));
-  // Lo que dijo el propio conector al arrancar: suele explicar por qué ofrece menos herramientas (credencial caducada, sin red…).
-  if (c.last_discovery && c.last_discovery.log) nodes.push(el('details', {}, el('summary', { class: 'muted' }, 'Lo que dijo el conector al arrancar'), el('pre', { class: 'mcp-cmd', style: 'white-space:pre-wrap' }, c.last_discovery.log)));
+  const sub = c.native ? 'Cuenta de Claude' : c.description || c.slug;
+  const pct = c.tools.length ? Math.round((used / c.tools.length) * 100) : 0;
+  const nextBtn = st.act === 'discover' ? 'Listar herramientas' : st.act === 'secrets' ? 'Añadir credencial' : st.act === 'tools' ? 'Elegir herramientas' : st.act === 'details' ? 'Ver detalles' : '';
+  const next = st.next ? el('div', { class: 'int-next ' + st.kind }, el('span', {}, st.next),
+    nextBtn ? el('button', { type: 'button', class: 'link-btn', onclick: (e) => {
+      e.stopPropagation();
+      if (st.act === 'discover') run(e.currentTarget, async () => { const r = await api('mcp/' + c.id + '/discover', { method: 'POST' }); mcpView.open.add(c.id); mcpView.tab[c.id] = 'tools'; toast(r.changed.length ? 'Cambiaron ' + r.changed.length + ' herramientas: revísalas' : 'Herramientas actualizadas'); }, 'Consultando…');
+      else openTab(st.act);
+    } }, nextBtn) : '') : '';
 
-  if (c.tools.length) {
-    nodes.push(el('div', {}, el('strong', {}, (c.native ? '' : '2. ') + 'Elige qué pueden hacer los agentes con cada herramienta'),
-      el('div', { class: 'muted' }, '«Consulta» para las que solo leen: las usan solos. «Cambio» para las que modifican algo: piden aprobación, salvo que enciendas el interruptor de arriba.')));
-    for (const t of c.tools) {
-      const sel = el('select', { ariaLabel: 'Qué puede hacer con ' + t.name }, ...Object.entries(POLICY_LABEL).map(([k, v]) => el('option', { value: k, selected: k === t.policy }, v)));
-      sel.addEventListener('change', async () => {
-        const send = (confirm) => api('mcp/' + c.id + '/tools/' + encodeURIComponent(t.name), { method: 'PUT', body: { policy: sel.value, confirm } });
-        try {
-          try { await send(false); } catch (e) {
-            if (!/confirm/.test(e.message) || !confirm('«' + t.name + '» no declara ser de solo lectura.\n\n¿Estás seguro de que solo consulta y no cambia nada?')) throw e;
-            await send(true);
-          }
-          await renderMcp();
-        } catch (e) { mcpFail(e); await renderMcp(); }
-      });
-      nodes.push(el('div', { class: 'mcp-tool' },
-        el('div', {}, el('b', {}, t.name), c.native ? '' : el('small', {}, t.description || '(sin descripción)'),
-          el('div', { class: 'tags' }, c.native ? (looksRead(t) ? el('span', { class: 'tag ro' }, 'parece consulta') : el('span', { class: 'tag' }, 'se trata como cambio'))
-            : t.read_only ? el('span', { class: 'tag ro' }, 'solo lectura') : el('span', { class: 'tag rw' }, 'puede cambiar cosas'), t.destructive ? el('span', { class: 'tag del' }, 'destructiva: siempre pide aprobación') : '')), sel));
+  const row = el('div', { class: 'int-row' + (open ? ' open' : ''), role: 'button', tabIndex: 0, ariaExpanded: String(open),
+    onclick: () => { if (open) mcpView.open.delete(c.id); else mcpView.open.add(c.id); paintMcpList(); },
+    onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.currentTarget.click(); } } },
+    pick,
+    el('span', { class: 'int-ico' }, initials(c.name)),
+    el('div', { class: 'int-name' }, el('div', { class: 'int-title' }, el('b', {}, c.name), el('span', { class: 'status ' + st.kind }, st.label), c.scope === 'shared' ? '' : el('span', { class: 'tag' }, 'Solo un proyecto')),
+      el('small', {}, sub), next),
+    el('div', { class: 'meter', title: used + ' de ' + c.tools.length + ' herramientas en uso' }, el('span', {}, c.tools.length ? used + ' de ' + c.tools.length + ' en uso' : 'Sin herramientas'), el('i', {}, el('span', { style: 'width:' + pct + '%' }))),
+    sw,
+    el('span', { class: 'chev', ariaHidden: 'true' }, '›'));
+  const wrap = el('div', { class: 'int-item' + (open ? ' open' : '') + (c.enabled ? '' : ' off') }, row);
+  if (open) wrap.append(mcpPanel(c, run));
+  return wrap;
+}
+
+function mcpPanel(c, run) {
+  const tabs = [['tools', 'Herramientas' + (c.tools.length ? ' · ' + c.tools.length : '')], ...(c.needs.length ? [['secrets', 'Credenciales']] : []), ['details', 'Detalles']];
+  let tab = mcpView.tab[c.id] && tabs.some(([k]) => k === mcpView.tab[c.id]) ? mcpView.tab[c.id] : 'tools';
+  const body = el('div', { class: 'int-tabbody' });
+  const bar = el('div', { class: 'tabs', role: 'tablist' }, ...tabs.map(([k, t]) => el('button', { type: 'button', role: 'tab', ariaSelected: String(k === tab), onclick: () => { mcpView.tab[c.id] = k; paintMcpList(); } }, t)));
+  bar.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-selected', String(tabs[i][0] === tab)));
+
+  if (tab === 'tools') {
+    if (!c.tools.length) {
+      const discover = el('button', { type: 'button' }, 'Listar herramientas');
+      discover.addEventListener('click', () => run(discover, async () => { await api('mcp/' + c.id + '/discover', { method: 'POST' }); toast('Herramientas actualizadas'); }, 'Consultando…'));
+      body.append(el('div', { class: 'empty-box' }, el('p', { style: 'margin:0 0 10px' }, c.native ? 'Claude Code todavía no ha dicho qué herramientas ofrece.' : 'Arranca la integración en este equipo para ver qué herramientas ofrece. No se activa hasta que lo decidas.'), c.native ? '' : discover));
+    } else {
+      const counts = { allow: 0, approve: 0, off: 0 };
+      for (const t of c.tools) counts[t.policy] = (counts[t.policy] || 0) + 1;
+      const preset = async (p) => {
+        const guessed = p === 'recommended' ? c.tools.filter((t) => looksRead(t) && !t.read_only) : [];
+        if (guessed.length && !confirm(guessed.length + ' herramientas de «' + c.name + '» parecen de consulta por su nombre, pero no lo declaran:\n\n' + guessed.slice(0, 30).map((t) => t.name).join(', ') + (guessed.length > 30 ? '…' : '') + '\n\nLos agentes podrán usarlas solos. El resto quedará como «Cambio». ¿Continuar?')) return;
+        if (p === 'off' && !confirm('Todas las herramientas de «' + c.name + '» quedarán en «No usar». ¿Continuar?')) return;
+        try { const r = await api('mcp/' + c.id + '/tools', { method: 'PUT', body: { preset: p, confirm: true } }); toast(r.allow + ' consultas · ' + r.approve + ' cambios · ' + r.off + ' sin usar'); } catch (e) { mcpFail(e); }
+        await renderMcp();
+      };
+      const q = el('input', { type: 'search', class: 'search sm', placeholder: 'Buscar herramienta…', value: mcpView.toolQ[c.id] || '', ariaLabel: 'Buscar herramienta de ' + c.name });
+      const listBox = el('div', { class: 'tool-list' });
+      const paintTools = () => {
+        const term = (mcpView.toolQ[c.id] || '').toLowerCase();
+        listBox.replaceChildren(...c.tools.filter((t) => !term || t.name.toLowerCase().includes(term) || String(t.description || '').toLowerCase().includes(term)).map((t) => mcpToolRow(c, t)));
+        if (!listBox.children.length) listBox.append(el('div', { class: 'empty' }, 'Ninguna herramienta coincide.'));
+      };
+      q.addEventListener('input', () => { mcpView.toolQ[c.id] = q.value; paintTools(); });
+      body.append(
+        el('div', { class: 'tool-head' },
+          el('div', { class: 'legend' }, el('span', { class: 'lg allow' }, counts.allow + ' consulta'), el('span', { class: 'lg approve' }, counts.approve + ' cambio'), el('span', { class: 'lg off' }, counts.off + ' sin usar')),
+          el('span', { class: 'grow' }), q,
+          el('div', { class: 'preset' }, el('span', { class: 'muted' }, 'Aplicar a todas:'),
+            el('button', { type: 'button', class: 'secondary sm', title: 'Las de consulta las usan solos; el resto pide aprobación', onclick: () => preset('recommended') }, 'Lo recomendado'),
+            el('button', { type: 'button', class: 'secondary sm', onclick: () => preset('approve') }, 'Todo con aprobación'),
+            el('button', { type: 'button', class: 'ghost sm', onclick: () => preset('off') }, 'Ninguna'))),
+        el('p', { class: 'hint' }, '«Consulta»: solo leen, los agentes las usan solos. «Cambio»: modifican algo y ' + (mcpAutoWrite ? 'ahora mismo las hacen solos (interruptor de arriba encendido).' : 'piden tu aprobación.') + ' Las que borran o destruyen siempre piden aprobación.'),
+        listBox);
+      paintTools();
     }
+  } else if (tab === 'secrets') {
+    for (const n of c.needs) {
+      if (n.stored) {
+        const input = el('input', { type: 'password', placeholder: 'Nuevo valor de ' + n.label, autocomplete: 'off' });
+        const save = el('button', { type: 'button', class: 'secondary sm' }, 'Sustituir');
+        save.addEventListener('click', () => { if (!input.value) { input.focus(); return; } run(save, async () => { await api('mcp/' + c.id + '/secrets', { method: 'POST', body: { env: n.env, value: input.value } }); toast('Credencial sustituida en el Vault'); }, 'Guardando…'); });
+        body.append(el('div', { class: 'secret-line' }, el('span', { class: 'secret-ok' }, '✓'), el('div', { class: 'grow' }, el('b', {}, n.label), el('small', {}, 'Guardada cifrada en el Vault')), input, save));
+      } else {
+        const input = el('input', { type: 'password', placeholder: 'Pega aquí ' + n.label, autocomplete: 'off' });
+        const save = el('button', { type: 'button', class: 'sm' }, 'Guardar');
+        save.addEventListener('click', () => { if (!input.value) { input.focus(); return; } run(save, async () => { await api('mcp/' + c.id + '/secrets', { method: 'POST', body: { env: n.env, value: input.value } }); toast('Guardada en el Vault'); }, 'Guardando…'); });
+        body.append(el('div', { class: 'secret-line missing' }, el('span', { class: 'secret-miss' }, '!'), el('div', { class: 'grow' }, el('b', {}, n.label), el('small', {}, 'Falta. Se guarda cifrada en el Vault; Teamit nunca la muestra.')), input, save));
+      }
+    }
+  } else {
+    const discover = el('button', { type: 'button', class: 'secondary sm' }, c.tools.length ? 'Volver a listar herramientas' : 'Listar herramientas');
+    discover.addEventListener('click', () => run(discover, async () => { const r = await api('mcp/' + c.id + '/discover', { method: 'POST' }); toast(r.changed.length ? 'Cambiaron ' + r.changed.length + ' herramientas: revísalas' : 'Herramientas actualizadas'); }, 'Consultando…'));
+    const del = el('button', { type: 'button', class: 'danger sm' }, 'Quitar integración');
+    del.addEventListener('click', async () => { if (!confirm('¿Quitar «' + c.name + '»? Sus credenciales del Vault no se borran.')) return; try { await api('connectors/' + c.id, { method: 'DELETE' }); mcpView.open.delete(c.id); await renderMcp(); } catch (e) { mcpFail(e); } });
+    const ld = c.last_discovery;
+    body.append(el('dl', { class: 'facts' },
+      el('dt', {}, 'Identificador'), el('dd', {}, el('code', {}, c.slug)),
+      el('dt', {}, 'Disponible en'), el('dd', {}, c.scope === 'shared' ? 'Todos los proyectos' : 'Solo un proyecto'),
+      el('dt', {}, 'Última revisión'), el('dd', {}, ld ? (ld.ok ? ld.tools + ' herramientas · ' + new Date(ld.at).toLocaleString() : 'Falló: ' + ld.error) : 'Nunca'),
+      ...(c.native ? [el('dt', {}, 'Origen'), el('dd', {}, 'La usa Claude Code directamente con tu cuenta')] : [
+        el('dt', {}, 'Ejecuta'), el('dd', {}, el('div', { class: 'mcp-cmd' }, [c.command, ...c.args].join(' '))),
+        ...(Object.keys(c.env).length ? [el('dt', {}, 'Variables'), el('dd', {}, el('div', { class: 'mcp-cmd' }, Object.entries(c.env).map(([k, v]) => k + '=' + v).join('\n')))] : [])])));
+    if (ld && ld.log) body.append(el('details', { class: 'log' }, el('summary', {}, 'Lo que dijo la integración al arrancar'), el('pre', { class: 'mcp-cmd' }, ld.log)));
+    body.append(el('div', { class: 'row', style: 'margin:14px 0 0' }, ...(c.native ? [] : [discover]), el('span', { class: 'grow' }), del));
   }
-  return el('div', { class: 'mcp-card' + (c.enabled && c.pinned ? '' : ' off') }, ...nodes);
+  return el('div', { class: 'int-panel' }, bar, body);
+}
+
+function mcpToolRow(c, t) {
+  const choose = async (policy) => {
+    if (policy === t.policy) return;
+    const send = (ok) => api('mcp/' + c.id + '/tools/' + encodeURIComponent(t.name), { method: 'PUT', body: { policy, confirm: ok } });
+    try {
+      try { await send(false); } catch (e) {
+        if (!/confirm/.test(e.message) || !confirm('«' + t.name + '» no declara ser de solo lectura.\n\n¿Estás seguro de que solo consulta y no cambia nada?')) throw e;
+        await send(true);
+      }
+    } catch (e) { mcpFail(e); }
+    await renderMcp();
+  };
+  const opt = (k, label) => el('button', { type: 'button', class: 'opt-' + k, 'aria-pressed': String(t.policy === k), onclick: () => choose(k), title: POLICY_LABEL[k] }, label);
+  const seg = el('div', { class: 'segmented sm', role: 'group', ariaLabel: 'Qué puede hacer con ' + t.name }, opt('off', 'No usar'), opt('allow', 'Consulta'), opt('approve', 'Cambio'));
+  seg.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.className === 'opt-' + t.policy)));
+  const tags = c.native ? [looksRead(t) ? el('span', { class: 'tag ro' }, 'parece consulta') : el('span', { class: 'tag' }, 'se trata como cambio')]
+    : [t.read_only ? el('span', { class: 'tag ro' }, 'solo lectura') : el('span', { class: 'tag rw' }, 'puede cambiar cosas')];
+  if (t.destructive) tags.push(el('span', { class: 'tag del' }, 'destructiva'));
+  return el('div', { class: 'tool-row' }, el('div', { class: 'tool-info' }, el('div', { class: 'tool-name' }, el('code', {}, t.name), ...tags), c.native || !t.description ? '' : el('small', {}, t.description)), seg);
 }
 $('#mcpScan').addEventListener('click', async () => {
+  $('#mcpAddMenu').open = false;
   const box = $('#mcpCandidates'); box.replaceChildren(); $('#mcpError').textContent = '';
   let r;
   try { r = await api('mcp/desktop'); } catch (e) { mcpFail(e); return; }
@@ -2393,7 +2678,7 @@ $('#mcpScan').addEventListener('click', async () => {
       box.replaceChildren(); await renderMcp();
     } catch (e) { mcpFail(e); go1.disabled = false; }
   });
-  box.append(el('div', { class: 'mcp-card' }, el('b', {}, 'Encontrado en este equipo'), ...rows, ...r.warnings.map((w) => el('div', { class: 'muted' }, w)),
+  box.append(el('div', { class: 'import-panel' }, el('div', { class: 'import-head' }, el('b', {}, 'Encontrado en este equipo'), el('button', { type: 'button', class: 'ghost sm', onclick: () => box.replaceChildren() }, 'Cerrar')), ...rows, ...r.warnings.map((w) => el('div', { class: 'muted' }, w)),
     el('div', { class: 'row', style: 'margin:0' }, scope, go1, el('small', { class: 'muted' }, 'Se importan sin activar: tú las revisas y las activas.'))));
 });
 $('#writeSwitch').addEventListener('click', async () => {
@@ -2402,6 +2687,7 @@ $('#writeSwitch').addEventListener('click', async () => {
   try { await api('mcp/write', { method: 'POST', body: { on, confirm: on } }); toast(on ? 'Los agentes ya pueden hacer cambios solos' : 'Los agentes vuelven a pedir aprobación'); await renderMcp(); chat.info = null; } catch (e) { mcpFail(e); }
 });
 $('#mcpAccount').addEventListener('click', async () => {
+  $('#mcpAddMenu').open = false;
   const btn = $('#mcpAccount'); const t = btn.textContent; btn.disabled = true; btn.textContent = 'Preguntando a Claude Code…'; $('#mcpError').textContent = '';
   try {
     const r = await api('mcp/claude-code', { method: 'POST' });
@@ -2415,7 +2701,7 @@ $('#mcpAccount').addEventListener('click', async () => {
     await renderMcp();
   } catch (e) { mcpFail(e); } finally { btn.disabled = false; btn.textContent = t; }
 });
-$('#mcpAdd').addEventListener('click', () => openEditor({
+$('#mcpAdd').addEventListener('click', () => { $('#mcpAddMenu').open = false; openEditor({
   title: 'Añadir una herramienta a mano',
   fields: [{ name: 'name', label: 'Nombre (p. ej. CMDB)' }, { name: 'description', label: 'Para qué sirve', type: 'textarea' },
     { name: 'command', label: 'Comando que la arranca (p. ej. node o npx)', hint: 'Teamit lo ejecuta en este equipo: revisa que sea de confianza.' },
@@ -2428,7 +2714,7 @@ $('#mcpAdd').addEventListener('click', () => openEditor({
     await api('mcp/connectors', { method: 'POST', body: { name: b.name, description: b.description, command: b.command, args: String(b.args || '').split('\n').map((x) => x.trim()).filter(Boolean), env, scope: 'shared' } });
     await renderMcp();
   },
-}));
+}); });
 
 // ---- Avisos: vigilancia proactiva del correo, los tickets o lo que se le pida al IT Manager
 const SEV = { urgent: 'Urgente', normal: 'Requiere atención', info: 'Para tu información' };
