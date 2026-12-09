@@ -2633,13 +2633,21 @@ function actionCard(a) {
   const body = [];
   if (a.kind === 'create_tickets') {
     body.push(el('h4', {}, 'Crear ' + a.payload.tickets.length + (a.payload.tickets.length === 1 ? ' tarea' : ' tareas') + ': ' + a.title),
-      el('ul', { class: 'ac-list' }, ...a.payload.tickets.map((t) => el('li', {}, t.title, el('small', {}, ' · ' + (t.assignee_id ? agentName(t.assignee_id) : 'sin asignar') + ' · ' + PRIO[t.priority])))));
+      el('ul', { class: 'ac-list' }, ...a.payload.tickets.map((t) => el('li', {}, t.title, el('small', {}, ' · ' + (!t.assignee_id ? 'sin asignar' : t.assignee_id.startsWith('nuevo:') ? 'el nuevo especialista (aprueba antes su alta)' : agentName(t.assignee_id)) + ' · ' + PRIO[t.priority])))));
     if (a.status === 'proposed') buttons.append(el('button', { onclick: () => runChatAction(a, 'apply') }, 'Encargar al equipo'));
     if (a.status === 'applied') {
       const st = a.result.started || 0, wait = a.result.waiting || [];
       buttons.append(el('span', { class: 'ok-text' }, '✓ ' + a.result.ticket_ids.length + ' tareas creadas' + (st ? ' · el equipo ya está trabajando' : '')), el('button', { class: 'secondary', onclick: () => go('tickets') }, 'Ver en Tickets'));
       if (wait.length) body.push(el('small', { style: 'color:var(--muted)' }, wait.length + (wait.length === 1 ? ' tarea no ha podido empezar: ' : ' tareas no han podido empezar: ') + wait[0].reason));
     }
+  } else if (a.kind === 'create_agent') {
+    const p = a.payload;
+    body.push(el('h4', {}, a.title),
+      el('div', { class: 'muted' }, 'Especialista permanente · responde a ' + agentName(p.manager_id)),
+      el('details', {}, el('summary', {}, 'Qué hará'), el('p', { style: 'white-space:pre-wrap;margin:6px 0 0' }, p.role)));
+    if (a.status === 'proposed') body.push(el('small', { style: 'color:var(--muted)' }, 'Se añade al equipo de forma permanente (luego puedes editarlo o retirarlo). Lo aprueba un administrador. Las tareas que el IT Manager le haya propuesto aquí pasan a ser suyas.'));
+    if (a.status === 'proposed') buttons.append(el('button', { onclick: () => runChatAction(a, 'apply') }, 'Dar de alta'));
+    if (a.status === 'applied') buttons.append(el('span', { class: 'ok-text' }, '✓ Ya forma parte del equipo'), el('button', { class: 'secondary', onclick: () => go('equipo') }, 'Ver en Equipo'));
   } else if (a.kind === 'connector_call') {
     const args = Object.entries(a.payload.arguments || {});
     const busy = chat.running.has(a.id) || a.status === 'running';
@@ -2773,7 +2781,8 @@ async function runChatAction(a, verb) {
     const r = await api('chat/actions/' + a.id + '/' + verb, { method: 'POST' });
     const k = chat.actions.findIndex((x) => x.id === a.id); if (k >= 0) chat.actions[k] = r;
     renderChat();
-    if (verb === 'apply') { toast(a.kind === 'create_tickets' ? (r.result && r.result.started ? 'Tareas creadas: el equipo ya está trabajando' : 'Tareas creadas') : a.kind === 'connector_call' ? (r.status === 'applied' ? 'Cambio hecho' : 'No se pudo hacer el cambio') : 'Evaluación en marcha', r.status === 'failed' ? 'bad' : ''); load().catch(() => {}); renderReviews().catch(() => {}); }
+    if (verb === 'apply' && a.kind === 'create_agent') { toast('Nuevo especialista en el equipo'); load().catch(() => {}); if (chat.conv) api('chat/' + chat.conv.id).then((d) => { applyChatData(d); renderChat(); }).catch(() => {}); }
+    else if (verb === 'apply') { toast(a.kind === 'create_tickets' ? (r.result && r.result.started ? 'Tareas creadas: el equipo ya está trabajando' : 'Tareas creadas') : a.kind === 'connector_call' ? (r.status === 'applied' ? 'Cambio hecho' : 'No se pudo hacer el cambio') : 'Evaluación en marcha', r.status === 'failed' ? 'bad' : ''); load().catch(() => {}); renderReviews().catch(() => {}); }
   } catch (e) { toast(e.message, 'bad'); }
   finally { chat.running.delete(a.id); renderChat(); }
 }

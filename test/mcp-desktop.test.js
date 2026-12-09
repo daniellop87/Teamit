@@ -94,6 +94,18 @@ test('el valor por defecto se usa cuando la persona no cambió el ajuste', () =>
   assert.ok(c);
 });
 
+test('un dato sensible que Claude Desktop guarda cifrado no se copia como si fuera la credencial: se pide', () => {
+  write('Claude Extensions Settings/ant.cmdb.json', { isEnabled: true, userConfig: { base_url: 'https://cmdb.empresa.example', api_token: '__encrypted__:djEwAAAAAAAAAAAAAAAAAAAAAAAAAA==' } });
+  try {
+    const c = by(scan(), 'ext:ant.cmdb');
+    assert.deepEqual(c.needs, [{ env: 'CMDB_TOKEN', label: 'Token de la API', found: false }]);
+    assert.ok(!JSON.stringify(c).includes('__encrypted__'), 'el texto cifrado no llega a ninguna parte');
+    assert.ok(c.warnings.some((w) => /guarda «Token de la API» cifrado/.test(w)));
+  } finally {
+    write('Claude Extensions Settings/ant.cmdb.json', { isEnabled: true, userConfig: { base_url: 'https://cmdb.empresa.example', api_token: 'tok-12345678' } });
+  }
+});
+
 test('hay anulaciones por plataforma (Windows) y ${/} se sustituye por el separador', () => {
   const c = by(scan({ platform: 'win32' }), 'ext:ant.cmdb');
   assert.equal(c.command, 'node.exe');
