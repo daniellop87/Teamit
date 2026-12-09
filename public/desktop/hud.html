@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Teamit · barra flotante</title>
+<style>
+:root { color-scheme: dark; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+html, body { margin: 0; background: transparent; color: #F7F6F3; overflow: hidden; }
+html.solid body { background: rgba(27, 26, 24, .97); }
+#root { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.row { display: flex; align-items: center; gap: 12px; padding: 4px 6px; }
+.mic { flex: none; width: 30px; height: 30px; border-radius: 50%; background: #3B82F6; display: grid; place-items: center; }
+.mic.busy { background: #F59E0B; animation: pulse 1.4s ease-out infinite; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(245,158,11,.6) } 70% { box-shadow: 0 0 0 10px transparent } 100% { box-shadow: 0 0 0 0 transparent } }
+textarea { flex: 1; resize: none; border: 0; outline: none; background: transparent; color: #fff; font: 400 18px/1.4 inherit; font-family: inherit; max-height: 120px; }
+textarea::placeholder { color: rgba(247,246,243,.5); }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 6px; }
+.chip { font: 500 12px inherit; font-family: inherit; padding: 5px 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.07); color: #E7E4DE; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip.on { background: #F7F6F3; color: #1B1A18; border-color: #F7F6F3; }
+.cards { display: flex; flex-direction: column; gap: 10px; }
+.card { background: #F7F6F3; color: #1B1A18; border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 1.5; }
+.card.answer { max-height: 340px; overflow: auto; }
+.card p { margin: 0 0 8px; } .card p:last-child { margin: 0; }
+.card ul { margin: 0 0 8px; padding-left: 18px; }
+.card table { border-collapse: collapse; font-size: 12.5px; margin: 0 0 8px; width: 100%; }
+.card th { text-align: left; font-weight: 600; color: #6B6862; border-bottom: 1px solid #DAD6CE; padding: 4px 8px 4px 0; }
+.card td { border-bottom: 1px solid #ECE9E3; padding: 5px 8px 5px 0; vertical-align: top; }
+.label { font-size: 11px; font-weight: 700; letter-spacing: .05em; color: #6B6862; text-transform: uppercase; display: flex; gap: 8px; align-items: center; }
+.tag { margin-left: auto; text-transform: none; letter-spacing: 0; font-size: 11px; font-weight: 700; color: #8A4B00; background: #FDF0E1; border-radius: 999px; padding: 2px 8px; }
+.tools { display: flex; gap: 6px; flex-wrap: wrap; }
+.tool { font-size: 12px; padding: 2px 8px; border-radius: 6px; background: #EAE7E1; color: #3D3A35; }
+.tool.err { background: #FDECEC; color: #A61E1E; }
+.btns { display: flex; gap: 8px; flex-wrap: wrap; }
+button.b { height: 36px; padding: 0 14px; border-radius: 9px; border: 1px solid #E2DED6; background: #fff; color: #1B1A18; font: 600 13px inherit; font-family: inherit; cursor: pointer; }
+button.b.primary { background: #C2410C; border-color: #C2410C; color: #fff; }
+button.b:disabled { opacity: .5; cursor: default; }
+.foot { display: flex; gap: 16px; padding: 0 6px 2px; font-size: 12px; color: rgba(247,246,243,.55); }
+.foot a { color: inherit; cursor: pointer; text-decoration: none; } .foot a:hover { color: #fff; }
+.k { display: inline-block; padding: 0 6px; border: 1px solid rgba(255,255,255,.25); border-bottom-width: 2px; border-radius: 5px; font-size: 11px; font-weight: 600; margin-right: 4px; }
+.muted { color: #6B6862; font-size: 13px; }
+</style>
+</head>
+<body>
+<div id="root">
+  <div class="row">
+    <span class="mic" id="mic" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"></circle><path d="m20 20-4-4"></path></svg></span>
+    <textarea id="q" rows="1" placeholder="Pide algo al IT Manager…" aria-label="Pide algo al IT Manager"></textarea>
+  </div>
+  <div class="chips" id="chips"></div>
+  <div class="cards" id="cards"></div>
+  <div class="foot">
+    <span><span class="k">Intro</span>enviar</span>
+    <span><span class="k">Mayús+Intro</span>nueva línea</span>
+    <a id="new">Nueva conversación</a>
+    <a id="full">Seguir en Teamit</a>
+    <span style="margin-left:auto"><span class="k">Esc</span>cerrar</span>
+  </div>
+</div>
+<script>
+const T = window.__TAURI__ && window.__TAURI__.core;
+const inv = (c, a) => (T ? T.invoke(c, a) : Promise.resolve());
+const $ = (id) => document.getElementById(id);
+const KEY = 'teamit.hud.chat';
+let clip = '', useClip = false, busy = false;
+
+async function api(path, { method = 'GET', body } = {}) {
+  const r = await fetch(path, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 401) { const e = new Error('Entra en Teamit para usar la barra.'); e.login = true; throw e; }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Teamit respondió ' + r.status);
+  return j;
+}
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function md(text) {
+  // Lo justo para leer bien: párrafos, listas y negritas.
+  const out = []; let list = [], rows = [];
+  const inline = (s) => esc(s.trim()).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+  const flush = () => {
+    if (list.length) { out.push('<ul>' + list.map((l) => '<li>' + l + '</li>').join('') + '</ul>'); list = []; }
+    if (rows.length) {
+      const cells = rows.map((r) => r.replace(/^\||\|$/g, '').split('|').map(inline));
+      out.push('<table><thead><tr>' + cells[0].map((c) => '<th>' + c + '</th>').join('') + '</tr></thead><tbody>' +
+        cells.slice(1).map((r) => '<tr>' + r.map((c) => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</tbody></table>');
+      rows = [];
+    }
+  };
+  for (const raw of String(text).replace(/```[\s\S]*?```/g, '').split(/\n/)) {
+    const t = raw.trim();
+    if (/^\|.*\|$/.test(t)) { if (!/^\|[\s:|-]+\|$/.test(t)) rows.push(t); continue; }
+    const line = inline(t);
+    if (/^[-*•] /.test(t)) { if (rows.length) flush(); list.push(line.slice(2)); continue; }
+    flush();
+    if (line) out.push('<p>' + line.replace(/^#+\s*/, '') + '</p>');
+  }
+  flush();
+  return out.join('');
+}
+
+function fit() { inv('fit', { label: 'hud', height: Math.ceil($('root').getBoundingClientRect().height) }); }
+new ResizeObserver(fit).observe($('root'));
+
+function renderChips() {
+  const c = $('chips'); c.innerHTML = '';
+  if (!clip) return;
+  const b = document.createElement('button');
+  b.className = 'chip' + (useClip ? ' on' : '');
+  b.textContent = (useClip ? '✓ Con lo copiado: ' : 'Usar lo copiado: ') + '«' + clip.replace(/\s+/g, ' ').slice(0, 70) + (clip.length > 70 ? '…' : '') + '»';
+  b.onclick = () => { useClip = !useClip; renderChips(); $('q').focus(); };
+  c.append(b);
+}
+
+function card(html, cls = '') { const d = document.createElement('div'); d.className = 'card ' + cls; d.innerHTML = html; $('cards').append(d); return d; }
+function clearCards() { $('cards').innerHTML = ''; }
+
+function showError(e) {
+  clearCards();
+  const d = card('<div class="label">No ha podido ser</div><div>' + esc(e.message) + '</div>');
+  if (e.login) {
+    const b = document.createElement('button'); b.className = 'b primary'; b.textContent = 'Entrar en Teamit';
+    b.onclick = () => inv('open_teamit', { path: '/' });
+    const w = document.createElement('div'); w.className = 'btns'; w.append(b); d.append(w);
+  }
+}
+
+async function conversation() {
+  const id = localStorage.getItem(KEY);
+  if (id) { try { await api('/api/chat/' + id); return id; } catch (e) { if (e.login) throw e; } }
+  const c = await api('/api/chat', { method: 'POST', body: {} });
+  localStorage.setItem(KEY, c.conversation.id);
+  return c.conversation.id;
+}
+
+function setBusy(on) {
+  busy = on; $('mic').classList.toggle('busy', on); $('q').disabled = on;
+  inv('hud_state', { level: on ? 'thinking' : (document.hidden ? null : 'listening') });
+}
+
+async function send() {
+  const text = $('q').value.trim();
+  if (!text || busy) return;
+  const body = useClip && clip ? text + '\n\nTexto que tengo seleccionado:\n"""\n' + clip + '\n"""' : text;
+  clearCards();
+  card('<div class="muted">El IT Manager está mirando tus herramientas…</div>');
+  setBusy(true);
+  try {
+    const id = await conversation();
+    const sent = await api('/api/chat/' + id + '/messages', { method: 'POST', body: { body } });
+    const mine = [...sent.messages].reverse().find((m) => m.role === 'user');
+    let data = sent;
+    for (let i = 0; i < 400 && data.conversation.status === 'thinking'; i++) {
+      await new Promise((r) => setTimeout(r, 1200));
+      data = await api('/api/chat/' + id);
+    }
+    $('q').value = ''; useClip = false; renderChips();
+    render(data, mine && mine.id);
+  } catch (e) { showError(e); }
+  setBusy(false);
+  $('q').focus();
+}
+
+function render(data, mineId) {
+  clearCards();
+  const idx = data.messages.findIndex((m) => m.id === mineId);
+  const answer = data.messages.slice(idx + 1).reverse().find((m) => m.role === 'assistant');
+  if (!answer) return card('<div class="muted">Sin respuesta todavía. Ábrelo en Teamit para seguir.</div>');
+  const ids = new Set([mineId, answer.id]);
+  const calls = data.tool_calls.filter((t) => ids.has(t.message_id));
+  if (calls.length) {
+    card('<div class="label">Lo que ha consultado</div><div class="tools">' + calls.map((t) =>
+      '<span class="tool' + (t.status === 'error' ? ' err' : '') + '">' + esc(t.connector_name || '') + ' › ' + esc(t.tool) + '</span>').join('') + '</div>');
+  }
+  card(md(answer.body), 'answer' + (answer.is_error ? ' err' : ''));
+  for (const a of data.actions.filter((x) => x.message_id === answer.id && x.status === 'proposed')) actionCard(a);
+}
+
+function actionCard(a) {
+  const what = a.kind === 'create_tickets' ? 'Encargar al equipo' : a.kind === 'start_review' ? 'Lanzar una evaluación' : 'Acción propuesta';
+  const items = Array.isArray(a.payload && a.payload.tickets) ? a.payload.tickets : [];
+  const d = card('<div class="label">' + esc(what) + '<span class="tag">Necesita tu toque</span></div><div><b>' + esc(a.title) + '</b></div>' +
+    (items.length ? '<ul>' + items.slice(0, 5).map((t) => '<li>' + esc(t.title || '') + '</li>').join('') + '</ul>' : ''));
+  const w = document.createElement('div'); w.className = 'btns';
+  const ok = document.createElement('button'); ok.className = 'b primary'; ok.textContent = 'Aprobar';
+  const no = document.createElement('button'); no.className = 'b'; no.textContent = 'Descartar';
+  const act = async (verb) => {
+    ok.disabled = no.disabled = true;
+    try {
+      await api('/api/chat/actions/' + a.id + '/' + verb, { method: 'POST', body: {} });
+      w.innerHTML = '<span class="muted">' + (verb === 'apply' ? 'Hecho. El equipo ya está en ello.' : 'Descartado.') + '</span>';
+    } catch (e) { w.innerHTML = '<span class="muted">' + esc(e.message) + '</span>'; }
+  };
+  ok.onclick = () => act('apply'); no.onclick = () => act('dismiss');
+  w.append(ok, no); d.append(w);
+}
+
+$('q').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+});
+$('q').addEventListener('input', () => { $('q').style.height = 'auto'; $('q').style.height = $('q').scrollHeight + 'px'; });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') inv('hide_window', { label: 'hud' }); });
+$('new').onclick = () => { localStorage.removeItem(KEY); clearCards(); $('q').focus(); };
+$('full').onclick = () => inv('open_teamit', { path: '/#/inicio' });
+
+// Lo llama la app cada vez que aparece la barra.
+window.hudOpen = async () => {
+  $('q').focus(); $('q').select();
+  try { const t = await inv('clipboard_text'); if (t !== clip) { clip = t || ''; useClip = false; } } catch { clip = ''; }
+  renderChips();
+};
+window.hudOpen();
+</script>
+</body>
+</html>
