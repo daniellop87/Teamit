@@ -188,6 +188,8 @@ test('cabeceras de seguridad en API y panel', async () => {
   const page = await fetch(base + '/');
   assert.equal(page.headers.get('x-frame-options'), 'DENY');
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  // Tras actualizar Teamit, la ventana abierta tiene que coger la pantalla nueva y no la guardada.
+  assert.equal(page.headers.get('cache-control'), 'no-cache');
   const api = await fetch(base + '/api/auth/me');
   assert.equal(api.headers.get('cache-control'), 'no-store');
 });
