@@ -7,7 +7,7 @@ import { isNative, listMcp, mcpOf } from './mcp/registry.js';
 const SECTIONS = [
   ['inicio', 'Hablar con el IT Manager', 'este chat.'],
   ['avisos', 'Avisos', 'lo que el equipo vigila por su cuenta (caducidades, alertas, cosas que se rompen) y lo que requiere atención.'],
-  ['tickets', 'Tickets', 'el trabajo encargado a los agentes del equipo, su estado y sus resultados. Un ticket concreto: #/tickets/<id>.'],
+  ['tickets', 'Tablero', 'tablero por columnas (Por revisar, Por hacer, En curso, Esperándote, Hecho) con los avisos y el trabajo de los agentes; se arrastran tarjetas y se aprueba desde ellas. Un ticket concreto: #/tickets/<id>.'],
   ['disenos', 'Evaluar diseños', 'diseños revisados por cinco especialistas (seguridad, coste, arquitectura, fiabilidad, infraestructura).'],
   ['aprobaciones', 'Aprobaciones', 'cambios en sistemas reales que esperan a que una persona los apruebe.'],
   ['resumen', 'Resumen', 'el estado general del proyecto.'],
