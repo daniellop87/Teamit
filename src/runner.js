@@ -10,6 +10,7 @@ import { createImprovementsFromPlan, deliverImprovement } from './improvements.j
 import { actionMode, consumeApproval, findUsableApproval, needsApproval, requestApproval } from './approvals.js';
 import { assertCanRun, auditDigest, ingestAuditBlocks, isAuditKind, isAuditTicket, saveReport } from './audit.js';
 import { logEvent } from './events.js';
+import { noteToolHealth } from './mcp/registry.js';
 import { createMemory, maintainMemory, memoryLines, retrieve, touch } from './memory.js';
 import { resolveConsulta, sendMessages, takeNotices, ticketDepth } from './messaging.js';
 import {
@@ -270,6 +271,9 @@ export function parseClaudeOutput(stdout) {
   };
 }
 
+// Respuesta de un conector cuyo sistema no acepta la credencial: 401/403 de la API o de Cloudflare Access, clave no válida…
+export const AUTH_REJECTED = /\b(?:HTTP\s*|status(?:_code)?["':\s]*)40[13]\b|\b40[13]\s+(?:Unauthori[sz]ed|Forbidden)\b|\bUnauthori[sz]ed\b|\bForbidden\b|invalid (?:api[ _-]?key|token|credentials?)|authentication (?:failed|required)|credenciales? (?:no v[aá]lida|incorrecta|rechazada)/i;
+
 /** Lee la salida "stream" de Claude Code línea a línea: resultado, herramientas usadas, cuenta y uso del plan. */
 function readClaudeStream(stdout, mcp = null) {
   let final = null;
@@ -305,6 +309,8 @@ function readClaudeStream(stdout, mcp = null) {
         const text = Array.isArray(c.content) ? c.content.map((x) => (x?.type === 'text' ? x.text : `[${x?.type ?? 'dato'}]`)).join('\n') : String(c.content ?? '');
         call.preview = text.slice(0, 500);
         if (c.is_error) call.status = /permission|haven't granted|not allowed/i.test(text) ? 'denied' : 'error';
+        // El sistema de destino rechazó la credencial (no es que el agente no tuviera permiso en Teamit).
+        if ((c.is_error || /^\s*\[?HTTP\s*40[13]/i.test(text)) && AUTH_REJECTED.test(text)) { call.status = 'error'; call.auth_failed = true; }
       }
     }
   }
@@ -779,6 +785,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     logEvent(db, { actor, type: 'egress_denied', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { run: runId, hosts: usage.egress.denied.slice(0, 10).map((d) => d.host) } });
   }
   const toolCalls = usage.tool_calls ?? [];
+  try { noteToolHealth(db, toolCalls); } catch { /* solo es un aviso para Integraciones */ }
   if (toolCalls.length) {
     db.prepare('UPDATE runs SET tool_calls = ? WHERE id = ?').run(JSON.stringify(toolCalls.map((c) => ({ connector: c.connector_name, tool: c.tool, write: c.write, status: c.status, arguments: c.arguments, preview: c.preview.slice(0, 300) }))), runId);
     logEvent(db, { actor, type: 'mcp_tools_used', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { run: runId, calls: toolCalls.length, writes: toolCalls.filter((c) => c.write && c.status === 'ok').map((c) => `${c.connector_name} › ${c.tool}`).slice(0, 20) } });

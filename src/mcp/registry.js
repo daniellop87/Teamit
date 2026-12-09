@@ -82,6 +82,34 @@ function patchMcp(db, connectorId, fn) {
   db.prepare('UPDATE connectors SET config = ? WHERE id = ?').run(JSON.stringify(config), connectorId);
 }
 
+/**
+ * Anota lo que pasó al usar las herramientas de cada conector: si su sistema rechazó la credencial (401/403…), el conector
+ * queda marcado («Credencial rechazada» en Integraciones) hasta que una llamada vuelva a ir bien o se pegue otra credencial.
+ */
+export function noteToolHealth(db, toolCalls = []) {
+  const by = new Map();
+  for (const t of toolCalls) {
+    if (!t?.connector_id) continue;
+    const s = by.get(t.connector_id) ?? { failed: null, ok: false };
+    if (t.auth_failed && !s.failed) s.failed = t;
+    if (t.status === 'ok') s.ok = true;
+    by.set(t.connector_id, s);
+  }
+  for (const [id, s] of by) {
+    if (!db.prepare('SELECT 1 FROM connectors WHERE id = ?').get(id)) continue;
+    if (s.failed) {
+      patchMcp(db, id, (m) => ({ ...m, auth_error: { at: Date.now(), tool: cleanText(s.failed.tool, 80), detail: cleanText(String(s.failed.preview ?? '').replace(/\s+/g, ' '), 200) } }));
+    } else if (s.ok) {
+      patchMcp(db, id, (m) => { if (!m.auth_error) return m; const { auth_error, ...rest } = m; return rest; });
+    }
+  }
+}
+
+/** Al pegar una credencial nueva se olvida el rechazo anterior: la próxima llamada dirá si vale. */
+export function clearAuthError(db, connectorId) {
+  patchMcp(db, connectorId, (m) => { if (!m.auth_error) return m; const { auth_error, ...rest } = m; return rest; });
+}
+
 export function getMcp(db, id) {
   const c = db.prepare('SELECT * FROM connectors WHERE id = ?').get(id);
   if (!c || c.type !== 'mcp') throw new McpConfigError('Conector MCP no encontrado', 404);
@@ -487,7 +515,7 @@ export function publicMcp(db, connector, vault = null) {
     command: m.command ?? '', args: m.args ?? [], env: m.env ?? {}, cwd: m.cwd ?? null,
     needs: (m.needs ?? []).map((n) => ({ ...n, stored: stored.has(n.env) })),
     secrets: bound.map((s) => ({ name: s.name, level: s.level, enabled: s.enabled, env: s.env.map((e) => e.env) })),
-    last_discovery: m.last_discovery ?? null, tools: toolsOf(db, connector.id),
+    last_discovery: m.last_discovery ?? null, auth_error: m.auth_error ?? null, tools: toolsOf(db, connector.id),
   };
 }
 
