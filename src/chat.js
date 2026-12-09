@@ -113,7 +113,7 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     .prepare("SELECT id, title, status, assignee_id FROM tickets WHERE project_id = ? AND status != 'done' ORDER BY created_at DESC LIMIT 12")
     .all(projectId)
     .map((t) => `- ${t.title} (${t.status}${t.assignee_id ? `, ${t.assignee_id}` : ''}; enlace #/tickets/${t.id})`);
-  const admin = db.prepare('SELECT role FROM users WHERE username = ?').get(conv.created_by)?.role === 'admin';
+  const admin = db.prepare('SELECT role FROM users WHERE username = ?').get(conv.created_by ?? '')?.role === 'admin';
   const tag = `chat_${randomBytes(8).toString('hex')}`;
 
   let chars = 0;
