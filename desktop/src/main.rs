@@ -167,7 +167,7 @@ fn page(app: &AppHandle, name: &str) -> WebviewUrl {
 
 fn glass(win: &WebviewWindow) {
     #[cfg(target_os = "windows")]
-    if window_vibrancy::apply_acrylic(win, Some((18, 17, 16, 150))).is_err() {
+    if window_vibrancy::apply_acrylic(win, Some((20, 19, 17, 215))).is_err() {
         let _ = win.eval("document.documentElement.classList.add('solid')");
     }
 }
