@@ -13,6 +13,7 @@ import { ensureReviewTeam, recoverOrphanReviews } from './review/engine.js';
 import { recoverOrphanChats } from './chat.js';
 import { recoverOrphanWatchRuns, startWatcher } from './watch.js';
 import { recoverOrphanActions } from './connector_actions.js';
+import { seedToolUsage } from './toolmemory.js';
 import { actionMode } from './approvals.js';
 import { openVault } from './vault/vault.js';
 import { createVmService } from './vms.js';
@@ -84,6 +85,11 @@ try {
     console.warn(`Vault: se quita «${p.name}»: era el texto cifrado de Claude Desktop, no la credencial. Pégala en Integraciones.`);
   }
 } catch (err) { console.warn(`Vault: no se pudieron revisar las credenciales importadas: ${err.message}`); }
+// Memoria de herramientas: la primera vez aprende del historial que ya hay.
+try {
+  const learned = seedToolUsage(db);
+  if (learned) console.log(`Memoria: aprendido el uso de ${learned} herramientas del historial`);
+} catch (err) { console.warn(`Memoria: no se pudo aprender del historial: ${err.message}`); }
 
 // Maquinas virtuales de los agentes (Proxmox): el token vive en el vault y solo lo usa este servicio, nunca los agentes.
 const vms = createVmService({ db, vault });

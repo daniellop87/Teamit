@@ -22,6 +22,7 @@ import { MAX_ITEMS_PER_RUN, MAX_TICKETS_PER_ITEM, parseItems, recoverOrphanWatch
 import { MAX_PROPOSALS_PER_RUN, recoverOrphanActions } from '../src/connector_actions.js';
 import { createNotifier } from '../src/notify.js';
 import { normOrigin, validWebLinks } from '../src/mcp/weblinks.js';
+import { learnToolUse, saveLearned, toolMemoryLines } from '../src/toolmemory.js';
 
 process.env.TEAMIT_REQUIRE_AUDIT = '0';
 const MIGRATIONS = fileURLToPath(new URL('../src/vault/migrations', import.meta.url));
@@ -490,12 +491,12 @@ test('lo que dice el modelo en un aviso se valida y se limita', () => {
   assert.equal(it.title.length, 200);
   assert.deepEqual([it.summary, it.tickets, it.severity], ['', [], 'normal']);
   assert.match(it.source_key, /^h-/);
-  assert.deepEqual(it.brief, { who: '', ask: '', action: '', source: '', link: '' });
+  assert.deepEqual(it.brief, { who: '', ask: '', action: '', source: '', link: '', missing: [] });
 });
 
 test('cada aviso trae su resumen corto (quién, qué te piden, qué propone) y se guarda', () => {
   const [it] = parseItems(db, block('avisos', [{ source_key: 'm1', title: 'Copia espejo perdida', who: 'Inés Fernández · DAKS', ask: 'Recuperar la copia espejo de su escritorio en RDP', action: 'Abrir incidencia a Service Desk para restaurarla', extra: 'x'.repeat(500) }]));
-  assert.deepEqual(it.brief, { who: 'Inés Fernández · DAKS', ask: 'Recuperar la copia espejo de su escritorio en RDP', action: 'Abrir incidencia a Service Desk para restaurarla', source: '', link: '' });
+  assert.deepEqual(it.brief, { who: 'Inés Fernández · DAKS', ask: 'Recuperar la copia espejo de su escritorio en RDP', action: 'Abrir incidencia a Service Desk para restaurarla', source: '', link: '', missing: [] });
   const [long] = parseItems(db, block('avisos', [{ title: 't', ask: 'y'.repeat(400) }]));
   assert.equal(long.brief.ask.length, 160);
 });
@@ -509,6 +510,35 @@ test('cada aviso dice de dónde viene y trae el enlace para abrirlo; un enlace q
   assert.deepEqual([a.brief.source, a.brief.link], ['gestion', 'https://gestion.bandit.solutions/ticket/18600']);
   assert.deepEqual([b.brief.source, b.brief.link], ['outlook', '']);
   assert.deepEqual([c.brief.source, c.brief.link], ['otro', '']);
+});
+
+test('cada aviso puede decir qué información falta (máximo 3, recortada)', () => {
+  const [it] = parseItems(db, block('avisos', [{ source_key: 'f1', title: 'Sin datos', missing: ['Tenant ID del cliente: pedirlo a Marc', 'x'.repeat(400), 'c', 'd', 5] }]));
+  assert.equal(it.brief.missing.length, 3);
+  assert.equal(it.brief.missing[0], 'Tenant ID del cliente: pedirlo a Marc');
+  assert.equal(it.brief.missing[1].length, 160);
+});
+
+test('el equipo aprende de cada herramienta que usa: para qué sirvió, parámetros y fallos, con su nodo en la memoria', () => {
+  const calls = [
+    { connector_name: 'Gestión BandIT', tool: 'buscar_tickets', status: 'ok', arguments: JSON.stringify({ asignado: 'Daniel', estado: 2000 }) },
+    { connector_name: 'Gestión BandIT', tool: 'buscar_tickets', status: 'ok', arguments: '{"limite": 50}' },
+    { connector_name: 'Gestión BandIT', tool: 'ver_ticket', status: 'error', arguments: '{}', preview: 'HTTP 404 no existe' },
+  ];
+  assert.equal(learnToolUse(db, { task: 'vigilancia «Mis tickets»', toolCalls: calls }), 2);
+  learnToolUse(db, { task: 'tickets de David', toolCalls: calls.slice(0, 1) });
+  const row = db.prepare("SELECT * FROM tool_usage WHERE tool = 'buscar_tickets'").get();
+  assert.equal(row.ok, 3);
+  assert.deepEqual(JSON.parse(row.tasks), ['tickets de David', 'vigilancia «Mis tickets»']);
+  assert.deepEqual(JSON.parse(row.params).sort(), ['asignado', 'estado', 'limite']);
+  const node = db.prepare('SELECT * FROM memory_nodes WHERE id = ?').get(row.memory_id);
+  assert.equal(node.title, 'Herramienta Gestión BandIT › buscar_tickets');
+  assert.match(node.body, /3 bien, 0 con error/);
+  const failed = db.prepare("SELECT * FROM tool_usage WHERE tool = 'ver_ticket'").get();
+  assert.deepEqual([failed.ok, failed.errors, failed.last_error], [0, 1, 'HTTP 404 no existe']);
+  const lines = toolMemoryLines(db, { query: 'revisa los tickets de David' }).join('\n');
+  assert.match(lines, /Gestión BandIT › buscar_tickets: sirvió para «tickets de David»/);
+  assert.equal(saveLearned(db, { output: 'ok\n```memoria\n[{"kind":"procedimiento","title":"Para tickets de un técnico: buscar_tickets con asignado","body":"nombre exacto de listar_asignables","tags":["herramienta"]}]\n```', projectId: 'general', author: 'it-manager' }), 1);
 });
 
 test('los enlaces web de una integración solo aceptan https con {id} y llegan al prompt de la vigilancia', () => {

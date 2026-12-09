@@ -8,6 +8,7 @@ import { availableConnectors } from './connectors.js';
 import { logEvent } from './events.js';
 import { nativeMcp, nativePromptLines } from './mcp/native.js';
 import { teamitGuideLines } from './chat_guide.js';
+import { WORK_RULES, learnToolUse, saveLearned, taskMemoryLines, toolMemoryLines } from './toolmemory.js';
 import { parsePolicy } from './vm-policy.js';
 import { startTickets } from './dispatch.js';
 import { DEPARTMENTS, createAgent, validateAgent } from './agents.js';
@@ -131,7 +132,7 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     '',
     'Cómo respondes:',
     '- En español, claro y directo, sin jerga innecesaria. Mensajes cortos. Usa Markdown (títulos, listas, tablas) solo cuando entregues un diseño o un plan.',
-    '- Si falta información importante (usuarios, plazos, presupuesto, sistemas actuales, requisitos), haz como máximo 3 preguntas concretas y espera la respuesta. Si puedes avanzar con supuestos razonables, avanza y di cuáles son.',
+    '- Si falta información, primero búscala tú con las herramientas (tickets, correo, inventario, documentación). Lo que no encuentres, pregúntalo: como máximo 3 preguntas concretas, diciendo dónde has mirado. Si puedes avanzar con supuestos, avanza y márcalos como supuestos.',
     '- Un diseño incluye: objetivo, componentes, flujos de datos, seguridad, copias y continuidad, coste mensual orientativo con sus supuestos, riesgos y alternativas. Un plan incluye: fases, tareas con responsable (un agente del equipo), dependencias y criterio de "hecho".',
     '- Nunca inventes precios exactos ni afirmes haber hecho algo que no has hecho. Solo propones, y las personas aprueban.',
     '',
@@ -151,6 +152,10 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     ...labLines(project),
     '',
     ...teamitGuideLines(db, { admin, projectId }),
+    '',
+    ...WORK_RULES,
+    ...toolMemoryLines(db, { query: message }),
+    ...taskMemoryLines(db, { projectId, query: message }),
   ];
 
   if (native) {
@@ -226,7 +231,7 @@ export function parseQueries(output) {
  * se descarta todo lo que no cumpla el formato, se limitan tamaños y el agente o la herramienta deben existir.
  */
 export function parseActions(db, output, catalog = []) {
-  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').trim();
+  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```memoria[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
   const valid = new Set(db.prepare('SELECT id FROM agents WHERE retired_at IS NULL').all().map((a) => a.id));
   const actions = [];
   // Especialistas propuestos en este mismo mensaje: sus tareas se les asignan con «nuevo:<key>» y quedan a la espera de su alta.
@@ -396,12 +401,14 @@ async function runTurn(db, runtime, conversationId, message, env, vault) {
             ins.run(randomUUID(), conversationId, turnId, t.connector_id, t.write ? `${t.connector_name} (cambio)` : t.connector_name, t.tool, t.arguments, t.status, t.status === 'ok' ? t.preview : '', t.status === 'ok' ? '' : t.preview.slice(0, 300), Date.now());
           }
           try { noteToolHealth(db, u.tool_calls); } catch { /* solo es un aviso para Integraciones */ }
+          try { learnToolUse(db, { task: message, toolCalls: u.tool_calls }); } catch { /* aprender es un extra */ }
           const writes = u.tool_calls.filter((t) => t.write && t.status === 'ok');
           if (writes.length) logEvent(db, { actor: `agent:${MANAGER_ID}`, type: 'mcp_tools_used', entity_type: 'chat', entity_id: conversationId, project_id: conv.project_id, detail: { calls: u.tool_calls.length, writes: writes.map((t) => `${t.connector_name} › ${t.tool}`).slice(0, 20) } });
         },
       });
       const queries = canQuery ? parseQueries(output) : [];
       if (!queries.length) {
+        try { saveLearned(db, { output, projectId, author: MANAGER_ID }); } catch { /* aprender es un extra */ }
         const { visible, actions } = parseActions(db, output, catalog);
         if (!visible && !actions.length) throw new Error('El IT Manager devolvió una respuesta vacía');
         // Los conectores se cierran antes de dar la respuesta por terminada: "libre" significa que no queda nada vivo.
