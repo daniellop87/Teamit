@@ -3,7 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { claudeCommand } from './claudebin.js';
+import { claudeCommand, claudeEnv } from './claudebin.js';
 
 /**
  * Teamit como aplicación de escritorio: lo que hace falta para que se instale y se maneje sin tocar variables de entorno.
@@ -148,13 +148,15 @@ export function createClaudeProbe({ exec = execFile, command = claudeCommand, tt
     return new Promise((resolve) => {
       let bin;
       try { bin = command(); } catch (e) { resolve({ found: false, error: String(e.message).slice(0, 200) }); return; }
-      exec(bin.file, [...bin.args, '--version'], { timeout: 20_000, windowsHide: true }, (err, stdout) => {
+      const done = (err, stdout) => {
         const value = err
           ? { found: false, path: bin.file, error: err.code === 'ENOENT' ? 'No está instalado (o no está en el PATH)' : String(err.message).split('\n')[0].slice(0, 200) }
           : { found: true, path: bin.args.length ? bin.args[0] : bin.file, version: String(stdout).trim().split('\n')[0].slice(0, 80) };
         cached = { at: now(), value };
         resolve(value);
-      });
+      };
+      // En Windows algunos fallos al arrancar un programa (EINVAL, EPERM...) se lanzan en vez de llegar al callback.
+      try { exec(bin.file, [...bin.args, '--version'], { timeout: 20_000, windowsHide: true, env: claudeEnv() }, done); } catch (e) { done(e, ''); }
     });
   };
 }

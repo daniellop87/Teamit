@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { availableConnectors, connectorEnv } from './connectors.js';
@@ -36,6 +36,9 @@ const execFileAsync = promisify(execFile);
 // Ejecuciones vivas en ESTE proceso: sirven para cancelarlas y para distinguir una ejecucion en curso de una huerfana.
 const activeRuns = new Set();
 const controllers = new Map(); // runId -> { controller, ticketId }
+// Procesos de Claude Code en marcha (tickets, chat, vigilancias, evaluaciones): al apagar no puede quedar ninguno
+// trabajando por su cuenta (en Windows, un hijo no muere con su padre) y gastando el uso del plan.
+const liveClaude = new Set();
 const runTimeoutMs = () => Number(process.env.TEAMIT_RUN_TIMEOUT_MIN ?? 10) * 60_000;
 
 /**
@@ -129,11 +132,11 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
     ...(mcp?.allowedTools ?? []),
   ];
   const cliMode = restricted && mode === 'plan' ? 'default' : mode;
-  const claudeArgs = [
-    '-p', prompt, '--append-system-prompt', agent.system_prompt, '--permission-mode', cliMode,
+  const mcpConfig = mcp && mcp.config !== '{"mcpServers":{}}' ? mcp.config : null;
+  const flags = [
+    '--permission-mode', cliMode,
     // Siempre en modo "stream": además del resultado, Claude Code cuenta ahí el uso del plan y qué herramientas se usaron.
     '--output-format', 'stream-json', '--verbose',
-    ...(mcp && mcp.config !== '{"mcpServers":{}}' ? ['--mcp-config', mcp.config] : []),
     ...(strictMcp ? ['--strict-mcp-config'] : []),
     ...(noBuiltins ? ['--tools', ''] : []),
     ...(ctx.model ? ['--model', ctx.model] : []),
@@ -142,6 +145,7 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
     // Expertos: solo pueden leer la web en los dominios de sus fuentes oficiales (y buscar si esta activado).
     ...(tools.length ? ['--allowedTools', tools.join(',')] : []),
   ];
+  const systemPrompt = String(agent.system_prompt ?? '');
   const workdir = projectWorkdir(ctx.project);
   const timeoutMs = ctx.timeoutMs ?? runTimeoutMs();
   // Plan agotado: no se arranca nada hasta que se renueve (cada intento fallaría igual).
@@ -150,6 +154,8 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
   if (cfg.mode === 'none') {
     // Sin contenedor: el agente corre en el servidor, pero SIN heredar el entorno del servidor (claves, contrasenas, vault...).
     let brokerDir = null;
+    let callDir = null;
+    let child = null;
     // Con conectores, Claude Code tiene que esperar a que arranquen antes de dar paso al modelo: por defecto los conecta en
     // segundo plano y, si uno tarda (la CMDB tarda varios segundos), el agente empieza sin sus herramientas y se inventa la respuesta.
     const extra = { ...(ctx.env ?? {}), ...(mcp?.env ?? {}), ...(mcp ? { MCP_CONNECTION_NONBLOCKING: 'false' } : {}) };
@@ -165,19 +171,45 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
       // Sin contenedor no hay una orden `tvm` instalada: se deja una dentro de la carpeta de esta ejecucion y se pone en la ruta.
       if (ctx.broker) prependPath(env, writeTvmShim(join(brokerDir, 'bin')));
       const bin = claudeCommand();
+      // En Windows la línea de órdenes no puede pasar de 32.767 caracteres, y el prompt de un agente (memoria, habilidades,
+      // historial del ticket) o la configuración de sus conectores la superan con facilidad. Por eso el prompt va por la
+      // entrada estándar y las instrucciones del agente y los conectores, en ficheros de esta llamada que se borran al acabar.
+      callDir = mkdtempSync(join(tmpdir(), 'teamit-call-'));
+      chmodSync(callDir, 0o700);
+      const fileArgs = [];
+      if (systemPrompt) {
+        writeFileSync(join(callDir, 'instrucciones.txt'), systemPrompt, { mode: 0o600 });
+        fileArgs.push('--append-system-prompt-file', join(callDir, 'instrucciones.txt'));
+      }
+      if (mcpConfig) {
+        writeFileSync(join(callDir, 'conectores.json'), mcpConfig, { mode: 0o600 });
+        fileArgs.push('--mcp-config', join(callDir, 'conectores.json'));
+      }
+      const claudeArgs = ['-p', ...fileArgs, ...flags];
       // windowsHide: en Windows no se abre una ventana de consola por cada llamada.
-      const running = execFileAsync(bin.file, [...bin.args, ...claudeArgs], { timeout: timeoutMs, signal: ctx.signal, maxBuffer: CLAUDE_MAX_BUFFER, cwd: workdir, env, windowsHide: true });
-      // Sin nada que leer por la entrada estándar: si queda abierta, Claude Code espera 3 segundos por si le llega algo.
-      running.child?.stdin?.end();
-      const { stdout } = await running.catch((err) => { throw claudeFailure(err, { timeoutMs, signal: ctx.signal, mcp, cwd: workdir }); });
+      const options = { timeout: timeoutMs, signal: ctx.signal, maxBuffer: CLAUDE_MAX_BUFFER, cwd: workdir, env, windowsHide: true };
+      const failure = (err) => claudeFailure(err, { timeoutMs, signal: ctx.signal, mcp, cwd: workdir });
+      let running;
+      // Algunos fallos al arrancar el proceso (EINVAL, EPERM... en Windows) no llegan como promesa rechazada: se lanzan aquí.
+      try { running = execFileAsync(bin.file, [...bin.args, ...claudeArgs], options); } catch (err) { throw failure(err); }
+      child = running.child ?? null;
+      if (child) liveClaude.add(child);
+      // Si Claude Code termina antes de leerlo todo, escribir en su entrada da EPIPE: ese fallo ya llega por la promesa.
+      running.child?.stdin?.on('error', () => {});
+      running.child?.stdin?.end(prompt);
+      const { stdout } = await running.catch((err) => { throw failure(err); });
       return { ...parseClaudeStream(stdout, mcp), sandbox: 'none' };
     } finally {
       await ctx.broker?.close();
       if (brokerDir) rmSync(brokerDir, { recursive: true, force: true });
+      if (callDir) rmSync(callDir, { recursive: true, force: true });
+      if (child) liveClaude.delete(child);
     }
   }
   // Con contenedor: la carpeta del proyecto se monta de solo lectura salvo que haya un plan aprobado; la red sale por el proxy filtrado.
   const writable = mode !== 'plan';
+  // En el contenedor (Linux) no hay ese límite: todo va en la línea de órdenes, como siempre.
+  const claudeArgs = ['-p', prompt, '--append-system-prompt', systemPrompt, ...flags];
   const r = await runInSandbox(cfg, {
     runId: ctx.runId ?? 'run', claudeArgs, workdir, writable, env: ctx.env ?? {}, secretsDir: ctx.secretsDir,
     egressAllow: ctx.egressAllow ?? [], broker: ctx.broker ?? null, signal: ctx.signal, timeoutMs, maxBuffer: CLAUDE_MAX_BUFFER,
@@ -474,6 +506,8 @@ function buildPrompt({ ticket, comments, reports, project, connectors, agent, me
     '',
     ...(mcpLines.length ? [...mcpLines, ''] : []),
     'Trabaja este ticket desde tu rol. Entrega: diagnostico o plan, pasos concretos, riesgos y que debe aprobar una persona.',
+    // En modo plan, Claude Code guarda el plan en un fichero suyo (~/.claude/plans) que la persona no ve desde Teamit.
+    'Pon el resultado COMPLETO en tu respuesta final: es lo unico que se guarda en el ticket. No remitas a ficheros de plan ni a rutas internas de Claude Code.',
     ...(reports.length
       ? [
           '',
@@ -825,8 +859,13 @@ export function abortAll(reason = 'apagado del servidor') {
   for (const { controller } of controllers.values()) {
     if (!controller.signal.aborted) { controller.abort(reason); n += 1; }
   }
+  // Lo que no es un ticket (chat, vigilancias, evaluaciones) no tiene controlador propio: se para aquí.
+  for (const c of liveClaude) { try { c.kill(); } catch { /* ya había terminado */ } }
   return n;
 }
+
+/** Cuántos procesos de Claude Code hay en marcha ahora mismo (para las pruebas y el diagnóstico). */
+export const liveClaudeCount = () => liveClaude.size;
 
 export const activeRunCount = () => activeRuns.size;
 

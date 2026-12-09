@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { claudeCommand } from './claudebin.js';
+import { claudeCommand, claudeEnv } from './claudebin.js';
 
 /**
  * Cómo se usa Claude en este equipo y cuánto queda.
@@ -164,12 +164,19 @@ export function probeAuth({ exec = execFile, command = claudeCommand, now = () =
   return new Promise((resolve) => {
     let bin;
     try { bin = command(); } catch (e) { resolve({ ok: false, error: String(e.message).slice(0, 200) }); return; }
-    const child = exec(bin.file, [...bin.args, 'auth', 'status'], { timeout: 20_000, windowsHide: true }, (err, stdout) => {
-      let data = null;
-      try { data = JSON.parse(String(stdout ?? '').trim()); } catch { /* versiones antiguas no responden en JSON */ }
-      if (!data || typeof data !== 'object') { resolve({ ok: false, error: err ? String(err.message).split('\n')[0].slice(0, 200) : 'Claude Code no informa de su sesión (versión antigua)' }); return; }
-      resolve({ ok: true, ...noteAuthStatus(data, now()) });
-    });
+    let child;
+    try {
+      child = exec(bin.file, [...bin.args, 'auth', 'status'], { timeout: 20_000, windowsHide: true, env: claudeEnv() }, (err, stdout) => {
+        let data = null;
+        try { data = JSON.parse(String(stdout ?? '').trim()); } catch { /* versiones antiguas no responden en JSON */ }
+        if (!data || typeof data !== 'object') { resolve({ ok: false, error: err ? String(err.message).split('\n')[0].slice(0, 200) : 'Claude Code no informa de su sesión (versión antigua)' }); return; }
+        resolve({ ok: true, ...noteAuthStatus(data, now()) });
+      });
+    } catch (e) {
+      // En Windows algunos fallos al arrancar un programa (EINVAL, EPERM...) se lanzan en vez de llegar al callback.
+      resolve({ ok: false, error: String(e.message).split('\n')[0].slice(0, 200) });
+      return;
+    }
     child?.stdin?.end?.();
   });
 }

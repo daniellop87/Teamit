@@ -1,6 +1,9 @@
+import { mkdirSync } from 'node:fs';
 import { cookieHeader, createSession, createUser, publicUser } from './auth.js';
 import { logEvent } from './events.js';
 import { LOGIN_COMMAND, billingView, startClaudeLogin } from './billing.js';
+import { claudeRuntime, projectWorkdir } from './runner.js';
+import { AGENT_SANDBOX_DIR } from './agentcall.js';
 import {
   RESTART_CODE, SETTING_KEYS, appVersion, effectiveSettings, isLoopback, readSettingsFile, sameToken, validateSettings, writeSettingsFile,
 } from './appmode.js';
@@ -14,7 +17,30 @@ import {
  *   PUT  /api/system/settings       guarda los ajustes y, si hay lanzador, reinicia para aplicarlos (administradores)
  *   POST /api/system/restart        reinicia (administradores; solo con lanzador)
  *   POST /api/system/claude-login   abre en este equipo una ventana para iniciar sesión en Claude Code (administradores, desde este equipo)
+ *   POST /api/system/check          comprueba que Claude Code responde desde Teamit, con una llamada mínima real (administradores)
  */
+
+// Una sola comprobación a la vez: cada una es una llamada real (mínima) a Claude.
+let checking = false;
+
+/**
+ * Comprobación de punta a punta: arranca Claude Code exactamente como a un agente (mismo entorno, misma carpeta, mismos
+ * permisos) y le pide una respuesta de una palabra. Sirve para validar el equipo sin esperar a que falle un ticket.
+ */
+export async function checkClaude({ runtime = claudeRuntime, now = () => Date.now() } = {}) {
+  const t0 = now();
+  try {
+    mkdirSync(projectWorkdir({ workdir: AGENT_SANDBOX_DIR }), { recursive: true });
+    const r = await runtime('Comprobación de Teamit: responde solo con la palabra OK.', {
+      id: 'comprobacion', system_prompt: 'Esto es una comprobación automática de que Claude Code funciona desde Teamit. Responde solo con la palabra OK.',
+    }, { permissionMode: 'plan', tools: [], builtinTools: 'none', model: 'haiku', project: { workdir: AGENT_SANDBOX_DIR }, timeoutMs: 120_000, maxBudgetUsd: 0.1, runId: 'comprobacion' });
+    const answer = String((typeof r === 'string' ? r : r?.text) ?? '').trim();
+    if (!answer) return { ok: false, ms: now() - t0, error: 'Claude Code arrancó pero no devolvió ninguna respuesta.' };
+    return { ok: true, ms: now() - t0, answer: answer.slice(0, 120) };
+  } catch (e) {
+    return { ok: false, ms: now() - t0, error: String(e?.message ?? e).slice(0, 600) };
+  }
+}
 
 const count = (db, sql) => { try { return Number(db.prepare(sql).get().n); } catch { return 0; } };
 
@@ -73,22 +99,25 @@ export async function systemApi({ db, app, req, res, user, parts, env, h }) {
   if (resource !== 'system') return false;
   if (user.role !== 'admin') throw new h.HttpError(403, 'Solo para administradores');
   const supervised = !!app?.supervised;
-  const view = async (extra = {}) => ({
-    version: appVersion(),
-    supervised,
-    platform: process.platform,
-    settings: effectiveSettings(env),
-    saved: app?.settingsFile ? readSettingsFile(app.settingsFile) : {},
-    locked: app?.locked ?? SETTING_KEYS,
-    can_save: !!app?.settingsFile,
-    claude: app?.probeClaude ? await app.probeClaude({ fresh: !!extra.fresh }) : null,
-    // Cómo se usa Claude aquí (suscripción o pago por uso) y, con suscripción, cuánto queda del plan.
-    billing: await (async () => {
-      if (extra.fresh && app?.probeAuth && effectiveSettings(env).runtime === 'claude') await app.probeAuth();
-      return billingView(env);
-    })(),
-    ...extra,
-  });
+  const view = async (extra = {}) => {
+    const claude = app?.probeClaude ? await app.probeClaude({ fresh: !!extra.fresh }) : null;
+    // Cómo se usa Claude aquí (suscripción o pago por uso): se pregunta a Claude Code en cuanto está instalado, aunque los
+    // agentes sigan en demostración, para que al pasar a agentes reales el aviso sea el correcto (con suscripción no hay
+    // gasto en dólares que advertir).
+    if (extra.fresh && app?.probeAuth && (claude?.found || effectiveSettings(env).runtime === 'claude')) await app.probeAuth();
+    return {
+      version: appVersion(),
+      supervised,
+      platform: process.platform,
+      settings: effectiveSettings(env),
+      saved: app?.settingsFile ? readSettingsFile(app.settingsFile) : {},
+      locked: app?.locked ?? SETTING_KEYS,
+      can_save: !!app?.settingsFile,
+      claude,
+      billing: billingView(env),
+      ...extra,
+    };
+  };
 
   if (!sub && req.method === 'GET') { h.send(res, 200, await view({ fresh: req.headers['x-fresh'] === '1' })); return true; }
 
@@ -121,6 +150,17 @@ export async function systemApi({ db, app, req, res, user, parts, env, h }) {
     if (app) app.claudeLoginAt = now;
     logEvent(db, { actor: `user:${user.username}`, type: 'claude_login_started' });
     h.send(res, 202, { started: true, manual: r.manual });
+    return true;
+  }
+
+  if (sub === 'check' && req.method === 'POST') {
+    if (checking) throw new h.HttpError(409, 'Ya hay una comprobación en marcha');
+    checking = true;
+    try {
+      const result = await (app?.checkClaude ?? checkClaude)();
+      logEvent(db, { actor: `user:${user.username}`, type: 'claude_checked', detail: { ok: result.ok, ms: result.ms } });
+      h.send(res, 200, { ...result, billing: billingView(env) });
+    } finally { checking = false; }
     return true;
   }
 

@@ -552,7 +552,7 @@
     <div id="setupNoToken" hidden><p class="muted">Teamit está instalado pero todavía no tiene ninguna cuenta. Para crearla, abre Teamit desde su icono (menú Inicio o junto al reloj): así se comprueba que eres tú quien está delante de este equipo.</p></div>
     <form id="setupForm" style="display:grid;gap:10px" hidden>
       <p class="muted" style="margin:0">Crea tu cuenta de administrador. Solo se guarda en este equipo.</p>
-      <input name="username" placeholder="Usuario" autocomplete="username" value="admin" required pattern="[A-Za-z0-9._-]{3,32}" title="Entre 3 y 32 letras, números, punto, guion o guion bajo">
+      <input name="username" placeholder="Usuario" autocomplete="username" value="admin" required pattern="[A-Za-z0-9._\-]{3,40}" title="Entre 3 y 40 letras, números, punto, guion o guion bajo">
       <input name="password" type="password" placeholder="Contraseña (mínimo 12 caracteres)" autocomplete="new-password" minlength="12" required>
       <input name="password2" type="password" placeholder="Repite la contraseña" autocomplete="new-password" minlength="12" required>
       <button>Crear la cuenta y entrar</button>
@@ -1285,6 +1285,7 @@ async function testNotify() {
   renderSettings().catch(() => {});
 }
 // ---- Ajustes de la instalación (modo aplicación): agentes reales o de demostración, presupuesto y trabajo automático
+let systemCheck = null; // resultado de la última comprobación de Claude Code (botón «Comprobar que funciona»)
 async function waitRestart() {
   $('#restarting').hidden = false; stopLive();
   const up = async () => { try { return (await fetch('/api/health', { cache: 'no-store' })).ok; } catch { return false; } };
@@ -1299,6 +1300,16 @@ async function saveSystem(body) {
     if (r.restarting) await waitRestart(); else { toast(r.note); renderSystem().catch(() => {}); }
   } catch (e) { toast(e.message, 'bad'); }
 }
+// Cuándo se renueva una ventana del plan, dicho como lo diría una persona: «hoy, 16:10», «mañana, 09:00», «domingo, 19:00».
+function renewText(ts) {
+  const d = new Date(ts), now = new Date();
+  const hm = d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+  const days = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
+  if (days <= 0) return 'hoy, ' + hm;
+  if (days === 1) return 'mañana, ' + hm;
+  if (days < 7) return d.toLocaleDateString('es-ES', { weekday: 'long' }) + ', ' + hm;
+  return d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) + ', ' + hm;
+}
 // Uso del plan de Claude (suscripción): una barra por ventana, con cuándo se renueva.
 function planUsage(b) {
   const box = el('div', { class: 'plan-usage' });
@@ -1307,7 +1318,7 @@ function planUsage(b) {
   if (!u || !u.windows.length) { box.append(el('div', { class: 'muted' }, 'Uso del plan: se sabrá en cuanto un agente haga su primera llamada.')); return box; }
   for (const w of u.windows) {
     const pct = w.utilization == null ? null : Math.round(w.utilization * 100);
-    const when = w.resets_at ? ' · se renueva ' + new Date(w.resets_at).toLocaleString('es-ES', { weekday: 'long', hour: '2-digit', minute: '2-digit' }) : '';
+    const when = w.resets_at ? ' · se renueva ' + renewText(w.resets_at) : '';
     box.append(el('div', {}, w.name.charAt(0).toUpperCase() + w.name.slice(1) + ': ', el('b', {}, pct == null ? (w.status === 'rejected' ? 'agotada' : 'disponible') : pct + ' % usado'), when, pct == null ? '' : bar(pct, 100)));
   }
   box.append(el('small', { class: 'muted' }, 'Según Claude Code, ' + new Date(u.at).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + (u.overage ? ' · usando uso adicional' : '') + '.'));
@@ -1326,7 +1337,24 @@ async function renderSystem() {
     return box;
   };
   const c = s.claude;
-  const claudeLine = !c ? '' : c.found ? 'Claude Code está instalado en este equipo (' + c.version + ').' : 'No encuentro Claude Code en este equipo: instálalo, ábrelo una vez para iniciar sesión y vuelve aquí.';
+  const claudeLine = !c ? '' : c.found ? 'Claude Code está instalado en este equipo (versión ' + String(c.version).replace(/\s*\(Claude Code\)\s*$/, '') + ').' : 'No encuentro Claude Code en este equipo: instálalo, ábrelo una vez para iniciar sesión y vuelve aquí.';
+  // Comprobación de punta a punta: una llamada mínima real, como la de un agente (mismo entorno, misma carpeta).
+  const checkNote = el('div', { class: 'muted', style: 'margin:6px 0 0' });
+  const paintCheck = () => {
+    const r = systemCheck;
+    checkNote.hidden = !r;
+    if (!r) return;
+    checkNote.style.color = r.ok ? 'var(--ok)' : 'var(--bad)';
+    checkNote.textContent = r.ok
+      ? 'Funciona: Claude Code ha respondido desde Teamit en ' + Math.max(1, Math.round(r.ms / 1000)) + ' s. Los agentes reales pueden trabajar en este equipo.'
+      : 'No funciona: ' + r.error;
+  };
+  paintCheck();
+  const checkBtn = el('button', { class: 'secondary', type: 'button', onclick: async () => {
+    checkBtn.disabled = true; checkBtn.textContent = 'Comprobando…';
+    try { systemCheck = await api('system/check', { method: 'POST' }); } catch (e) { systemCheck = { ok: false, error: e.message }; }
+    renderSystem().catch(() => {});
+  } }, 'Comprobar que funciona');
   const budget = el('input', { type: 'number', min: '0', step: '1', placeholder: 'Sin límite', value: s.settings.budget_usd_month ?? '', disabled: lock('budget_usd_month'), ariaLabel: 'Presupuesto mensual en dólares' });
   // Suscripción o pago por uso: con suscripción no hay dinero que limitar, solo el uso del plan.
   const b = s.billing || { mode: 'api', known: false };
@@ -1365,7 +1393,8 @@ async function renderSystem() {
     el('div', {}, el('b', {}, 'Agentes'), el('div', { style: 'display:grid;gap:8px;margin-top:6px' },
       choice('mock', 'Demostración', 'Respuestas de ejemplo para ver cómo funciona. No gasta nada.'),
       choice('claude', 'Reales, con Claude Code', 'Los agentes razonan y trabajan de verdad con la sesión de Claude Code de este equipo.')),
-      el('p', { class: 'muted', style: 'margin:6px 0 0' + (c && !c.found ? ';color:var(--bad)' : '') }, claudeLine)),
+      el('p', { class: 'muted', style: 'margin:6px 0 0' + (c && !c.found ? ';color:var(--bad)' : '') }, claudeLine),
+      ...(c && c.found ? [el('div', { class: 'row', style: 'margin-top:6px;align-items:center;gap:8px' }, checkBtn, el('small', { class: 'muted' }, 'Hace una llamada mínima real, como la de un agente.')), checkNote] : [])),
     el('div', {}, el('label', {}, el('b', {}, 'Cómo usas Claude'), el('div', { style: 'margin-top:6px' }, billing)), billingNote,
       ...(b.auth && b.auth.logged_in === false ? [el('div', { style: 'margin-top:6px' }, claudeLoginControl(() => renderSystem()))] : []),
       ...(b.mode === 'subscription' ? [planUsage(b)] : [])),
@@ -1382,7 +1411,12 @@ async function renderSystem() {
         if (!lock('billing')) body.billing = billing.value;
         if (!lock('default_model')) body.default_model = defModel.value();
         if (!lock('chat_model')) body.chat_model = chatModel.value();
-        if (!subscription() && body.runtime === 'claude' && s.settings.runtime !== 'claude' && body.budget_usd_month == null && !confirm('Vas a activar los agentes reales con pago por uso y sin presupuesto mensual: trabajarán (y gastarán) sin límite. ¿Continuar?')) return;
+        // Solo se avisa del gasto si hay gasto: con suscripción manda el uso del plan, no los dólares.
+        const unknown = billing.value === 'auto' && !b.known;
+        const warn = !subscription() && body.runtime === 'claude' && s.settings.runtime !== 'claude' && body.budget_usd_month == null;
+        if (warn && !confirm(unknown
+          ? 'Todavía no se sabe si este equipo usa una suscripción de Claude o pago por uso (se sabrá en la primera llamada). Si es pago por uso, sin presupuesto mensual los agentes gastarán sin límite. ¿Continuar?'
+          : 'Vas a activar los agentes reales con pago por uso y sin presupuesto mensual: trabajarán (y gastarán) sin límite. ¿Continuar?')) return;
         saveSystem(body);
       } }, s.supervised ? 'Guardar y reiniciar' : 'Guardar')] : []),
       ...(s.supervised ? [el('button', { class: 'secondary', onclick: async () => { try { await api('system/restart', { method: 'POST' }); await waitRestart(); } catch (e) { toast(e.message, 'bad'); } } }, 'Reiniciar Teamit')] : [])),
@@ -2254,11 +2288,16 @@ document.querySelectorAll('.usermenu').forEach((m) => m.querySelector('.menu').a
 
 const ADMIN_VIEWS = new Set(['usuarios', 'credenciales', 'entorno']);
 let currentView = 'inicio';
-function go(view) { if (location.hash === '#/' + view) route(); else location.hash = '#/' + view; }
+// `then` se ejecuta cuando la sección ya está a la vista (p. ej. abrir el detalle de una evaluación después de ir a Diseños).
+let afterRoute = null;
+function go(view, then = null) { afterRoute = then; if (location.hash === '#/' + view) route(); else location.hash = '#/' + view; }
 function route() {
   const names = [...document.querySelectorAll('.view')].map((v) => v.dataset.view);
   let name = (location.hash.match(/^#\/([\w-]+)/) || [])[1] || 'inicio';
   if (!names.includes(name) || (ADMIN_VIEWS.has(name) && (!me || me.role !== 'admin'))) name = 'inicio';
+  // Un panel lateral (ticket, evaluación, agente) es de la sección en la que se abrió: al cambiar de sección se cierra,
+  // para que no tape la nueva (pasaba al volver atrás con el navegador o al saltar a otra sección desde un enlace).
+  if (name !== currentView) closeDrawers();
   currentView = name;
   document.querySelectorAll('.view').forEach((v) => { v.hidden = v.dataset.view !== name; });
   document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === name));
@@ -2273,6 +2312,8 @@ function route() {
   if (name === 'avisos') renderWatch().catch(watchFail);
   if (name === 'aprobaciones') renderChanges().catch(() => {});
   window.scrollTo(0, 0);
+  const then = afterRoute; afterRoute = null;
+  if (then) then();
 }
 window.addEventListener('hashchange', route);
 
@@ -2354,7 +2395,7 @@ async function renderHome() {
   if (reviews.length) {
     const rv = el('section', {}, el('h2', {}, 'Últimas evaluaciones de diseños'));
     for (const r of reviews.slice(0, 4)) {
-      rv.append(el('div', { class: 'list-item', onclick: () => { go('disenos'); showReview(r.id).catch(failReview); } },
+      rv.append(el('div', { class: 'list-item', onclick: () => go('disenos', () => showReview(r.id).catch(failReview)) },
         r.status === 'running' ? el('span', { class: 'rv-badge' }, 'Evaluando…') : r.status === 'failed' ? el('span', { class: 'rv-badge reject' }, 'Fallida') : el('span', { class: 'rv-badge ' + r.verdict }, RV_VERDICT[r.verdict]),
         el('span', { class: 'li-title' }, r.title), el('small', {}, r.overall_score == null ? '' : r.overall_score + '/100')));
     }
@@ -2951,7 +2992,7 @@ function actionCard(a) {
     body.push(el('h4', {}, a.title), el('details', {}, el('summary', {}, 'Ver el diseño que se enviará'), el('div', { class: 'md', style: 'margin-top:6px' }, mdNodes(a.payload.content))));
     if (a.payload.budget_monthly != null) body.push(el('small', { style: 'color:var(--muted)' }, 'Presupuesto mensual indicado: ' + a.payload.budget_monthly));
     if (a.status === 'proposed') buttons.append(el('button', { onclick: () => runChatAction(a, 'apply') }, 'Evaluar con los especialistas'));
-    if (a.status === 'applied') buttons.append(el('span', { class: 'ok-text' }, '✓ Evaluación en marcha'), el('button', { class: 'secondary', onclick: () => { go('disenos'); showReview(a.result.review_id).catch(failReview); } }, 'Ver resultado'));
+    if (a.status === 'applied') buttons.append(el('span', { class: 'ok-text' }, '✓ Evaluación en marcha'), el('button', { class: 'secondary', onclick: () => go('disenos', () => showReview(a.result.review_id).catch(failReview)) }, 'Ver resultado'));
   }
   if (a.status === 'proposed' && !chat.running.has(a.id)) buttons.append(el('button', { class: 'secondary', onclick: () => runChatAction(a, 'dismiss') }, 'Descartar'));
   if (a.status === 'dismissed') buttons.append(el('span', {}, 'Descartado'));
