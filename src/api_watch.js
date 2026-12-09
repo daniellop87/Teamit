@@ -1,5 +1,5 @@
 import {
-  WATCH_TEMPLATES, WatchError, acceptItem, countNew, createWatch, deleteWatch, dismissItem, listItems, listWatches, runWatchNow, updateWatch,
+  WATCH_TEMPLATES, WatchError, acceptItem, backfillBriefs, countNew, createWatch, deleteWatch, dismissItem, listItems, listWatches, runWatchNow, updateWatch,
 } from './watch.js';
 import { ActionError, applyAction, dismissAction, listActions } from './connector_actions.js';
 import { usableConnectors } from './mcp/registry.js';
@@ -28,6 +28,8 @@ export async function watchApi({ db, runtime, vault, settings, worker = null, re
     }
 
     if (!id && req.method === 'GET') {
+      // Los avisos antiguos sin resumen corto lo reciben en segundo plano; la pantalla lo muestra al refrescar.
+      if ((settings?.runtime ?? 'mock') !== 'mock') backfillBriefs(db, runtime, user, { env }).catch(() => {});
       send(200, {
         watches: listWatches(db, user),
         items: listItems(db, user, { limit: 150 }),

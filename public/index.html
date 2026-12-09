@@ -400,6 +400,27 @@
   .aviso details summary { cursor: pointer; color: var(--muted); font-size: 13px; } .aviso details > div { margin-top: 6px; }
   .aviso .ac-buttons { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 2px; }
   .aviso ul { margin: 0; padding-left: 20px; } .aviso ul small { color: var(--muted); }
+  .aviso h3 { font-size: 17px; line-height: 1.3; }
+  .av-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+  .av-sev { width: 20px; height: 20px; border-radius: 50%; display: inline-grid; place-items: center; font-weight: 800; font-size: 12px; color: #fff; background: var(--muted); flex: none; }
+  .av-sev.urgent { background: var(--bad); } .av-sev.normal { background: var(--warn); } .av-sev.info { background: var(--info); }
+  .av-sevtext { font-weight: 700; text-transform: uppercase; letter-spacing: .04em; font-size: 11px; color: var(--muted); }
+  .av-sevtext.urgent { color: var(--bad); } .av-sevtext.normal { color: var(--warn); } .av-sevtext.info { color: var(--info); }
+  .av-who { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text); background: var(--soft); border-radius: 999px; padding: 2px 10px 2px 2px; }
+  .av-avatar { width: 20px; height: 20px; border-radius: 50%; display: inline-grid; place-items: center; background: var(--accent-soft); color: var(--accent-text); font-size: 10px; font-weight: 700; }
+  .av-meta { color: var(--muted); font-size: 12px; }
+  .av-line { display: grid; grid-template-columns: 82px 1fr; gap: 10px; align-items: baseline; font-size: 14px; line-height: 1.4; }
+  .av-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; border-radius: 6px; padding: 2px 6px; text-align: center; }
+  .av-line.ask .av-label { background: var(--accent-soft); color: var(--accent-text); }
+  .av-line.act .av-label { background: var(--soft); color: var(--text); border: 1px solid var(--line); }
+  .av-to { margin-left: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .av-detail h4 { margin: 10px 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .av-detail > div { font-size: 13px; color: var(--muted); }
+  .aviso.decided { padding: 8px 14px; }
+  .av-done { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 13px; }
+  .av-done b { font-weight: 500; }
+  .card .av-head { margin-bottom: 4px; } .card .av-sevtext, .card .av-meta { display: none; }
+  .card .av-line { grid-template-columns: 1fr; gap: 2px; font-size: 12px; margin-top: 6px; } .card .av-label { justify-self: start; font-size: 10px; }
   .watch-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--line); } .watch-row:first-child { border-top: 0; }
   .watch-row .grow { flex: 1; min-width: 200px; } .watch-row small { color: var(--muted); display: block; }
   .empty-box { border: 1px dashed var(--line); border-radius: 12px; padding: 22px; text-align: center; color: var(--muted); }
@@ -1114,9 +1135,9 @@ function boardTicketCard(t) {
 function boardAvisoCard(i) {
   const btn = (label, cls, fn) => el('button', { class: 'card-btn ' + cls, onclick: (e) => { e.stopPropagation(); e.currentTarget.disabled = true; fn(); } }, label);
   const card = el('div', { class: 'card aviso-card sev-' + i.severity, draggable: 'true', onclick: () => go('avisos') },
-    el('div', { class: 'card-tags' }, el('span', { class: 'status ' + (i.severity === 'urgent' ? 'bad' : i.severity === 'normal' ? 'warn' : '') }, SEV[i.severity]), el('small', { class: 'muted' }, i.watch_name)),
+    avisoHead(i),
     el('div', { class: 'card-title' }, i.title),
-    ...(i.summary ? [el('small', {}, i.summary.length > 140 ? i.summary.slice(0, 140) + '…' : i.summary)] : []),
+    ...avisoLines(i, { compact: true }),
     el('div', { class: 'card-actions' },
       btn(i.tickets.length ? 'Encargar' : 'Atendido', '', () => boardAviso(i, 'accept')),
       btn('Descartar', 'ghost', () => boardAviso(i, 'dismiss'))));
@@ -2935,6 +2956,8 @@ async function renderWatch() {
       : (d.can_manage ? 'Todavía no vigilo nada. Elige abajo qué quieres que revise por ti.' : 'Todavía no hay vigilancias. Un administrador puede crearlas.')));
   }
   for (const i of fresh) box.append(avisoCard(i));
+  // Los avisos antiguos reciben su resumen corto en segundo plano: se vuelve a pintar cuando llega (una sola vez).
+  if (fresh.some((i) => !(i.brief && (i.brief.ask || i.brief.action))) && !watch.briefRetry) { watch.briefRetry = true; setTimeout(() => { if (currentView === 'avisos') renderWatch().catch(() => {}); else refreshBoardAvisos().catch(() => {}); }, 30_000); }
   $('#watchOldBox').hidden = !old.length;
   $('#watchOld').replaceChildren(...old.slice(0, 60).map(avisoCard));
 
@@ -2950,16 +2973,56 @@ async function renderWatch() {
   clearTimeout(watch.timer);
   if (currentView === 'avisos' && d.watches.some((w) => w.running)) watch.timer = setTimeout(() => renderWatch().catch(() => {}), 4000);
 }
+// Lo esencial de un aviso en tres líneas: quién, qué te piden y qué propone el equipo. Los avisos nuevos traen este
+// resumen corto; para los anteriores se saca de la primera frase de su texto.
+const SEV_ICON = { urgent: '!', normal: '•', info: 'i' };
+function firstSentence(text, max = 140) {
+  const t = String(text || '').replace(/\s+/g, ' ').replace(/^\s*(\d+[.)]|[-*•])\s*/, '').trim();
+  const cut = (t.match(/^.+?[.!?](\s|$)/) || [t])[0].trim();
+  return cut.length > max ? cut.slice(0, max - 1).trimEnd() + '…' : cut;
+}
+function avisoBrief(i) {
+  const b = i.brief || {};
+  return {
+    who: b.who || '',
+    ask: b.ask || firstSentence(i.summary),
+    action: b.action || (i.tickets.length ? 'Encargar: ' + firstSentence(i.tickets[0].title, 110) : firstSentence(i.proposal)),
+    to: [...new Set(i.tickets.map((t) => agentName(t.assignee_id)))].join(', '),
+  };
+}
+function avisoLines(i, { compact = false } = {}) {
+  const b = avisoBrief(i);
+  const line = (cls, label, text, extra) => el('div', { class: 'av-line ' + cls }, el('span', { class: 'av-label' }, label), el('span', { class: 'av-text' }, text, ...(extra ? [extra] : [])));
+  return [
+    ...(b.ask ? [line('ask', 'Te piden', b.ask)] : []),
+    ...(b.action ? [line('act', 'Propone', b.action, b.to && !compact ? el('span', { class: 'av-to' }, '→ ' + b.to) : null)] : []),
+  ];
+}
+function avisoHead(i) {
+  const b = avisoBrief(i);
+  return el('div', { class: 'av-head' },
+    el('span', { class: 'av-sev ' + i.severity, title: SEV[i.severity] }, SEV_ICON[i.severity] || '•'),
+    el('span', { class: 'av-sevtext ' + i.severity }, SEV[i.severity]),
+    ...(b.who ? [el('span', { class: 'av-who' }, el('span', { class: 'av-avatar' }, initials(b.who)), b.who)] : []),
+    el('span', { class: 'av-meta' }, i.watch_name + ' · ' + whenText(i.created_at)));
+}
 function avisoCard(i) {
   const decided = i.status !== 'new';
-  const nodes = [
-    el('div', { class: 'meta' }, el('span', { class: 'status ' + (i.severity === 'urgent' ? 'bad' : i.severity === 'normal' ? 'warn' : '') }, SEV[i.severity]), el('span', {}, i.watch_name), el('span', {}, whenText(i.created_at))),
-    el('h3', {}, i.title),
-  ];
-  if (i.summary) nodes.push(el('div', {}, i.summary));
-  if (i.proposal) nodes.push(el('details', { open: !decided }, el('summary', {}, 'Solución que propone'), el('div', { class: 'md' }, mdNodes(i.proposal))));
-  if (i.research) nodes.push(el('details', {}, el('summary', {}, 'Qué ha comprobado'), el('div', { class: 'md' }, mdNodes(i.research))));
-  if (i.tickets.length) nodes.push(el('div', {}, el('small', { style: 'color:var(--muted)' }, 'Trabajo que encargaría al equipo:'), el('ul', {}, ...i.tickets.map((t) => el('li', {}, t.title, el('small', {}, ' · ' + agentName(t.assignee_id) + ' · ' + PRIO[t.priority]))))));
+  if (decided) {
+    // Lo ya decidido ocupa una línea: qué era y qué se hizo.
+    const n = (i.result.ticket_ids || []).length;
+    return el('div', { class: 'aviso decided' }, el('div', { class: 'av-done' },
+      el('span', { class: i.status === 'accepted' ? 'ok-text' : 'muted' }, i.status === 'accepted' ? (n ? '✓ Encargado' : '✓ Atendido') : 'Descartado'),
+      el('b', {}, i.title), el('span', { class: 'av-meta' }, whenText(i.decided_at || i.created_at)),
+      ...(i.status === 'accepted' && n ? [el('a', { href: '#/tickets', class: 'app-link' }, 'Tablero')] : [])));
+  }
+  const nodes = [avisoHead(i), el('h3', {}, i.title), ...avisoLines(i)];
+  const detail = [];
+  if (i.summary) detail.push(el('h4', {}, 'Qué pasa'), el('div', {}, i.summary));
+  if (i.proposal) detail.push(el('h4', {}, 'Solución que propone'), el('div', { class: 'md' }, mdNodes(i.proposal)));
+  if (i.research) detail.push(el('h4', {}, 'Qué ha comprobado'), el('div', { class: 'md' }, mdNodes(i.research)));
+  if (i.tickets.length) detail.push(el('h4', {}, 'Trabajo que encargaría al equipo'), el('ul', {}, ...i.tickets.map((t) => el('li', {}, t.title, el('small', {}, ' · ' + agentName(t.assignee_id) + ' · ' + PRIO[t.priority])))));
+  if (detail.length) nodes.push(el('details', { class: 'av-detail' }, el('summary', {}, 'Ver el detalle'), el('div', {}, ...detail)));
   const buttons = el('div', { class: 'ac-buttons' });
   const act = async (verb, okMsg) => { try { const r = await api('watch/items/' + i.id + '/' + verb, { method: 'POST' }); toast(typeof okMsg === 'function' ? okMsg(r) : okMsg); await renderWatch(); load().catch(() => {}); } catch (e) { watchFail(e); } };
   if (!decided) {
