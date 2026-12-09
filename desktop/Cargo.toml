@@ -1,0 +1,21 @@
+[package]
+name = "teamit-desktop"
+version = "0.1.0"
+description = "Teamit de escritorio: presencia en la bandeja, barra flotante y panel de misiones"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"
+window-vibrancy = "0.6"
+arboard = { version = "3", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

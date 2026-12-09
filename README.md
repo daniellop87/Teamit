@@ -375,6 +375,18 @@ Los ajustes quedan en `data\servicio.json` y el registro en `data\logs\teamit.lo
 | `TEAMIT_SUPERVISED` / `TEAMIT_SETUP_TOKEN` / `TEAMIT_LOCAL_TOKEN` | las pone el lanzador | Uso interno de la aplicación de Windows: el servidor obedece al lanzador (salir, reiniciar), la primera cuenta se crea desde el navegador con un código de un solo uso, y el icono consulta cuántas decisiones hay pendientes. No hace falta definirlas a mano. |
 | `TEAMIT_HOME` | `%LOCALAPPDATA%\Teamit` | Solo para `Teamit.exe`: carpeta de datos de la aplicación. |
 
+## Teamit de escritorio (prototipo)
+
+Una capa muy ligera para usar Teamit sin abrir su ventana. Está hecha en Rust con Tauri 2 y usa el WebView2 que ya trae Windows. El ejecutable ocupa unos 4 MB y gasta unos 50 MB de memoria. El código está en `desktop/`.
+
+- **Presencia**: un punto en la bandeja de Windows. Gris si el equipo está en reposo, azul con pulso si escucha, ámbar con pulso si piensa, naranja con pulso si trabaja y naranja fijo si algo te espera. Hueco si falta entrar en Teamit o no hay conexión.
+- **Barra flotante** (`Ctrl+Espacio`): aparece sobre lo que tengas abierto, puede usar el texto que acabas de copiar y habla con el IT Manager. Muestra lo que ha consultado, la respuesta y lo que propone, con Aprobar o Descartar. Se va con `Esc` o al cambiar de ventana.
+- **Panel de misiones** (clic en el punto o `Ctrl+Mayús+Espacio`): lo que te espera, con Encargar, Posponer 1 h y Ver; lo que está en marcha; y el registro de hoy, que solo ven los administradores.
+
+Las pantallas las sirve el propio servidor (`public/desktop/*.html`), así que usan tu sesión y la misma API. La primera vez hay que entrar desde «Abrir Teamit» en el menú del punto, porque las ventanas de escritorio guardan su propia sesión. Si Teamit no está en `http://127.0.0.1:3000`, indícalo con la variable `TEAMIT_URL`.
+
+Para compilarlo: `cd desktop` y `cargo build --release`. El resultado queda en `desktop/target/release/teamit-desktop.exe`. Todavía no va en el instalador, no arranca con Windows y no tiene voz ni deshacer.
+
 ## API
 
 Todas las rutas (salvo `POST /api/auth/login`) exigen sesión. Autenticación: `POST /api/auth/login` (`username`, `password`), `POST /api/auth/logout`, `GET /api/auth/me`, `POST /api/auth/password` (`current`, `new`). Usuarios (solo admin): `GET/POST /api/users`, `PATCH/DELETE /api/users/:id`. Las rutas de proyectos, conectores y expertos que modifican datos son solo para admin.
