@@ -88,7 +88,9 @@
   .sidenav a.active { background: var(--soft); color: var(--text); font-weight: 600; box-shadow: inset 2px 0 0 var(--accent); }
   .count { background: var(--accent); color: #fff; border-radius: 10px; font-size: 11px; padding: 0 7px; font-weight: 600; }
   .count:empty { display: none; }
-  .content { padding: 32px 40px 64px; max-width: 1200px; width: 100%; min-width: 0; overflow-x: clip; }
+  .content { padding: 28px 32px 64px; max-width: 2400px; width: 100%; min-width: 0; overflow-x: clip; }
+  #watchItems { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 560px), 1fr)); gap: 12px; align-items: start; }
+  #watchItems > .aviso { margin-top: 0; } #watchItems > .aviso.decided, #watchItems > :not(.aviso) { grid-column: 1 / -1; }
   .view[hidden] { display: none !important; }
   .view-head { margin-bottom: 22px; }
   .view-head p { margin: 0; color: var(--muted); max-width: 720px; }
@@ -172,7 +174,7 @@
   /* Tickets */
   form.new { display: grid; grid-template-columns: 2fr 1fr 1fr auto; gap: 8px; }
   @media (max-width: 700px) { form.new { grid-template-columns: 1fr; } }
-  .board { display: grid; grid-template-columns: repeat(5, minmax(220px, 1fr)); gap: 12px; overflow-x: auto; padding: 4px 2px 8px; align-items: start; }
+  .board { display: grid; grid-template-columns: repeat(5, minmax(240px, 1fr)); gap: 12px; overflow-x: auto; padding: 4px 2px 8px; align-items: start; }
   .col { background: var(--soft); border-radius: var(--radius); padding: 10px; min-height: 200px; border: 2px dashed transparent; transition: border-color .15s, background .15s; }
   .col.drop { border-color: var(--accent); background: var(--accent-soft); }
   .col h3 { margin: 0 0 2px; font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; display: flex; align-items: center; justify-content: space-between; }
@@ -421,6 +423,7 @@
   .av-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; border-radius: 6px; padding: 2px 6px; text-align: center; }
   .av-line.ask .av-label { background: var(--accent-soft); color: var(--accent-text); }
   .av-line.act .av-label { background: var(--soft); color: var(--text); border: 1px solid var(--line); }
+  .av-line.miss .av-label { background: #fff3cd; color: #7a5300; } .av-line.miss .av-text { color: #7a5300; }
   .av-to { margin-left: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
   .av-detail h4 { margin: 10px 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
   .av-detail > div { font-size: 13px; color: var(--muted); }
@@ -3044,6 +3047,7 @@ function avisoBrief(i) {
     to: [...new Set(i.tickets.map((t) => agentName(t.assignee_id)))].join(', '),
     source: b.source || (/correo/i.test(i.watch_name || '') ? 'outlook' : /ticket|incidencia|proyecto|tarea|t[ée]cnico/i.test(i.watch_name || '') ? 'gestion' : ''),
     link: b.link || '',
+    missing: Array.isArray(b.missing) ? b.missing : [],
   };
 }
 function avisoLines(i, { compact = false } = {}) {
@@ -3052,6 +3056,7 @@ function avisoLines(i, { compact = false } = {}) {
   return [
     ...(b.ask ? [line('ask', 'Te piden', b.ask)] : []),
     ...(b.action ? [line('act', 'Propone', b.action, b.to && !compact ? el('span', { class: 'av-to' }, '→ ' + b.to) : null)] : []),
+    ...(b.missing.length ? [line('miss', 'Falta', b.missing.join(' · '))] : []),
   ];
 }
 function avisoHead(i) {

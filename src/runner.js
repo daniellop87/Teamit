@@ -12,6 +12,7 @@ import { assertCanRun, auditDigest, ingestAuditBlocks, isAuditKind, isAuditTicke
 import { logEvent } from './events.js';
 import { noteToolHealth } from './mcp/registry.js';
 import { createMemory, maintainMemory, memoryLines, retrieve, touch } from './memory.js';
+import { WORK_RULES, learnToolUse, toolMemoryLines } from './toolmemory.js';
 import { resolveConsulta, sendMessages, takeNotices, ticketDepth } from './messaging.js';
 import {
   parseBlock, parseDelegation, parseImprovements, parseMemories, parseMessages, parseSkillsUsed, parseSubagents,
@@ -672,7 +673,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     }
   }
   const mcpLines = [...nativePromptLines(mcp), ...proposalPromptLines(proposable)];
-  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines });
+  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...WORK_RULES, ...toolMemoryLines(db, { query })] });
   db.prepare(
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)
      VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -786,6 +787,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   }
   const toolCalls = usage.tool_calls ?? [];
   try { noteToolHealth(db, toolCalls); } catch { /* solo es un aviso para Integraciones */ }
+  try { learnToolUse(db, { task: ticket.title, toolCalls }); } catch { /* aprender es un extra */ }
   if (toolCalls.length) {
     db.prepare('UPDATE runs SET tool_calls = ? WHERE id = ?').run(JSON.stringify(toolCalls.map((c) => ({ connector: c.connector_name, tool: c.tool, write: c.write, status: c.status, arguments: c.arguments, preview: c.preview.slice(0, 300) }))), runId);
     logEvent(db, { actor, type: 'mcp_tools_used', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { run: runId, calls: toolCalls.length, writes: toolCalls.filter((c) => c.write && c.status === 'ok').map((c) => `${c.connector_name} › ${c.tool}`).slice(0, 20) } });

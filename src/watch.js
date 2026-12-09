@@ -8,6 +8,7 @@ import { slaHours } from './runner.js';
 import { nativeMcp, nativePromptLines } from './mcp/native.js';
 import { cleanLink, normOrigin, webLinkLines } from './mcp/weblinks.js';
 import { fixedModelOf } from './router.js';
+import { WORK_RULES, learnToolUse, saveLearned, taskMemoryLines, toolMemoryLines } from './toolmemory.js';
 
 /**
  * Vigilancia proactiva. Cada cierto tiempo el IT Manager revisa lo que se le ha pedido (el correo, los tickets...),
@@ -162,16 +163,20 @@ export function buildWatchPrompt({ db, watch, native = null, known = [], now = D
     '3. Propón una solución concreta y realista. Si la solución necesita trabajo, reparte tareas entre tu equipo.',
     '4. No avises de publicidad, boletines, notificaciones automáticas sin nada que hacer, ni de asuntos ya resueltos o ya avisados.',
     '5. No cambias nada: solo lees, investigas y propones. Una persona decide después.',
-    '6. Sé rápido: primero UNA búsqueda filtrada (por persona, estado, fecha) en vez de listarlo todo; abre el detalle (hilo, ficha) solo de lo que vayas a avisar, como mucho 5; no consultes sistemas que no aporten nada a este aviso. Lo ya avisado no lo vuelvas a abrir.',
+    '6. Datos de verdad: cada aviso se basa en lo que acabas de consultar, no en suposiciones. Si para decidir falta información, búscala antes en los sistemas; si sigue faltando, ponlo en "missing" (qué falta y a quién pedirlo).',
+    '7. Sé rápido: primero UNA búsqueda filtrada (por persona, estado, fecha) en vez de listarlo todo; abre el detalle (hilo, ficha) solo de lo que vayas a avisar, como mucho 5; no consultes sistemas que no aporten nada a este aviso. Lo ya avisado no lo vuelvas a abrir.',
     '',
+    ...WORK_RULES,
+    ...toolMemoryLines(db, { query: `${watch.name} ${watch.instructions}` }),
+    ...taskMemoryLines(db, { projectId: watch.project_id, query: `${watch.name} ${watch.instructions}` }),
     ...webLinkLines(db),
     '',
     `Entrega: un bloque \`\`\`avisos con un array JSON (máximo ${MAX_ITEMS_PER_RUN} avisos, los más importantes primero; [] si no hay nada). Formato exacto:`,
     '```avisos',
-    '[{"source_key": "<identificador estable del origen: el id del correo o del ticket>", "severity": "info|normal|urgent", "title": "<qué pasa, en pocas palabras (máximo 70 caracteres)>", "who": "<quién lo pide o de dónde viene: persona y empresa, p. ej. Inés Fernández · DAKS>", "ask": "<qué te piden o qué necesitas decidir, en una frase corta que empiece por verbo>", "action": "<qué propone hacer el equipo, en una frase corta que empiece por verbo>", "source": "outlook|teams|calendario|sharepoint|gestion|cmdb|otro (de dónde viene)", "link": "<enlace web https para abrir el origen: la incidencia, el correo, el proyecto…; vacío si no lo tienes>", "summary": "<qué ocurre, quién lo pide y desde cuándo>", "research": "<qué has comprobado y qué has encontrado, con datos concretos>", "proposal": "<la solución que propones, paso a paso>", "tickets": [{"title": "...", "description": "<todo el contexto: el agente no ve esta revisión>", "assignee_id": "<id del equipo>", "priority": "low|medium|high|urgent"}]}]',
+    '[{"source_key": "<identificador estable del origen: el id del correo o del ticket>", "severity": "info|normal|urgent", "title": "<qué pasa, en pocas palabras (máximo 70 caracteres)>", "who": "<quién lo pide o de dónde viene: persona y empresa, p. ej. Inés Fernández · DAKS>", "ask": "<qué te piden o qué necesitas decidir, en una frase corta que empiece por verbo>", "action": "<qué propone hacer el equipo, en una frase corta que empiece por verbo>", "source": "outlook|teams|calendario|sharepoint|gestion|cmdb|otro (de dónde viene)", "link": "<enlace web https para abrir el origen: la incidencia, el correo, el proyecto…; vacío si no lo tienes>", "missing": ["<dato que falta para decidir y a quién pedirlo; solo si lo has buscado y no está>"], "summary": "<qué ocurre, quién lo pide y desde cuándo>", "research": "<qué has comprobado y qué has encontrado, con datos concretos>", "proposal": "<la solución que propones, paso a paso>", "tickets": [{"title": "...", "description": "<todo el contexto: el agente no ve esta revisión>", "assignee_id": "<id del equipo>", "priority": "low|medium|high|urgent"}]}]',
     '```',
     'La persona lee los avisos de un vistazo: "title", "who", "ask" y "action" deben entenderse en dos segundos, sin jerga ni detalles (los detalles van en summary, research y proposal).',
-    `"tickets" es opcional (máximo ${MAX_TICKETS_PER_ITEM} por aviso). Fuera del bloque, escribe solo una línea de resumen.`,
+    `"tickets" es opcional (máximo ${MAX_TICKETS_PER_ITEM} por aviso). "missing" es opcional (máximo 3). Fuera del bloque, escribe solo una línea de resumen y, si has aprendido algo de las herramientas, el bloque memoria.`,
     '',
     'Equipo disponible (usa estos id en assignee_id):',
     ...team,
@@ -203,7 +208,8 @@ export function parseItems(db, output) {
     items.push({
       source_key: key, severity: SEVERITIES.includes(raw.severity) ? raw.severity : 'normal', title,
       summary: clean(raw.summary, 2000), research: clean(raw.research, 6000), proposal: clean(raw.proposal, 8000), tickets,
-      brief: { who: clean(raw.who, 80), ask: clean(raw.ask, 160), action: clean(raw.action, 160), source: normOrigin(raw.source), link: cleanLink(raw.link) },
+      brief: { who: clean(raw.who, 80), ask: clean(raw.ask, 160), action: clean(raw.action, 160), source: normOrigin(raw.source), link: cleanLink(raw.link),
+        missing: (Array.isArray(raw.missing) ? raw.missing : []).map((m) => clean(m, 160)).filter(Boolean).slice(0, 3) },
     });
   }
   return items;
@@ -261,6 +267,7 @@ export async function runWatch(db, runtime, vault, watchId, { env = process.env 
         logEvent(db, { actor: `agent:${manager.id}`, type: it.severity === 'urgent' ? 'watch_item_urgent' : 'watch_item_new', entity_type: 'watch_item', entity_id: id, project_id: watch.project_id, detail: { watch: watch.name } });
       }
     }
+    try { saveLearned(db, { output: redact(output), projectId, author: manager.id }); } catch { /* aprender es un extra */ }
   } catch (err) {
     status = 'failed';
     error = (native?.redact ?? ((t) => t))(String(err.message)).slice(0, 400);
@@ -268,6 +275,7 @@ export async function runWatch(db, runtime, vault, watchId, { env = process.env 
     native?.cleanup();
     activeWatches.delete(watchId);
   }
+  try { learnToolUse(db, { task: `vigilancia «${watch.name}»`, toolCalls }); } catch { /* aprender es un extra */ }
   const now = Date.now();
   // Si falla, no se reintenta enseguida: como poco un cuarto de hora (para no gastar en bucle).
   const wait = Math.max(watch.interval_minutes, status === 'failed' ? 15 : 0) * 60_000;
