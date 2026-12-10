@@ -397,7 +397,7 @@
 
       try { await load(); } catch (e) { root.replaceChildren(ui.head('Personas'), ui.notice(e.message, 'bad')); return; }
       const search = h('label', { class: 'team-search' }, icon('search', 15),
-        h('input', { placeholder: 'Buscar persona, habilidad o cliente', 'aria-label': 'Buscar persona, habilidad o cliente', oninput: (e) => { q = e.target.value; if (tab !== 'personas') { tab = 'personas'; paint(); } else paintList(); } }));
+        h('input', { placeholder: 'Buscar persona o habilidad', 'aria-label': 'Buscar persona, habilidad o cliente', oninput: (e) => { q = e.target.value; if (tab !== 'personas') { tab = 'personas'; paint(); } else paintList(); } }));
       const tools = [search];
       if (admin) tools.push(ui.btn('Traer de Gestión', { icon: 'download', title: 'Trae los técnicos de Gestión y los enlaza con su ficha', onclick: importAll }), ui.btn('Persona', { primary: true, icon: 'plus', onclick: () => edit(null) }));
       root.replaceChildren(ui.head('Personas', 'Tu equipo humano: qué sabe cada uno, su nivel, su carga y si está hoy. Los agentes lo tienen en cuenta para sugerir a quién dar cada cosa.', tools), tabsBox, body);
