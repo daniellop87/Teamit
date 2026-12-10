@@ -131,12 +131,14 @@ TM.view('auditoria', {
         { id: 'findings', label: 'Hallazgos', count: open || '' },
         { id: 'inventory', label: 'Inventario', count: inventory.length || '' },
         { id: 'report', label: 'Informe' },
+        { id: 'web', label: 'Navegador' },
       ], st.tab, (id) => { st.tab = id; drawBody(); }));
       drawBody();
     }
     function drawBody() {
       if (st.tab === 'inventory') body.replaceChildren(...drawInventory());
       else if (st.tab === 'report') body.replaceChildren(drawReport());
+      else if (st.tab === 'web') body.replaceChildren(ui.card({ title: 'Lo que hicieron en la web', icon: 'globe', sub: 'Cada sesión del navegador de los agentes en este proyecto, con sus pasos, capturas y lo que se bloqueó.', body: ui.webTrail(p.id, { limit: 50 }) }));
       else body.replaceChildren(...drawFindings());
     }
 

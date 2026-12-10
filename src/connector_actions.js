@@ -5,6 +5,7 @@ import { availableConnectors } from './connectors.js';
 import { logEvent } from './events.js';
 import { parseBlock } from './protocol.js';
 import { assertCallable, checkArgs, createMcpPool, mcpCatalog } from './mcp/registry.js';
+import { BROWSER_ID, applyBrowserAction, browserCatalog } from './browser/index.js';
 
 /**
  * Cambios en sistemas externos que propone un agente mientras trabaja en un ticket (bloque ```cambios).
@@ -19,9 +20,13 @@ const clean = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
 /** Herramientas que un agente puede PROPONER (política «pedir aprobación») en un proyecto. */
 export function proposableCatalog(db, projectId) {
-  return mcpCatalog(db, projectId)
-    .map((c) => ({ ...c, tools: c.tools.filter((t) => t.policy === 'approve') }))
-    .filter((c) => c.tools.length);
+  return [
+    ...mcpCatalog(db, projectId)
+      .map((c) => ({ ...c, tools: c.tools.filter((t) => t.policy === 'approve') }))
+      .filter((c) => c.tools.length),
+    // El navegador: rellenar, pulsar y enviar en una web se propone y lo aprueba una persona (salvo en autonomía total).
+    ...browserCatalog(db, projectId),
+  ];
 }
 
 export function proposalPromptLines(catalog) {
@@ -82,6 +87,7 @@ export async function applyAction(db, vault, id, user, access) {
   const projectId = a.project_id ?? 'general';
   if (!(access.admin || access.isManager(projectId))) throw new ActionError('Para ejecutar cambios en un sistema externo hay que ser administrador o responsable del proyecto', 403);
   if (a.status !== 'proposed') throw new ActionError('Este cambio ya se hizo, se está haciendo o se descartó', 409);
+  if (a.connector_id === BROWSER_ID) return applyBrowser(db, vault, a, user);
   const conn = db.prepare('SELECT * FROM connectors WHERE id = ?').get(a.connector_id);
   if (!conn || !availableConnectors(db, projectId).some((c) => c.id === conn.id)) throw new ActionError('El conector ya no está disponible en este proyecto', 409);
   const args = JSON.parse(a.arguments);
@@ -118,6 +124,32 @@ export async function applyAction(db, vault, id, user, access) {
   }
   logEvent(db, { actor: `user:${user.username}`, type: 'mcp_action_applied', entity_type: 'connector', entity_id: conn.id, project_id: a.project_id, detail: { tool: a.tool, status, ms: Date.now() - t0, source: a.source_type, arguments: Object.keys(args) } });
   return publicAction(db.prepare('SELECT * FROM connector_actions WHERE id = ?').get(id));
+}
+
+/** Una acción del navegador aprobada: la hace Teamit con los pasos exactos, en una sesión nueva del perfil del agente. */
+async function applyBrowser(db, vault, a, user) {
+  const claim = db.prepare("UPDATE connector_actions SET status = 'running', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'proposed'").run(Date.now(), user.username, a.id);
+  if (Number(claim.changes) !== 1) throw new ActionError('Este cambio ya se está haciendo o ya se hizo', 409);
+  const t0 = Date.now();
+  let r;
+  try {
+    r = await applyBrowserAction(db, vault, a);
+  } catch (err) {
+    // No llegó a empezar (navegador apagado, argumentos no válidos...): vuelve a quedar propuesto.
+    db.prepare("UPDATE connector_actions SET status = 'proposed', decided_at = NULL, decided_by = NULL WHERE id = ?").run(a.id);
+    throw new ActionError(String(err.message).slice(0, 300), 409);
+  }
+  const now = Date.now();
+  db.prepare('UPDATE connector_actions SET status = ?, result = ?, error = ?, decided_at = ? WHERE id = ?')
+    .run(r.status, JSON.stringify({ output: r.output.slice(0, 4000), browser: r.summary }), r.error, now, a.id);
+  if (a.source_type === 'ticket' && db.prepare('SELECT 1 AS x FROM tickets WHERE id = ?').get(a.source_id)) {
+    db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(
+      randomUUID(), a.source_id, user.username,
+      r.status === 'applied' ? `Acción en la web aprobada y hecha: ${a.title}. Los pasos y las capturas quedan en Actividad.` : `Acción en la web aprobada pero NO se pudo terminar: ${a.title}. ${r.error}`, now,
+    );
+  }
+  logEvent(db, { actor: `user:${user.username}`, type: 'browser_action_applied', entity_type: 'connector', entity_id: BROWSER_ID, project_id: a.project_id, detail: { action: a.id, title: a.title, status: r.status, ms: now - t0, steps: r.summary?.steps ?? 0 } });
+  return publicAction(db.prepare('SELECT * FROM connector_actions WHERE id = ?').get(a.id));
 }
 
 export function dismissAction(db, id, user, access) {

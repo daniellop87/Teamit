@@ -19,7 +19,7 @@ TM.view('integraciones', {
     const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
     const qs = p ? '?project_id=' + encodeURIComponent(p.id) : '';
 
-    let mcp = null, conns = [], imps = [];
+    let mcp = null, conns = [], imps = [], web = null;
     const view = { tab: admin ? 'mcp' : 'conectores', filter: 'all', q: '', imp: 'pending' };
     const picked = new Set();
     const dr = { id: null, tab: 'tools', toolQ: {}, ctx: null };
@@ -33,12 +33,13 @@ TM.view('integraciones', {
     }
 
     async function load() {
-      const [m, c, i] = await Promise.all([
+      const [m, c, i, b] = await Promise.all([
         admin ? api('mcp').catch((e) => ({ error: e.message, connectors: [] })) : null,
         api('connectors' + qs).catch(() => []),
         api('improvements' + qs).catch(() => []),
+        admin && p ? api('browser' + qs).catch(() => null) : null,
       ]);
-      mcp = m; conns = c; imps = i;
+      mcp = m; conns = c; imps = i; web = b;
       if (mcp) for (const id of [...picked]) if (!mcp.connectors.some((x) => x.id === id)) picked.delete(id);
     }
     const list = () => (mcp && mcp.connectors) || [];
@@ -136,13 +137,34 @@ TM.view('integraciones', {
             : 'Solo consultan. Cuando hace falta un cambio, lo proponen y lo apruebas tú.')),
         sw);
 
+      // Navegador: integración propia de Teamit, se enciende proyecto a proyecto (apagada por defecto).
+      const wp = web && web.project;
+      const webSub = !p ? 'Elige un proyecto arriba para encenderlo o apagarlo.'
+        : !web ? 'No se pudo leer su estado.'
+          : !web.browser_found ? 'No hay Edge ni Chrome en este equipo: no podrá arrancar.'
+            : !wp.enabled ? 'Apagado en ' + p.name + '. Al encenderlo solo podrán ir a los destinos permitidos del proyecto.'
+              : (wp.mode === 'write' ? 'Encendido en autonomía total: pueden mirar y actuar.' : 'Encendido: pueden abrir, leer, capturar e iniciar sesión; rellenar o enviar algo pasa por Aprobaciones.')
+                + ' Destinos: ' + (wp.allow.length ? wp.allow.join(', ') : 'ninguno (lo bloqueará todo)') + '.';
+      const webCard = h('div', { class: 'card mcp-write' + (wp && wp.enabled ? ' on' : '') },
+        h('span', { class: 'mcp-wico' }, icon('globe', 18)),
+        h('div', { class: 'grow' },
+          h('b', null, 'Navegador de los agentes'),
+          h('div', { class: 'muted small' }, webSub)),
+        p ? ui.btn('Destinos', { small: true, ghost: true, onclick: () => TM.go('proyecto') }) : null,
+        wp ? ui.toggle(!!wp.enabled, async (next) => {
+          await api('projects/' + p.id, { method: 'PATCH', body: { browser_enabled: next } });
+          await TM.loadBase();
+          TM.toast(next ? 'Navegador encendido en ' + p.name : 'Navegador apagado en ' + p.name, { kind: 'ok' });
+          await reload();
+        }, { title: 'Navegador en este proyecto' }) : null);
+
       parts.top.replaceChildren(...banners,
         h('div', { class: 'grid g4' },
           tile('Integraciones', String(cs.length), 'Ver todas', 'all'),
           tile('Activas', String(on), on === 1 ? 'la usa el equipo' : 'las usa el equipo', 'on', on ? 'var(--ok)' : null),
           tile('Necesitan atención', String(attn), attn ? 'Pulsa para verlas' : 'Todo en orden', 'attn', attn ? 'var(--warn)' : null),
           tile('Herramientas en uso', used + ' / ' + tools, tools ? Math.round((used / tools) * 100) + '% del total' : 'Ninguna todavía')),
-        write);
+        write, webCard);
     }
     function paintFilter() {
       parts.filter.replaceChildren(ui.chips([{ id: 'all', label: 'Todas' }, { id: 'on', label: 'Activas' }, { id: 'attn', label: 'Requieren atención' }, { id: 'off', label: 'Inactivas' }],

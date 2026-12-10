@@ -816,6 +816,7 @@
             <h3>Inventario</h3><div id="inventory"></div>
             <h3>Informe del coordinador</h3><pre id="auditReport" style="white-space:pre-wrap;margin:0"></pre>
           </details>
+          <details id="auditWeb" style="margin-top:12px"><summary>Lo que hicieron en la web (navegador de los agentes)</summary><div id="auditWebTrail"></div></details>
         </section>
       </div>
 
@@ -879,6 +880,7 @@
       <div class="view" data-view="actividad" hidden>
         <div class="view-head"><h1>Actividad y gasto</h1><p>Cuánto llevan gastado los agentes este mes frente a su presupuesto, y qué ha pasado últimamente.</p></div>
         <section><div id="stats"></div></section>
+        <section><h2>En la web</h2><p class="muted" style="margin-top:0">Lo que hicieron los agentes con su navegador: cada página, cada paso y su captura.</p><div id="webTrail"></div></section>
         <section class="admin-only"><h2>Registro de actividad</h2><div id="events" style="max-height:420px;overflow:auto"></div></section>
       </div>
 
@@ -900,6 +902,10 @@
           <div class="switch-card" id="writeRow">
             <div class="grow"><b id="writeTitle">Los agentes piden aprobación antes de cambiar nada</b><small id="writeHelp"></small></div>
             <button class="switch" id="writeSwitch" role="switch" aria-checked="false" aria-label="Los agentes pueden hacer cambios sin pedir aprobación"></button>
+          </div>
+          <div class="switch-card" id="webRow">
+            <div class="grow"><b>Navegador de los agentes</b><small id="webHelp">Elige un proyecto para encenderlo o apagarlo.</small></div>
+            <button class="switch" id="webSwitch" role="switch" aria-checked="false" aria-label="Navegador de los agentes en este proyecto"></button>
           </div>
           <div id="mcpBanners"></div>
           <div class="err" id="mcpError"></div>
@@ -1486,7 +1492,8 @@ $('#editProject').addEventListener('click', async () => {
     fields: [{ name: 'name', label: 'Nombre' }, { name: 'description', label: 'Descripción', type: 'textarea' },
       { name: 'workdir', label: 'Carpeta de trabajo (relativa, opcional)', hint: 'Subcarpeta de TEAMIT_WORKDIR donde trabajan los agentes de este proyecto.' },
       { name: 'autonomy', label: 'Autonomía del equipo', type: 'select', options: [['consultar', 'Solo consultan: nunca actúan'], ['proponer', 'Te piden permiso para todo'], ['confiar', 'Lo de prioridad baja y media lo hacen solos; lo importante te lo preguntan'], ['autonomo', 'Actúan solos, también en tus sistemas']], hint: 'Lo que se aprueba solo queda en el registro igual que si lo hubieras aprobado tú.' },
-      { name: 'egress_allow', label: 'Destinos de red permitidos a sus agentes (uno por línea: host, host:puerto o *.dominio)', type: 'textarea', hint: 'Solo con aislamiento activado. Además de lo imprescindible (el modelo) y de lo que usan sus conectores y credenciales. Ej.: registry.npmjs.org, *.pypi.org' },
+      { name: 'egress_allow', label: 'Destinos de red permitidos a sus agentes (uno por línea: host, host:puerto o *.dominio)', type: 'textarea', hint: 'Lo único que puede abrir su navegador, y lo que se suma al aislamiento cuando está activado (además del modelo y de lo que usan sus conectores y credenciales). Ej.: portal.proveedor.com, *.pypi.org' },
+      { name: 'browser_enabled', label: 'Navegador de los agentes: pueden abrir y leer webs de los destinos permitidos (rellenar o enviar algo pasa por Aprobaciones salvo en autonomía total)', type: 'checkbox' },
       { name: 'members', label: 'Quien tiene acceso (uno por línea: usuario o usuario:manager)', type: 'textarea', hint: 'Los administradores ven todos los proyectos. El responsable (manager) además aprueba o rechaza las acciones de los agentes.' },
       { name: 'origin_type', label: 'Origen del proyecto', type: 'select', options: [['existing', 'Ya existe un entorno/sistema que auditar'], ['new', 'Parte de cero (se audita el origen: requisitos, alcance, dependencias)']] },
       { name: 'origin_notes', label: 'Notas del origen (lo que sepas)', type: 'textarea', hint: 'Dominios, servidores, repositorios, proveedores, contactos... Cuanto más des, menos lagunas tendrá la auditoría.' },
@@ -1494,7 +1501,7 @@ $('#editProject').addEventListener('click', async () => {
     onSave: async (b) => {
       const list = b.members.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const [username, role] = l.split(':'); return { username: username.trim(), role: (role || 'member').trim() }; });
       await api('projects/' + p.id + '/members', { method: 'PUT', body: { members: list } });
-      return api('projects/' + p.id, { method: 'PATCH', body: { egress_allow: b.egress_allow.split('\n').map((x) => x.trim()).filter(Boolean), autonomy: b.autonomy, name: b.name, description: b.description, origin_type: b.origin_type, origin_notes: b.origin_notes, workdir: b.workdir.trim() || null, budget_usd_month: num(b.budget_usd_month) } });
+      return api('projects/' + p.id, { method: 'PATCH', body: { egress_allow: b.egress_allow.split('\n').map((x) => x.trim()).filter(Boolean), browser_enabled: !!b.browser_enabled, autonomy: b.autonomy, name: b.name, description: b.description, origin_type: b.origin_type, origin_notes: b.origin_notes, workdir: b.workdir.trim() || null, budget_usd_month: num(b.budget_usd_month) } });
     } });
 });
 function editConnector(c) {
@@ -2204,6 +2211,32 @@ function bar(spent, limit) {
   const pct = Math.min(100, (spent / limit) * 100);
   return el('div', { style: 'background:var(--bg);border-radius:4px;height:8px;margin:2px 0 6px' }, el('div', { style: `height:8px;border-radius:4px;width:${pct}%;background:${pct > 90 ? 'var(--bad)' : pct > 70 ? 'var(--warn)' : 'var(--ok)'}` }));
 }
+// Navegador de los agentes: sesiones del proyecto y, al abrir una, cada paso con su captura.
+const WEB_TOOL = { navegar: 'Abrió', leer_pagina: 'Leyó', captura: 'Capturó', seguir_enlace: 'Siguió un enlace', atras: 'Volvió atrás', iniciar_sesion: 'Inició sesión', actuar: 'Actuó' };
+async function renderWebTrail(box, limit) {
+  if (!box) return;
+  let d;
+  try { d = await api('browser?project_id=' + encodeURIComponent(projectId)); } catch (e) { box.replaceChildren(el('p', { class: 'muted' }, e.message)); return; }
+  const list = d.sessions.slice(0, limit);
+  if (!list.length) { box.replaceChildren(el('p', { class: 'empty' }, d.project && !d.project.enabled ? 'El navegador está apagado en este proyecto (se enciende al editar el proyecto o en Integraciones).' : 'Todavía no han usado el navegador.')); return; }
+  box.replaceChildren(...list.map((s) => {
+    const det = el('details', { class: 'web-session' }, el('summary', {}, el('b', {}, s.kind === 'action' ? (s.action_title || 'Acción aprobada') : ((agents.find((a) => a.id === s.agent_id) || {}).name || s.agent_id || 'Agente')),
+      ' · ' + (s.ticket_title || '') + ' · ' + new Date(s.last_at).toLocaleString('es-ES') + ' · ' + s.steps + ' pasos' + (s.writes ? ' · ' + s.writes + ' cambios' : '') + (s.refused ? ' · ' + s.refused + ' bloqueados' : '')));
+    det.addEventListener('toggle', async () => {
+      if (!det.open || det.dataset.loaded) return;
+      det.dataset.loaded = '1';
+      try {
+        const steps = await api('browser/steps?trace=' + encodeURIComponent(s.trace));
+        det.append(...steps.map((st) => el('div', { class: 'web-step' },
+          el('div', {}, el('b', {}, st.seq + '. ' + (WEB_TOOL[st.tool] || st.tool)), st.is_write ? ' [cambio]' : '', ' — ', st.status === 'ok' ? 'hecho' : st.status === 'blocked' ? 'BLOQUEADO' : 'falló', ' · ', el('span', { class: 'muted' }, (st.title ? st.title + ' · ' : '') + st.url)),
+          st.detail ? el('div', { class: 'muted' }, st.detail) : '',
+          st.blocked.length ? el('div', { class: 'muted' }, 'Bloqueado al cargar: ' + st.blocked.map((b) => b.host).join(', ')) : '',
+          st.screenshot_url ? el('img', { src: st.screenshot_url, alt: 'Captura', loading: 'lazy', style: 'max-width:100%;max-height:360px;border:1px solid #ccc;border-radius:6px;margin-top:4px' }) : '')));
+      } catch (e) { det.append(el('p', { class: 'muted' }, e.message)); }
+    });
+    return det;
+  }));
+}
 async function renderStats() {
   const st = await api('stats?project_id=' + projectId); const box = $('#stats'); box.replaceChildren();
   const q = st.quality;
@@ -2283,7 +2316,7 @@ async function renderGraph() {
   const l = $('#legend'); l.replaceChildren(...Object.entries(GNAME).map(([k, v]) => el('span', { style: `color:${GCOLOR[k]};margin-right:12px` }, '● ' + v)), document.createTextNode('Más opaco = más confianza.'));
 }
 async function refreshLearning() {
-  await Promise.all([renderApprovals(), renderAudit(), renderStats(), renderMemory(), renderGraph(), renderEvents()]);
+  await Promise.all([renderApprovals(), renderAudit(), renderStats(), renderMemory(), renderGraph(), renderEvents(), renderWebTrail($('#webTrail'), 10), renderWebTrail($('#auditWebTrail'), 50)]);
 }
 
 // ---- Avisos en vivo: el panel se actualiza solo cuando cambia algo (otra persona, un agente, la cola)
@@ -2697,6 +2730,7 @@ async function renderMcp() {
   $('#writeHelp').textContent = mcpAutoWrite
     ? 'Usan directamente las herramientas marcadas como «Cambio». Las que borran o destruyen siguen pidiendo aprobación, y todo queda anotado.'
     : 'Solo consultan. Cuando hace falta un cambio, lo proponen y lo apruebas tú.';
+  renderWebRow().catch(() => {});
   mcpConnectors = st.connectors;
   for (const id of [...mcpPicked]) if (!st.connectors.some((c) => c.id === id)) mcpPicked.delete(id);
   const banners = [];
@@ -2990,6 +3024,30 @@ $('#mcpScan').addEventListener('click', async () => {
   });
   box.append(el('div', { class: 'import-panel' }, el('div', { class: 'import-head' }, el('b', {}, 'Encontrado en este equipo'), el('button', { type: 'button', class: 'ghost sm', onclick: () => box.replaceChildren() }, 'Cerrar')), ...rows, ...r.warnings.map((w) => el('div', { class: 'muted' }, w)),
     el('div', { class: 'row', style: 'margin:0' }, scope, go1, el('small', { class: 'muted' }, 'Se importan sin activar: tú las revisas y las activas.'))));
+});
+// Navegador de los agentes: integración propia, se enciende proyecto a proyecto (apagada por defecto).
+let webState = null;
+async function renderWebRow() {
+  const sw = $('#webSwitch');
+  if (!projectId) { webState = null; sw.disabled = true; sw.setAttribute('aria-checked', 'false'); $('#webHelp').textContent = 'Elige un proyecto para encenderlo o apagarlo.'; return; }
+  const d = await api('browser?project_id=' + encodeURIComponent(projectId));
+  webState = d.project;
+  sw.disabled = false;
+  sw.setAttribute('aria-checked', String(!!webState.enabled));
+  $('#webRow').classList.toggle('on', !!webState.enabled);
+  $('#webHelp').textContent = !d.browser_found ? 'No hay Edge ni Chrome en este equipo: no podrá arrancar.'
+    : !webState.enabled ? 'Apagado en este proyecto. Al encenderlo solo podrán ir a los destinos permitidos del proyecto (Editar proyecto).'
+      : (webState.mode === 'write' ? 'Encendido en autonomía total: pueden mirar y actuar.' : 'Encendido: abren, leen, capturan e inician sesión; rellenar o enviar algo pasa por Aprobaciones.')
+        + ' Destinos: ' + (webState.allow.length ? webState.allow.join(', ') : 'ninguno (lo bloqueará todo)') + '. Cada paso y su captura quedan en Actividad.';
+}
+$('#webSwitch').addEventListener('click', async () => {
+  if (!projectId || !webState) return;
+  try {
+    await api('projects/' + projectId, { method: 'PATCH', body: { browser_enabled: !webState.enabled } });
+    toast(!webState.enabled ? 'Navegador encendido en este proyecto' : 'Navegador apagado en este proyecto');
+    projects = await api('projects');
+    await renderWebRow();
+  } catch (e) { toast(e.message, 'bad'); }
 });
 $('#writeSwitch').addEventListener('click', async () => {
   const on = !mcpAutoWrite;

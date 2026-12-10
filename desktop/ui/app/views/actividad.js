@@ -146,6 +146,7 @@ TM.view('actividad', {
       mcp_tool_called: 'Usó una integración', mcp_tools_used: 'Usó integraciones', mcp_registered: 'Añadió una integración', mcp_discovered: 'Descubrió herramientas de una integración', mcp_unavailable: 'Una integración no responde', mcp_policy: 'Cambió los permisos de una integración', mcp_policy_bulk: 'Cambió permisos de integraciones', mcp_action_applied: 'Aplicó una acción', mcp_action_dismissed: 'Descartó una acción', mcp_account_synced: 'Sincronizó una cuenta',
       watch_created: 'Creó una vigilancia', watch_failed: 'Falló una vigilancia', watch_item_accepted: 'Aceptó un aviso', watch_item_snoozed: 'Pospuso un aviso', watch_item_reminder: 'Volvió un aviso pospuesto',
       chat_action: 'Propuso una acción en la conversación', chat_action_applied: 'Aplicó una acción de la conversación',
+      browser_used: 'Usó el navegador', browser_blocked: 'El navegador bloqueó un sitio no permitido', browser_action_applied: 'Hizo una acción aprobada en una web', browser_enabled: 'Encendió el navegador', browser_disabled: 'Apagó el navegador', browser_unavailable: 'El navegador no pudo arrancar',
       egress_denied: 'Bloqueó una salida a Internet', sla_breached: 'Venció un plazo', budget_blocked: 'Se paró por presupuesto',
       login: 'Entró en Teamit', login_failed: 'Intento de entrada fallido', settings_changed: 'Cambió los ajustes', setup_completed: 'Terminó la configuración inicial', restart_requested: 'Pidió reiniciar Teamit',
       backup_downloaded: 'Descargó una copia de seguridad', oauth_authorized: 'Autorizó una cuenta', project_access_changed: 'Cambió quién accede a un proyecto', undone: 'Deshizo un cambio',
@@ -163,7 +164,7 @@ TM.view('actividad', {
       if (/^(audit|finding|project_created)/.test(t)) return 'audit';
       if (/^(memory|skills|subagent)/.test(t)) return 'mem';
       if (/^(vm|lab|hypothesis)/.test(t)) return 'vm';
-      if (/^(mcp|oauth)/.test(t)) return 'int';
+      if (/^(mcp|oauth|browser)/.test(t)) return 'int';
       return 'acc';
     }
     const CAT_ICON = { trabajo: 'bolt', aprob: 'check', audit: 'audit', mem: 'memory', vm: 'vm', int: 'plug', acc: 'key', ui: 'edit' };
@@ -270,7 +271,8 @@ TM.view('actividad', {
 
     root.replaceChildren(head, ui.loading());
     await Promise.all([loadStats(), admin ? loadEvents().catch((e) => { evList.replaceChildren(ui.notice(e.message, 'bad')); }) : null]);
-    root.replaceChildren(head, statsBox, admin ? eventsCard() : ui.notice('El registro completo de actividad solo lo ven los administradores.', '', { icon: 'lock' }));
+    const webCard = ui.card({ title: 'En la web', icon: 'globe', sub: 'Lo que hicieron los agentes con su navegador: cada página, cada paso y su captura.', body: ui.webTrail(p ? p.id : null, { limit: 10 }) });
+    root.replaceChildren(head, statsBox, webCard, admin ? eventsCard() : ui.notice('El registro completo de actividad solo lo ven los administradores.', '', { icon: 'lock' }));
 
     // En vivo, sin pisar la búsqueda.
     ctx.onChange(() => {
