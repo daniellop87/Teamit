@@ -9,7 +9,7 @@ import { billingView } from './billing.js';
  * Rutas del chat con el IT Manager. Cada conversación es privada de quien la crea (los demás reciben 404).
  * Devuelve true si atendió la petición.
  */
-export async function chatApi({ db, runtime, vault, settings, worker = null, req, res, url, user, parts, env, h, access }) {
+export async function chatApi({ db, runtime, vault, settings, worker = null, req, res, url, user, parts, env, h, access, caller = null }) {
   const [resource, id, sub, subId, verb] = parts;
   if (resource !== 'chat') return false;
 
@@ -49,7 +49,7 @@ export async function chatApi({ db, runtime, vault, settings, worker = null, req
   // Aprobar o descartar lo que propone el IT Manager
   if (id === 'actions' && sub && req.method === 'POST' && (subId === 'apply' || subId === 'dismiss')) {
     const action = subId === 'apply'
-      ? await applyAction(db, runtime, sub, user, access, env, vault, { worker })
+      ? await applyAction(db, runtime, sub, user, access, env, vault, { worker, caller })
       : dismissAction(db, sub, user);
     h.send(res, 200, action);
     return true;

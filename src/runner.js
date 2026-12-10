@@ -12,6 +12,7 @@ import { assertCanRun, auditDigest, ingestAuditBlocks, isAuditKind, isAuditTicke
 import { logEvent } from './events.js';
 import { noteToolHealth } from './mcp/registry.js';
 import { createMemory, maintainMemory, memoryLines, retrieve, touch } from './memory.js';
+import { peopleContextLines } from './people.js';
 import { WORK_RULES, learnToolUse, toolMemoryLines } from './toolmemory.js';
 import { resolveConsulta, sendMessages, takeNotices, ticketDepth } from './messaging.js';
 import {
@@ -607,7 +608,7 @@ export function redirectPromptLines(a) {
   ];
 }
 
-function buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines = [], actionLines = [], secretLines = [], vmLines = [], mcpLines = [] }) {
+function buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines = [], actionLines = [], secretLines = [], vmLines = [], mcpLines = [], peopleLines = [] }) {
   const history = comments.length
     ? comments.map((c) => `- ${c.author}: ${String(c.body).slice(0, 2000)}`).join('\n')
     : '(sin comentarios)';
@@ -655,6 +656,7 @@ function buildPrompt({ ticket, comments, reports, project, connectors, agent, me
     ...connectorLines,
     '',
     ...memoryLines(memories),
+    ...peopleLines,
     ...auditLines,
     ...actionLines,
     ...secretLines,
@@ -855,7 +857,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     }
   }
   const mcpLines = [...nativePromptLines(mcp), ...(browser?.promptLines ?? []), ...proposalPromptLines(proposable)];
-  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...WORK_RULES, ...toolMemoryLines(db, { query })] });
+  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...WORK_RULES, ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
   db.prepare(
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)
      VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)`,

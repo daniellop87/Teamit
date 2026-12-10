@@ -13,6 +13,7 @@ import { ensureReviewTeam, recoverOrphanReviews } from './review/engine.js';
 import { recoverOrphanChats } from './chat.js';
 import { recoverOrphanWatchRuns, startWatcher } from './watch.js';
 import { recoverOrphanActions } from './connector_actions.js';
+import { recoverOrphanAssignments } from './people.js';
 import { recoverOrphanEntries, startTimeRetention } from './timetrack.js';
 import { seedToolUsage } from './toolmemory.js';
 import { fillDefaults, refreshStale } from './mcp/registry.js';
@@ -46,6 +47,7 @@ if (orphanReviews) console.log(`Evaluaciones de disenos interrumpidas por el ult
 const orphanChats = recoverOrphanChats(db);
 recoverOrphanWatchRuns(db);
 recoverOrphanActions(db);
+recoverOrphanAssignments(db);
 recoverOrphanEntries(db);
 if (orphanChats) console.log(`Conversaciones con el IT Manager interrumpidas por el ultimo apagado: ${orphanChats}.`);
 

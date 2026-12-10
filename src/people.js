@@ -585,30 +585,42 @@ export function recoverOrphanAssignments(db) {
 
 /* ---------- el chat: «¿a quién le doy la 18615?» ---------- */
 
-/** Acción assign_person del IT Manager: { kind, ref, person_id, reason }. Devuelve la acción del chat o null si no vale. */
+/**
+ * Acción assign_person del IT Manager: { kind, ref, person_id, reason }. Se guarda como un connector_call más del chat (el
+ * flujo de propuesta y aprobación de siempre: tarjeta, «Hacer este cambio», «Pedir otra cosa», «Descartar») sobre la
+ * herramienta editar_* de Gestión, con `assign` para que al aprobarla la haga people.js. Null si no vale o no hay Gestión.
+ */
 export function parseAssignAction(db, raw) {
   const kind = KINDS[raw?.kind] ? raw.kind : 'ticket';
   const ref = clip(raw?.ref, 12).replace(/^#/, '');
   if (!REF_RE.test(ref)) return null;
   const p = rowOf(db, String(raw?.person_id ?? ''));
   if (!p || !p.active || !p.gestion_id) return null;
+  const { target } = gestionTarget(db, KINDS[kind]);
+  if (!target) return null;
   return {
-    kind: 'assign_person',
+    kind: 'connector_call',
     title: `Asignar ${KIND_LABEL[kind]} ${ref} a ${p.name} en Gestión`,
-    payload: { kind, ref, person_id: p.id, person_name: p.name, gestion_id: p.gestion_id, tool: KINDS[kind], arguments: { id: Number(ref), assignee_id: String(p.gestion_id) }, reason: clip(raw?.reason, 600) },
+    payload: {
+      connector_id: target.connector_id, connector_name: target.connector_name, tool: KINDS[kind],
+      arguments: { id: Number(ref), assignee_id: String(p.gestion_id) }, for_whom: clip(p.name, 60),
+      assign: { kind, ref, person_id: p.id, gestion_id: p.gestion_id, reason: clip(raw?.reason, 600) },
+    },
   };
 }
 
-/** Aprueba en el chat una assign_person: solo escribe con Gestión y solo tras el «sí». Actualiza la fila de chat_actions. */
+/** Aprueba en el chat una asignación: solo escribe con Gestión y solo tras el «sí». Actualiza la fila de chat_actions. */
 export async function applyChatAssignment(db, action, payload, user, { caller }) {
-  const { target, missing } = gestionTarget(db, KINDS[payload.kind] ?? 'editar_ticket');
+  const job = payload.assign;
+  if (!job || !KINDS[job.kind] || !REF_RE.test(String(job.ref)) || !job.gestion_id) throw new PeopleError('Esta asignación no es válida', 409);
+  const { target, missing } = gestionTarget(db, KINDS[job.kind]);
   if (!target) throw new PeopleError(missing.reason, 409, { missing });
   const claim = db.prepare("UPDATE chat_actions SET status = 'running', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'proposed'").run(Date.now(), user.username, action.id);
   if (Number(claim.changes) !== 1) throw new PeopleError('Esta acción ya se está haciendo o ya se hizo', 409);
   let r;
-  try { r = await assignInGestion(db, payload, { caller }); } catch (err) { r = { status: 'failed', output: '', error: clip(err.message, 300) }; }
+  try { r = await assignInGestion(db, job, { caller }); } catch (err) { r = { status: 'failed', output: '', error: clip(err.message, 300) }; }
   db.prepare('UPDATE chat_actions SET status = ?, result = ?, error = ?, decided_at = ? WHERE id = ?').run(r.status, JSON.stringify({ output: r.output ?? '' }), r.error ?? '', Date.now(), action.id);
-  logEvent(db, { actor: `user:${user.username}`, type: 'assignment_applied', entity_type: 'person', entity_id: payload.person_id, detail: { kind: payload.kind, ref: payload.ref, source: 'chat', status: r.status } });
+  logEvent(db, { actor: `user:${user.username}`, type: 'assignment_applied', entity_type: 'person', entity_id: job.person_id, detail: { kind: job.kind, ref: job.ref, source: 'chat', status: r.status } });
 }
 
 /* ---------- lo que saben los agentes ---------- */
@@ -674,7 +686,12 @@ export function peopleContextLines(db, { query = '', budget = CONTEXT_CHARS, now
   const q = fold(query);
   const extra = [];
   if (q) {
-    for (const p of people.filter((x) => { const n = fold(x.name); const first = n.split(' ')[0]; return q.includes(n) || (first.length > 3 && new RegExp(`\\b${first}\\b`).test(q)); }).slice(0, 2)) {
+    // Por nombre completo; por el nombre de pila solo si no hay dudas (un único «Ana» en el equipo).
+    const full = people.filter((x) => q.includes(fold(x.name)));
+    const firsts = new Map();
+    for (const x of people) { const f = fold(x.name).split(' ')[0]; firsts.set(f, (firsts.get(f) ?? 0) + 1); }
+    const byFirst = people.filter((x) => { const f = fold(x.name).split(' ')[0]; return !full.includes(x) && f.length > 3 && firsts.get(f) === 1 && new RegExp(`(^|[^a-z0-9])${f}([^a-z0-9]|$)`).test(q); });
+    for (const p of [...full, ...byFirst].slice(0, 2)) {
       let block = profileLines(p).join('\n');
       if (block.length > PROFILE_CHARS) block = block.slice(0, PROFILE_CHARS);
       extra.push(...block.split('\n'));
