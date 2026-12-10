@@ -1,6 +1,7 @@
 // Recordatorios: lo que tienes que revisar o hacer, en una lista por fechas y en un calendario (mes y semana). Se apuntan
 // con una frase («mañana a las 10 llamar a Vytrus por la licencia»): antes de guardarlo se enseña la fecha entendida.
-// Teamit también los sugiere al leer tus incidencias, tu correo y tus vigilancias, y los agentes los apuntan. Llevan quién
+// Teamit también los sugiere al leer tus incidencias, tu correo, tus chats y canales de Teams y tus vigilancias, y los
+// agentes los apuntan. Llevan quién
 // (una persona del equipo) y dónde (el cliente): el calendario enseña quién va a dónde. Solo los ves tú.
 (() => {
   const { h, ui, api, icon } = TM;
@@ -12,8 +13,13 @@
   const monday = (t) => { const d = new Date(startOf(t)); return addDays(d.getTime(), -((d.getDay() + 6) % 7)); };
   const hm = (t) => { const d = new Date(t); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
   const REPEAT = { none: 'No se repite', daily: 'Cada día', weekdays: 'De lunes a viernes', weekly: 'Cada semana', monthly: 'Cada mes' };
-  const SOURCE = { manual: 'Tú', ticket: 'Incidencias', email: 'Correo', connector: 'Vigilancias', chat: 'Chat', agent: 'Lo apuntó un agente' };
-  const SOURCE_ICON = { email: 'inbox', chat: 'chat', ticket: 'board', agent: 'spark', connector: 'eye' };
+  const SOURCE = { manual: 'Tú', ticket: 'Incidencias', email: 'Correo', teams: 'Teams', connector: 'Vigilancias', chat: 'Chat', agent: 'Lo apuntó un agente' };
+  const SOURCE_ICON = { email: 'inbox', teams: 'teams', chat: 'chat', ticket: 'board', agent: 'spark', connector: 'eye' };
+  /** La nota en una línea. De Teams, el mensaje (la última línea: «Marc · 10/12 09:00: «…»»), sin repetir el chat. */
+  const noteLine = (r) => (r.source === 'teams' ? String(r.note || '').split('\n').filter(Boolean).slice(-1)[0] || '' : r.note);
+  /** De dónde sale: el chip con su icono («Teams · Chat con Marc Esteve»). */
+  const sourceChip = (r) => h('span', { class: 'rm-meta rm-src' + (r.source === 'teams' ? ' teams' : ''), title: r.reason || SOURCE[r.source] || '' },
+    icon(SOURCE_ICON[r.source] || 'eye', 12), r.source_label || SOURCE[r.source]);
   // Filtro por persona y por cliente: se recuerda mientras la ventana esté abierta.
   const filt = (() => { try { return JSON.parse(sessionStorage.getItem('teamit.rm.filter') || '{}'); } catch { return {}; } })();
   const setFilt = (k, v) => { filt[k] = v || ''; try { sessionStorage.setItem('teamit.rm.filter', JSON.stringify(filt)); } catch { /* sin almacenamiento */ } TM.refresh(); };
@@ -96,7 +102,7 @@
       r.repeat !== 'none' ? h('span', { class: 'rm-meta', title: REPEAT[r.repeat], 'aria-label': REPEAT[r.repeat] }, icon('repeat', 12)) : null,
       r.important ? h('span', { class: 'rm-meta imp' }, icon('flag', 12), 'Importante') : null,
       ...tags(r),
-      r.source !== 'manual' ? h('span', { class: 'rm-meta', title: r.reason || SOURCE[r.source] || '' }, icon(SOURCE_ICON[r.source] || 'eye', 12), r.source_label || SOURCE[r.source]) : null,
+      r.source !== 'manual' ? sourceChip(r) : null,
     ];
     // «Prepárame esto»: cuando ya toca (hoy o vencido), el IT Manager prepara la incidencia, el cliente y la checklist.
     const due = r.status === 'active' && (r.overdue || r.group === 'today');
@@ -105,7 +111,7 @@
       r.status === 'done' ? h('span', { class: 'rm-check-btn done' }, icon('check', 13, 2.4)) : check,
       h('div', { class: 'rm-main', onclick: () => editModal(r) },
         h('div', { class: 'rm-title' + (r.status === 'done' ? ' done' : '') }, r.title),
-        r.note ? h('div', { class: 'rm-note' }, r.note) : null,
+        noteLine(r) ? h('div', { class: 'rm-note' }, noteLine(r)) : null,
         h('div', { class: 'rm-metas' }, meta)),
       r.status === 'done' ? null : h('div', { class: 'rm-acts' + (due ? ' due' : '') },
         due ? ui.btn('Prepárame esto', { small: true, ghost: true, icon: 'chat', title: 'El IT Manager prepara la incidencia, el cliente y lo que hay que llevar', onclick: () => prepare(r.id) }) : null,
@@ -119,14 +125,15 @@
   function suggestionsCard(list) {
     if (!list.length) return null;
     return ui.card({ class: 'rm-sugg', title: list.length === 1 ? 'Teamit te sugiere un recordatorio' : 'Teamit te sugiere ' + list.length + ' recordatorios', icon: 'bell',
-      sub: 'Lo ha visto en tus incidencias, tu correo o tus vigilancias, o lo ha apuntado un agente. No avisa de nada hasta que lo aceptes.',
+      sub: 'Lo ha visto en tus incidencias, tu correo, Teams o tus vigilancias, o lo ha apuntado un agente. No avisa de nada hasta que lo aceptes.',
       right: list.length > 1 ? ui.btn('Aceptar todos', { small: true, onclick: async () => { for (const r of list) await api('reminders/' + r.id + '/accept', { method: 'POST', body: {} }); TM.toast('Aceptados', { kind: 'ok' }); TM.refresh(); } }) : null,
       body: h('div', { class: 'rm-list' }, list.map((r) => h('div', { class: 'rm-row sugg' },
         h('span', { class: 'rm-bell' }, icon('bell', 14)),
         h('div', { class: 'rm-main', onclick: () => editModal(r) },
           h('div', { class: 'rm-title' }, r.title),
           r.reason ? h('div', { class: 'rm-note' }, r.reason) : null,
-          h('div', { class: 'rm-metas' }, h('span', { class: 'rm-when' }, icon('clock', 12), r.when), ...tags(r), h('span', { class: 'rm-meta' }, icon(SOURCE_ICON[r.source] || 'eye', 12), r.source_label || SOURCE[r.source]))),
+          r.source === 'teams' && noteLine(r) ? h('div', { class: 'rm-note' }, noteLine(r)) : null,
+          h('div', { class: 'rm-metas' }, h('span', { class: 'rm-when' }, icon('clock', 12), r.when), ...tags(r), sourceChip(r))),
         h('div', { class: 'rm-acts' },
           ui.btn('Aceptar', { small: true, primary: true, onclick: async () => { await api('reminders/' + r.id + '/accept', { method: 'POST', body: {} }); TM.toast('Apuntado', { kind: 'ok' }); TM.refresh(); } }),
           ui.btn('Descartar', { small: true, ghost: true, onclick: async () => { await api('reminders/' + r.id + '/dismiss', { method: 'POST' }); TM.refresh(); } }))))) });
@@ -245,9 +252,16 @@
   async function settingsModal() {
     const s = await api('reminders/settings');
     const sel = {};
+    const last = s.last_sources || {};
     const rowOf = (key, label, hint) => {
-      sel[key] = ui.select(MODE, s.sources[key]);
-      return h('div', { class: 'rm-set-row' }, h('div', { class: 'grow' }, h('b', null, label), h('div', { class: 'muted small' }, hint)), sel[key]);
+      sel[key] = ui.select(MODE, s.sources[key] || 'suggest');
+      // Si la última búsqueda no pudo leer este origen (no conectado, sin permiso…), se dice aquí qué hacer.
+      const st = last[key];
+      const warn = st && st.status && st.status !== 'ok' && s.sources[key] !== 'off' && st.note
+        ? h('div', { class: 'rm-set-warn' }, icon(st.status === 'budget' ? 'clock' : 'shield', 13), h('span', null, st.note),
+          ['permission', 'unavailable', 'reauth'].includes(st.status) && key === 'teams' && TM.isAdmin && TM.isAdmin() ? h('button', { class: 'linkbtn', type: 'button', onclick: () => { document.querySelector('.modal-wrap .mf .btn.ghost')?.click(); location.hash = '#/credenciales'; } }, 'Ir a Credenciales') : null)
+        : null;
+      return h('div', { class: 'rm-set-row' }, h('div', { class: 'grow' }, h('b', null, label), h('div', { class: 'muted small' }, hint), warn), sel[key]);
     };
     const waiting = ui.input({ type: 'number', value: s.waiting_days, min: 1, max: 60 });
     const soon = ui.input({ type: 'number', value: s.soon_days, min: 0, max: 30 });
@@ -258,10 +272,11 @@
     const agenda = check(s.agenda);
     const agendaHour = ui.select([5, 6, 7, 8, 9, 10, 11, 12].map((x) => [x, 'Desde las ' + x + ':00']), String(s.agenda_hour));
     await TM.modal({
-      title: 'Qué apunta Teamit', sub: 'Solo lee: nunca cambia nada en Gestión ni en el correo. Solo con tus datos.',
+      title: 'Qué apunta Teamit', sub: 'Solo lee: nunca cambia nada en Gestión, en el correo ni en Teams. Solo con tus datos.',
       body: h('div', { class: 'col', style: 'gap:12px' },
         rowOf('ticket', 'Incidencias de Gestión', 'Asignadas a ti: fecha límite o de cierre cerca, «Esperando cliente» mucho tiempo, visitas y menciones.'),
         rowOf('email', 'Correo (Microsoft 365)', 'Lo que te piden con fecha y lo que prometiste en un correo.'),
+        rowOf('teams', 'Teams (Microsoft 365)', 'Tus chats y los canales donde te mencionan o escribes: lo que te piden (con fecha o sin ella), lo que prometes, citas y reuniones, y las menciones sin contestar. Solo lee: nunca escribe en Teams.'),
         rowOf('connector', 'Vigilancias', 'Avisos de tus vigilancias que tienen fecha límite.'),
         rowOf('agent', 'Lo apuntan los agentes', 'Visitas, seguimientos y promesas que ven los agentes de tus tickets y tus vigilancias. Lo que le pides al IT Manager en el chat se apunta siempre.'),
         h('label', { class: 'rm-set-row rm-check' }, team, h('div', { class: 'grow' }, h('b', null, 'Visitas del equipo'), h('div', { class: 'muted small' }, 'Las visitas a clientes de todo el equipo, con quién va y adónde, en tu calendario.' + (s.team_visits_default ? ' Viene ' + (s.team_visits ? 'encendido porque organizas al equipo.' : 'apagado: enciéndelo si organizas al equipo.') : ''))),
@@ -270,7 +285,7 @@
         h('div', { class: 'rm-form-row' }, ui.field('Días «Esperando cliente»', waiting), ui.field('Días de antelación', soon), ui.field('Buscar', every)),
         h('div', { class: 'muted small' }, (s.last_detect_at ? 'Última búsqueda ' + TM.ago(s.last_detect_at) + (s.last_error ? ': ' + s.last_error : '') + '. ' : '') + 'Busca de 7:00 a 21:00, con un tope de gasto diario.')),
       actions: [{ label: 'Guardar', primary: true, run: async () => {
-        await api('reminders/settings', { method: 'PUT', body: { sources: { ticket: sel.ticket.value, email: sel.email.value, connector: sel.connector.value, agent: sel.agent.value }, waiting_days: Number(waiting.value), soon_days: Number(soon.value), every_min: Number(every.value),
+        await api('reminders/settings', { method: 'PUT', body: { sources: { ticket: sel.ticket.value, email: sel.email.value, teams: sel.teams.value, connector: sel.connector.value, agent: sel.agent.value }, waiting_days: Number(waiting.value), soon_days: Number(soon.value), every_min: Number(every.value),
           team_visits: team.checked, visit_days: Number(visitDays.value), agenda: agenda.checked, agenda_hour: Number(agendaHour.value) } });
         TM.refresh();
         TM.toast('Guardado', { kind: 'ok' });
@@ -307,7 +322,7 @@
         ui.select([['', 'Todos los clientes'], ...f.clients.map((x) => [x, x]), ...(filt.client && !f.clients.includes(filt.client) ? [[filt.client, filt.client]] : [])], filt.client || '', { onchange: (v) => setFilt('client', v) }),
         filt.person || filt.client ? h('button', { class: 'linkbtn', type: 'button', onclick: () => { filt.person = ''; setFilt('client', ''); } }, 'Quitar filtro') : null) : null;
       const tools = h('div', { class: 'row', style: 'gap:8px' }, switcher,
-        ui.btn('Buscar ahora', { small: true, ghost: true, icon: 'refresh', title: 'Revisar ya tus incidencias, tu correo y tus vigilancias', onclick: detectNow }),
+        ui.btn('Buscar ahora', { small: true, ghost: true, icon: 'refresh', title: 'Revisar ya tus incidencias, tu correo, Teams y tus vigilancias', onclick: detectNow }),
         ui.iconBtn('gear', { title: 'Qué apunta Teamit', onclick: settingsModal }));
       const head = ui.head('Recordatorios', h('span', null, icon('lock', 13), ' Solo los ves tú. Cuando llega la hora, te avisa con una campana.'), tools);
       const c = data.counts;

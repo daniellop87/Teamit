@@ -130,6 +130,8 @@
   const ICONS = {
     home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
     chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>',
+    // Teams: una «T» en su recuadro y una persona al lado (sin el logotipo de Microsoft).
+    teams: '<rect x="2.5" y="6.5" width="12" height="12" rx="2.5"/><path d="M5.8 10h5.4M8.5 10v5.6"/><circle cx="18.6" cy="7.4" r="2.1"/><path d="M14.5 12h6a.9.9 0 0 1 .9.9v2.6a3.2 3.2 0 0 1-5 2.6"/>',
     inbox: '<path d="M3 13h5l2 3h4l2-3h5"/><path d="M5 5h14l2 8v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6z"/>',
     board: '<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/>',
     check: '<path d="M4 12.5 9 17.5 20 6.5"/>',

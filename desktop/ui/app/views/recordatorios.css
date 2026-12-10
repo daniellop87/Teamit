@@ -111,3 +111,9 @@
   .rm-cal-day { min-height: 78px; }
   .rm-cal-chip .t { display: none; }
 }
+
+/* Teams: el origen con su icono; si no se pudo leer (sin conectar, sin permiso), una línea con qué hacer. */
+.rm-src { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.rm-set-warn { display: flex; align-items: flex-start; gap: 6px; margin-top: 6px; font-size: 12px; line-height: 1.4; color: var(--warn); }
+.rm-set-warn > span:first-child { flex: none; margin-top: 1px; }
+.rm-set-warn .linkbtn { flex: none; font-size: 12px; white-space: nowrap; }
