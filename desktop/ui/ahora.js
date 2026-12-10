@@ -123,7 +123,7 @@
         head,
         cur.personal ? null : timeRow(cur),
         el('div', { class: 'ah-acts' },
-          cur.guess && !cur.personal ? el('button', { class: 'ah-btn primary', type: 'button', disabled: st.busy || (cur.confirmed && st.sel === cur.minutes), onclick: () => send({ action: 'confirm' }, cur.confirmed ? 'Tiempo guardado' : 'Confirmado. Lo recordaré.') }, cur.confirmed ? 'Guardar tiempo' : '✓ Sí, es esto') : null,
+          cur.guess && !cur.personal ? el('button', { class: 'ah-btn primary', type: 'button', disabled: st.busy || (cur.confirmed && st.sel === cur.minutes), onclick: () => send({ action: 'confirm' }, cur.confirmed ? 'Tiempo guardado' : 'Confirmado. Lo recordaré.') }, cur.confirmed ? 'Guardar tiempo' : 'Sí, es esto') : null,
           cur.personal ? null : el('button', { class: 'ah-btn ghost', type: 'button', disabled: st.busy, title: 'No cuenta como trabajo y no se imputa', onclick: () => send({ action: 'personal' }, 'Fuera: no cuenta ni se imputa.') }, 'No es trabajo')),
         st.done ? el('div', { class: 'ah-ok' }, st.done) : null,
         st.err ? el('div', { class: 'ah-err' }, st.err) : null,
@@ -164,40 +164,85 @@
       el('div', { class: 'ah-acts' }, go, el('button', { class: 'ah-btn ghost', type: 'button', onclick: () => onCancel && onCancel() }, 'Cancelar')));
   }
 
+  /** Sin tildes ni mayúsculas, para comparar nombres. */
+  const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+  /** El nombre exacto de Gestión que corresponde a lo que se ha escrito («Vytrus» → «Vytrus Biotech»), si solo hay uno. */
+  function matchName(list, guess) {
+    const g = norm(guess);
+    if (!g || !list || !list.length) return '';
+    const exact = list.find((v) => norm(v) === g);
+    if (exact) return exact;
+    const near = list.filter((v) => { const n = norm(v); return n.startsWith(g) || n.includes(' ' + g) || (g.length >= 4 && g.includes(n)); });
+    return near.length === 1 ? near[0] : '';
+  }
+
   /**
    * Crear incidencia en Gestión BandIT con lo que revisas. Los desplegables (cliente, nivel, categoría, tipo de actuación…)
-   * salen de Gestión; si no se pueden cargar, los escribes tú. Nunca se rellenan con valores inventados.
+   * salen de Gestión, y el tipo de actuación se limita a los que admite el cliente. Nunca se rellenan con valores inventados.
    */
   function createForm(api, sg, { onDone, onCancel, bare = false } = {}) {
     const title = bare ? null : el('div', { class: 'ah-t' }, 'Crear incidencia');
-    const wrap = el('div', { class: 'ah ah-form' }, title, el('div', { class: 'ah-mut' }, 'Cargando los valores de Gestión…'));
-    (async () => {
+    const wrap = el('div', { class: 'ah ah-form' }, title, el('div', { class: 'ah-mut' }, 'Pidiendo a Gestión los clientes y los valores de cada campo…'));
+    const load = async (refresh) => {
       let opt = null, missing = null;
-      try { const r = await api('GET', '/api/time/incident/options'); opt = r.options; missing = r.missing; } catch (e) { missing = { reason: e.message }; }
+      try { const r = await api('GET', '/api/time/incident/options' + (refresh ? '?refresh=1' : '')); opt = r.options; missing = r.missing; } catch (e) { missing = { reason: e.message }; }
       const o = opt || {};
       const lists = [];
-      const field = (label, name, list, value, o2 = {}) => {
-        let c;
-        if (list && list.length && list.length <= 60) {
-          c = el('select', { class: 'ah-in', name }, el('option', { value: '' }, o2.optional ? '(sin indicar)' : 'Elige…'), list.map((v) => el('option', { value: v }, v)));
-          c.value = list.includes(value) ? value : '';
-        } else {
-          const id = 'ah-dl-' + name;
-          c = el('input', { class: 'ah-in', name, list: list && list.length ? id : null, value: value || '', placeholder: list && list.length ? 'Escribe para buscar' : 'Tal como está en Gestión' });
-          if (list && list.length) lists.push(el('datalist', { id }, list.map((v) => el('option', { value: v }))));
-        }
-        return el('label', { class: 'ah-f' }, label + (o2.optional ? '' : ' *'), c);
+      const select = (name, list, value, placeholder) => {
+        const c = el('select', { class: 'ah-in', name }, el('option', { value: '' }, placeholder), list.map((v) => el('option', { value: v }, v)));
+        c.value = list.includes(value) ? value : '';
+        return c;
       };
-      const known = (list, v) => (list && list.length ? (list.includes(v) ? v : '') : v);
+      const control = (name, list, value, o2 = {}) => {
+        if (list && list.length && list.length <= 60) return select(name, list, value, o2.optional ? '(sin indicar)' : 'Elige…');
+        const id = 'ah-dl-' + name;
+        if (list && list.length) lists.push(el('datalist', { id }, list.map((v) => el('option', { value: v }))));
+        return el('input', { class: 'ah-in', name, list: list && list.length ? id : null, value: value || '', autocomplete: 'off', placeholder: list && list.length ? 'Escribe para buscar' : 'Tal como está en Gestión' });
+      };
+      const label = (text, c, o2 = {}) => el('label', { class: 'ah-f' }, text + (o2.optional ? '' : ' *'), c, ...(o2.hint ? [o2.hint] : []));
+      const byClient = o.action_types_by_client || {};
+      const allTypes = o.action_types || [];
+
+      const client = control('organization', o.organizations, matchName(o.organizations, sg.client) || (o.organizations && o.organizations.length ? '' : sg.client || ''));
+      const clientHint = el('div', { class: 'ah-mut ah-hint' });
+      const typeBox = el('span', { class: 'ah-slot' });
+      const typeHint = el('div', { class: 'ah-mut ah-hint' });
+      let typeCtl = null;
+      const allowedTypes = () => byClient[client.value.trim()] || allTypes;
+      const drawTypes = () => {
+        const keep = typeCtl ? typeCtl.value : '';
+        const list = allowedTypes();
+        typeCtl = control('action_type', list, list.length === 1 ? list[0] : keep);
+        typeBox.replaceChildren(typeCtl);
+        const own = byClient[client.value.trim()];
+        typeHint.textContent = own ? 'Este cliente solo admite: ' + own.join(', ') + '.' : '';
+      };
+      const checkClient = () => {
+        const v = client.value.trim();
+        const ok = !o.organizations || !o.organizations.length || o.organizations.includes(v);
+        if (!ok && v) {
+          const m = matchName(o.organizations, v);
+          clientHint.textContent = m ? '¿Es «' + m + '»? Elígelo de la lista.' : 'No está en Gestión: elígelo de la lista.';
+        } else clientHint.textContent = !v && sg.client ? 'Teamit cree que es «' + sg.client + '», pero no lo encuentra en Gestión: elígelo.' : '';
+        drawTypes();
+      };
+      client.addEventListener('change', checkClient);
+      client.addEventListener('input', () => { if (o.organizations && o.organizations.includes(client.value.trim())) checkClient(); });
+
       const f = {
-        organization: field('Cliente', 'organization', o.organizations, known(o.organizations, sg.client || '')),
-        subject: el('label', { class: 'ah-f' }, 'Asunto *', el('input', { class: 'ah-in', name: 'subject', value: sg.subject || '' })),
-        description: el('label', { class: 'ah-f' }, 'Descripción', (() => { const t = el('textarea', { class: 'ah-in', name: 'description', rows: '3' }); t.value = sg.description || ''; return t; })()),
-        group: field('Nivel', 'group', o.groups, ''),
-        category_main: field('Categoría', 'category_main', o.categories, ''),
-        action_type: field('Tipo de actuación', 'action_type', o.action_types, ''),
-        on_site: field('Presencial', 'on_site', o.on_site, '', { optional: true }),
+        organization: label('Cliente', client, { hint: clientHint }),
+        subject: label('Asunto', el('input', { class: 'ah-in', name: 'subject', value: sg.subject || '' })),
+        description: label('Descripción', (() => { const t = el('textarea', { class: 'ah-in', name: 'description', rows: '3' }); t.value = sg.description || ''; return t; })(), { optional: true }),
+        group: label('Nivel', control('group', o.groups, '')),
+        category_main: label('Categoría', control('category_main', o.categories, '')),
+        action_type: label('Tipo de actuación', typeBox, { hint: typeHint }),
+        priority: label('Prioridad', control('priority', o.priorities, '', { optional: true }), { optional: true }),
+        business_area: label('Área de negocio', control('business_area', o.business_areas, '', { optional: true }), { optional: true }),
+        on_site: label('Presencial', control('on_site', o.on_site, '', { optional: true }), { optional: true }),
+        category_other: label('Otras categorías', control('category_other', o.other_categories, '', { optional: true }), { optional: true }),
       };
+      checkClient();
       const imp = el('input', { type: 'checkbox' });
       const err = el('div', { class: 'ah-err', hidden: true });
       const val = (k) => { const c = f[k].querySelector('input, select, textarea'); return c ? c.value.trim() : ''; };
@@ -206,6 +251,9 @@
         const fields = Object.fromEntries(Object.keys(f).map((k) => [k, val(k)]).filter(([, v]) => v));
         const lack = [['organization', 'Cliente'], ['subject', 'Asunto'], ['group', 'Nivel'], ['category_main', 'Categoría'], ['action_type', 'Tipo de actuación']].filter(([k]) => !fields[k]).map(([, l]) => l);
         if (lack.length) { err.textContent = 'Falta: ' + lack.join(', '); err.hidden = false; return; }
+        const bad = [['organization', o.organizations, 'El cliente'], ['category_main', o.categories, 'La categoría'], ['category_other', o.other_categories, 'Otras categorías'], ['action_type', allowedTypes(), 'El tipo de actuación']]
+          .filter(([k, list]) => fields[k] && list && list.length && !list.includes(fields[k])).map(([, , l]) => l);
+        if (bad.length) { err.textContent = bad.join(', ') + ': elige un valor de la lista de Gestión.'; err.hidden = false; return; }
         go.disabled = true;
         try {
           const r = await api('POST', '/api/time/incident', { action: 'create', fields, impute: imp.checked, minutes: sg.minutes, day: sg.day, block_ids: sg.block_ids });
@@ -213,17 +261,20 @@
           onDone && onDone((r.ticket_ref ? 'Incidencia #' + r.ticket_ref + ' creada en Gestión.' : 'Incidencia creada en Gestión.') + (r.imputed ? (r.imputed.status === 'applied' ? ' ' + fmt(sg.minutes) + ' imputados.' : ' El tiempo no se ha podido imputar: ' + (r.imputed.error || '')) : '') + (r.note ? ' ' + r.note : ''));
         } catch (e) { err.textContent = e.message; err.hidden = false; go.disabled = false; }
       } }, 'Crear incidencia en Gestión');
+      const reload = el('button', { class: 'ah-btn ghost', type: 'button', onclick: () => { wrap.replaceChildren(...(title ? [title] : []), el('div', { class: 'ah-mut' }, 'Pidiendo a Gestión los valores otra vez…')); load(true); } }, 'Volver a pedir a Gestión');
       wrap.replaceChildren(
         ...(title ? [title] : []),
-        el('div', { class: 'ah-mut' }, 'En Gestión BandIT, a tu nombre. Revisa los campos: no se crea nada hasta que pulses el botón.'),
-        ...(missing ? [el('div', { class: 'ah-warn' }, missing.reason + (opt ? '' : ' Escribe los valores tal como están en Gestión.'))] : []),
+        el('div', { class: 'ah-mut' }, 'En Gestión BandIT, a tu nombre. Clientes y valores vienen de Gestión. No se crea nada hasta que pulses el botón.'),
+        ...(missing ? [el('div', { class: 'ah-warn' }, missing.reason + (opt ? '' : ' Escribe los valores tal como están en Gestión.'), ' ', reload)] : []),
         f.organization, f.subject, f.description,
-        el('div', { class: 'ah-grid' }, f.group, f.category_main, f.action_type, f.on_site),
+        el('div', { class: 'ah-grid' }, f.group, f.category_main, f.action_type, f.priority, f.business_area, f.on_site),
+        f.category_other,
         ...(sg.minutes ? [el('label', { class: 'ah-check' }, imp, 'Imputar ' + fmt(sg.minutes) + ' en la incidencia nueva')] : []),
         err,
         el('div', { class: 'ah-acts' }, go, el('button', { class: 'ah-btn ghost', type: 'button', onclick: () => onCancel && onCancel() }, 'Cancelar')),
         ...lists);
-    })();
+    };
+    load(false);
     return wrap;
   }
 

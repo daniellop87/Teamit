@@ -289,6 +289,8 @@
     key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M15 8l2 2"/>',
     bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/>',
     mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+    alert: '<path d="M12 7v6M12 17h.01"/>',
+    info: '<path d="M12 11v6M12 7h.01"/>',
   };
   // En la tarjeta compacta, cada acción secundaria es un icono (con su nombre al pasar el ratón y para el lector de pantalla).
   const ACT_ICON = { grant: 'check', create: 'key', pick: 'eye', login: 'out', redirect: 'chat', snooze: 'clock', dismiss: 'x', reject: 'x', redo: 'undo', retry: 'undo', open: 'out', done: 'check', apply: 'check', approve: 'check', accept: 'check' };
@@ -299,7 +301,8 @@
       (c.label ? '<span class="cl">' + esc(c.label) + '</span>' : '') +
       (c.value ? '<b' + (c.at ? ' data-at="' + Number(c.at) + '"' : '') + '>' + esc(c.value) + '</b>' : '') + '</span>';
   }
-  const SEV = { urgent: ['Urgente', '!'], normal: ['Requiere atención', ''], info: ['Para tu información', 'i'] };
+  // El símbolo de cada nivel es un icono vectorial (nunca un emoji ni una letra suelta).
+  const SEV = { urgent: ['Urgente', 'alert'], normal: ['Requiere atención', ''], info: ['Para tu información', 'info'] };
 
   /* ---------- cambios propuestos: de dónde vienen, de quién son, detalles y «Pedir otra cosa» ---------- */
   const inApp = () => !!(window.TM && typeof window.TM.go === 'function');
@@ -423,7 +426,7 @@
     const box = el('<div class="item sev-' + sev + ' k-' + esc(item.kind || 'notice') + (compact ? ' compact' : '') + (g.owner && !g.owner.mine ? ' not-mine' : '') + '" style="--h:' + hue(item.who && item.who.id) + '"></div>');
     const who = item.who || {};
     const meta = [item.reminder ? 'vuelve' : '', item.starts_at ? '' : ago(item.created_at)].filter(Boolean).join(' · ');
-    const sevIcon = '<span class="it-sev" role="img" title="' + SEV[sev][0] + '" aria-label="' + SEV[sev][0] + '">' + SEV[sev][1] + '</span>';
+    const sevIcon = '<span class="it-sev" role="img" title="' + SEV[sev][0] + '" aria-label="' + SEV[sev][0] + '">' + (SEV[sev][1] ? svg(SEV[sev][1], 11) : '') + '</span>';
     const ttl = el(opts.open ? '<button class="ttl link"></button>' : '<div class="ttl"></div>');
     ttl.textContent = item.title || '';
     ttl.title = item.title || '';
@@ -457,14 +460,14 @@
       let done;
       if (compact) {
         // Hecho: una sola línea en el mismo sitio de la tarjeta, con su «Deshacer».
-        done = el('<div class="done"><span class="ok">✓</span><span class="grow"><b></b><span class="meta"></span></span></div>');
+        done = el('<div class="done"><span class="ok">' + svg('check', 12) + '</span><span class="grow"><b></b><span class="meta"></span></span></div>');
         done.querySelector('b').textContent = label;
         done.querySelector('.meta').textContent = ' · ' + (item.title || '');
         box.replaceChildren(done);
         box.classList.add('is-done');
       } else {
         box.querySelectorAll('.opts, .reply, .it-foot, .redir, .it-choices, .err').forEach((n) => n.remove());
-        done = el('<div class="done"><span class="ok">✓</span><span class="grow">' + esc(label) + '</span></div>');
+        done = el('<div class="done"><span class="ok">' + svg('check', 12) + '</span><span class="grow">' + esc(label) + '</span></div>');
         box.append(done);
       }
       opts.onDone && opts.onDone(label);

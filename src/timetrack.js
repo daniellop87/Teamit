@@ -665,18 +665,20 @@ export function connectorCaller({ db, vault = null, runtime = null, env = proces
         purpose ?? 'Tarea mecánica: la persona ya ha decidido imputar este tiempo y ha pulsado «Imputar».',
         `Llama UNA sola vez a la herramienta ${full} con EXACTAMENTE estos argumentos, sin cambiar, quitar ni añadir nada:`,
         JSON.stringify(args),
-        read ? `No llames a ninguna otra herramienta. Después ${read}` : 'No llames a ninguna otra herramienta. Después responde solo «OK» o el error que haya devuelto.',
+        'No llames a ninguna otra herramienta. Después responde solo «OK» o el error que haya devuelto.',
       ].join('\n');
-      const out = await callAgent({ db, runtime, agent, text, runId: `imputar-${randomUUID()}`, maxUsd: read ? 0.3 : 0.1, model: env.TEAMIT_TIME_MODEL ?? 'haiku', mcp, env, record: (u) => { calls = u.tool_calls ?? []; } });
+      const out = await callAgent({ db, runtime, agent, text, runId: `imputar-${randomUUID()}`, maxUsd: 0.1, model: env.TEAMIT_TIME_MODEL ?? 'haiku', mcp, env, record: (u) => { calls = u.tool_calls ?? []; } });
       const call = calls.find((c) => c.tool === tool || c.name === full);
       if (!call) return { ok: false, output: clip(out, 300) || 'El conector no llegó a usarse', args: null };
       const used = typeof call.arguments === 'string' ? json(call.arguments, {}) : call.arguments ?? {};
-      return { ok: call.status === 'ok', output: read ? String(out ?? '').slice(0, 200_000) : clip(call.preview, 2000), args: used, exact: sameArgs(used, args) };
+      // Con «read» se devuelve la respuesta de la herramienta tal cual (no la copia del modelo, que se deja valores por el camino).
+      const raw = String(call.output || call.preview || '');
+      return { ok: call.status === 'ok', output: read ? raw.slice(0, 400_000) : clip(raw, 2000), args: used, exact: sameArgs(used, args) };
     }
     const pool = createMcpPool({ db, vault, projectId: 'general', mode: 'act' });
     try {
       const r = await pool.call(connector, tool, args);
-      return { ok: !r.isError, output: read ? String(r.text ?? '').slice(0, 200_000) : clip(r.text, 2000), args, exact: true };
+      return { ok: !r.isError, output: read ? String(r.text ?? '').slice(0, 400_000) : clip(r.text, 2000), args, exact: true };
     } finally {
       await pool.closeAll();
     }

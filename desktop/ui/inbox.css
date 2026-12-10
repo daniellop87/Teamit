@@ -16,7 +16,8 @@
 .item { position: relative; }
 .item .it-sev { flex: none; width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; font: 800 10.5px/1 "Segoe UI", system-ui, sans-serif; color: #fff; background: #F59E0B; transform: scale(.55); }
 .item.sev-urgent .it-sev { background: #FF4D3A; transform: none; }
-.item.sev-info .it-sev { background: rgba(76,141,255,.9); transform: none; font-family: Georgia, serif; font-style: italic; }
+.item.sev-info .it-sev { background: rgba(76,141,255,.9); transform: none; }
+.item .it-sev .it-ic { stroke-width: 3; }
 .head .orb { margin-left: -1px; }
 
 .ttl { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; font-size: 14.5px; font-weight: 600; line-height: 1.3; color: #fff; letter-spacing: -.005em;
