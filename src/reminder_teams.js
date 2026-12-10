@@ -156,7 +156,19 @@ const VISIT = /(\bpaso por\b|\bpasare por\b|me paso por|nos pasamos|pasamos por|
 const MEET = /(\bcita\b|quedamos|nos vemos|reunion|reunirnos|llamada|una call|\bcall\b|videollamada|\bmeet\b|un teams)/;
 const QUESTION = /\?/;
 
-const excerpt = (text) => clip(String(text).replace(/^(@[^\s,:]+[\s,:]*)+/, ''), 140) || clip(text, 140);
+/** El mensaje en corto, sin las menciones del principio («@Ana García ¿me miras…?» → «¿me miras…?»). */
+function excerpt(text, names = []) {
+  let t = String(text ?? '').trim();
+  for (let again = true; again;) {
+    again = false;
+    for (const n of names.filter(Boolean).sort((x, y) => y.length - x.length)) {
+      if (t.toLowerCase().startsWith(`@${n.toLowerCase()}`)) { t = t.slice(n.length + 1).replace(/^[\s,:]+/, ''); again = true; }
+    }
+    const m = /^@[^\s,:]+[\s,:]+/.exec(t);
+    if (!again && m && !names.length) { t = t.slice(m[0].length); again = true; }
+  }
+  return clip(t, 140) || clip(text, 140);
+}
 
 /**
  * Lo que sale de unas conversaciones. convs: [{ key, kind: oneOnOne | group | meeting | channel | search, label,
@@ -196,7 +208,7 @@ export function teamsFindings(convs, { me, now = Date.now(), people = [], orgs =
       if (mine) {
         if (!(PROMISE.test(f) || visit || meet) || !dated) continue;
         const what = meet ? (/reunion|reunirnos|call|meet|llamada|un teams/.test(f) ? 'Reunión' : 'Cita') : visit ? 'Visita' : 'Prometiste';
-        found.push({ ...base, kind: visit || meet ? 'visit' : 'promise', title: clip(`${what}: ${excerpt(m.text)}`, 200), due_at: when.due_at, all_day: !!when.all_day,
+        found.push({ ...base, kind: visit || meet ? 'visit' : 'promise', title: clip(`${what}: ${excerpt(m.text, m.mentions.map((x) => x.name))}`, 200), due_at: when.due_at, all_day: !!when.all_day,
           lead_min: (visit || meet) && !when.all_day ? 60 : 0,
           reason: visit || meet ? `Lo acordaste en Teams (${c.label}).` : `Lo prometiste en Teams (${c.label}).` });
         continue;
@@ -209,19 +221,19 @@ export function teamsFindings(convs, { me, now = Date.now(), people = [], orgs =
       const ask = ASK.test(f);
       if ((ask || visit || meet) && dated) {
         const what = meet ? (/reunion|reunirnos|call|meet|llamada|un teams/.test(f) ? 'Reunión' : 'Cita') : visit ? 'Visita' : `Te pide ${m.from ? m.from.split(' ')[0] : 'alguien'}`;
-        found.push({ ...base, kind: visit || meet ? 'visit' : 'ask', title: clip(`${what}: ${excerpt(m.text)}`, 200), due_at: when.due_at, all_day: !!when.all_day,
+        found.push({ ...base, kind: visit || meet ? 'visit' : 'ask', title: clip(`${what}: ${excerpt(m.text, m.mentions.map((x) => x.name))}`, 200), due_at: when.due_at, all_day: !!when.all_day,
           lead_min: (visit || meet) && !when.all_day ? 60 : 0,
           reason: visit || meet ? `${m.from || 'Alguien'} lo propone en Teams (${c.label}).` : `${m.from || 'Alguien'} te lo pide en Teams (${c.label}), con fecha.` });
         continue;
       }
       const question = QUESTION.test(m.text) || ask;
       if (mentioned && question && !repliedAfter(m)) {
-        const p = { id: m.id, at: m.at, from: m.from, text: clip(m.text, 600), link: m.link, thread: threadOf(m) };
+        const p = { id: m.id, at: m.at, from: m.from, text: clip(m.text, 600), link: m.link, thread: threadOf(m), names: m.mentions.map((x) => x.name).slice(0, 5) };
         if (now - m.at >= wait && (c.checkedAt ?? now) >= m.at + wait) { found.push(mentionFinding(p, c, { people, orgs, db, mentionHours })); continue; }
         keep.push(p);
         continue;
       }
-      if (ask && !repliedAfter(m)) unsure.push({ ...base, kind: 'ask', title: clip(`Te pide ${m.from ? m.from.split(' ')[0] : 'alguien'}: ${excerpt(m.text)}`, 200),
+      if (ask && !repliedAfter(m)) unsure.push({ ...base, kind: 'ask', title: clip(`Te pide ${m.from ? m.from.split(' ')[0] : 'alguien'}: ${excerpt(m.text, m.mentions.map((x) => x.name))}`, 200),
         reason: `${m.from || 'Alguien'} te lo pide en Teams (${c.label}).` });
     }
     pending.set(c.key, keep.slice(-PENDING_MAX));
@@ -256,7 +268,7 @@ function mentionFinding(p, c, { people, orgs, db, mentionHours }) {
   const first = p.from ? p.from.split(' ')[0] : 'Alguien';
   return {
     kind: 'mention', source_key: keyOf(m, c), source_ref: clip(p.id, 120), source_label: clip(`Teams · ${c.label}`, 120), source_link: /^https:\/\//.test(p.link ?? '') ? p.link : '',
-    title: clip(`Sin responder: ${first} te mencionó · ${excerpt(p.text)}`, 200), due_at: null, all_day: false,
+    title: clip(`Sin responder: ${first} te mencionó · ${excerpt(p.text, p.names ?? [])}`, 200), due_at: null, all_day: false,
     person: who?.name ?? p.from ?? '', client: clientIn(`${p.text} ${c.label}`, orgs),
     note: `Teams · ${c.label}\n${p.from || 'Alguien'} · ${stamp(p.at)}: «${clip(p.text, 900)}»`,
     reason: `${p.from || 'Alguien'} te mencionó en Teams (${c.label}) con una pregunta y no has contestado en más de ${mentionHours} horas.`,
