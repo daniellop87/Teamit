@@ -443,6 +443,99 @@
   let lastCheck = null;
   let loadedVersion = null;
 
+  /** Voz con ElevenLabs: clave (cifrada en el vault, nunca se enseña), voz, límites e interruptores. */
+  async function voiceCard() {
+    const { h, ui, api } = TM;
+    let v;
+    try { v = await api('voice'); } catch (e) { return ui.card({ title: 'Voz', icon: 'mic', body: ui.notice('No se puede leer la configuración de voz: ' + e.message, 'bad') }); }
+    const box = h('div', { class: 'col' });
+    const status = h('div');
+    const paintStatus = () => status.replaceChildren(!v.configured
+      ? ui.notice('Sin clave de ElevenLabs: se usa el dictado de Windows (micrófono predeterminado de Windows) y no se leen respuestas con ElevenLabs.', 'warn', { icon: 'key' })
+      : ui.notice(h('div', null, h('b', null, 'ElevenLabs configurado. '), (v.key_source === 'env' ? 'La clave viene de la variable TEAMIT_ELEVENLABS_KEY. ' : 'La clave está cifrada en el vault (uso interno: nunca llega a un agente). '),
+        v.stt_on ? 'Transcribe lo que dices. ' : 'La transcripción está apagada. ', v.tts_on ? 'Lee en voz alta las respuestas de hasta ' + v.max_chars + ' caracteres.' : 'No lee respuestas en voz alta.'), v.stt_on || v.tts_on ? 'ok' : 'warn', { icon: v.stt_on ? 'check' : 'mic' }));
+    paintStatus();
+
+    // Clave
+    const keyIn = ui.input({ type: 'password', placeholder: v.key_source === 'vault' ? 'Guardada (oculta). Escribe otra para cambiarla' : 'Pega aquí la clave (ElevenLabs > Developers > API Keys)', autocomplete: 'off' });
+    keyIn.disabled = !v.can_store_key;
+    const saveKey = ui.btn('Guardar clave', { small: true, primary: true, icon: 'key', disabled: !v.can_store_key, onclick: async () => {
+      const key = keyIn.value.trim();
+      if (!key) throw new Error('Pega la clave primero');
+      v = await api('voice', { method: 'PUT', body: { key } });
+      keyIn.value = ''; keyIn.placeholder = 'Guardada (oculta). Escribe otra para cambiarla';
+      TM.toast('Clave de ElevenLabs guardada', { kind: 'ok' });
+      paintStatus(); loadVoices(true);
+    } });
+    const dropKey = ui.btn('Quitar clave', { small: true, ghost: true, icon: 'trash', disabled: v.key_source !== 'vault', onclick: async () => {
+      if (!(await TM.confirm('Se borra la clave del vault y Teamit vuelve al dictado de Windows.', { title: '¿Quitar la clave de ElevenLabs?', ok: 'Quitar', danger: true }))) return;
+      v = await api('voice', { method: 'PUT', body: { key: null } });
+      TM.toast('Clave quitada', { kind: 'ok' }); TM.refresh();
+    } });
+    keyIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveKey.click(); } });
+
+    // Interruptores y límites
+    let enabled = !!v.enabled, stt = !!v.stt, tts = !!v.tts;
+    const row = (title, sub, ctl) => h('div', { class: 'row' }, h('div', { class: 'grow' }, h('div', { style: 'font-weight:600' }, title), h('div', { class: 'muted small' }, sub)), ctl);
+    const maxIn = ui.input({ type: 'number', min: '20', max: String(v.hard_max_chars || 400), step: '10', value: v.max_chars });
+
+    // Voz
+    const voiceSel = ui.select([['', v.voice_id ? (v.voice_name || v.voice_id) : 'Elige una voz…']], v.voice_id || '');
+    let voices = [];
+    const voiceNote = h('span', { class: 'muted small' });
+    let preview = null;
+    const listen = ui.btn('Escuchar', { small: true, icon: 'play', onclick: async () => {
+      const it = voices.find((x) => x.voice_id === voiceSel.value);
+      if (!it || !it.preview_url) throw new Error('Esa voz no tiene muestra');
+      if (preview) preview.pause();
+      preview = new Audio(it.preview_url); preview.play().catch(() => TM.toast('No se ha podido reproducir la muestra', { kind: 'bad' }));
+    } });
+    async function loadVoices(fresh) {
+      if (!v.configured) { voiceNote.textContent = 'Guarda la clave para ver las voces.'; return; }
+      voiceNote.textContent = 'Cargando voces…';
+      try {
+        const r = await api('voice/voices' + (fresh ? '?fresh=1' : ''));
+        voices = r.voices || [];
+        const label = (x) => x.name + (x.labels && (x.labels.accent || x.labels.language) ? ' · ' + (x.labels.accent || x.labels.language) : '') + (x.category && x.category !== 'premade' ? ' (' + x.category + ')' : '');
+        voiceSel.replaceChildren(h('option', { value: '' }, 'Elige una voz…'), ...voices.map((x) => h('option', { value: x.voice_id }, label(x))));
+        voiceSel.value = voices.some((x) => x.voice_id === v.voice_id) ? v.voice_id : '';
+        voiceNote.textContent = voices.length ? voices.length + ' voces de tu cuenta de ElevenLabs.' : 'Tu cuenta no tiene voces: añade una en ElevenLabs.';
+      } catch (e) { voiceNote.textContent = e.message; }
+    }
+
+    const save = ui.btn('Guardar voz', { primary: true, onclick: async () => {
+      const n = Number(maxIn.value);
+      if (!Number.isInteger(n) || n < 20 || n > (v.hard_max_chars || 400)) throw new Error('El máximo de caracteres debe estar entre 20 y ' + (v.hard_max_chars || 400));
+      const it = voices.find((x) => x.voice_id === voiceSel.value);
+      const body = { enabled, stt, tts, max_chars: n };
+      if (voiceSel.value) { body.voice_id = voiceSel.value; body.voice_name = it ? it.name : v.voice_name; } else if (voices.length) body.voice_id = null;
+      if (tts && !body.voice_id && !v.voice_id) throw new Error('Elige la voz con la que se leen las respuestas');
+      v = await api('voice', { method: 'PUT', body });
+      paintStatus();
+      TM.toast('Ajustes de voz guardados', { kind: 'ok' });
+    } });
+    const tryVoice = ui.btn('Probar la voz', { small: true, icon: 'play', onclick: async () => {
+      if (!v.tts_on) throw new Error('Guarda primero con «Leer respuestas cortas» encendido y una voz elegida');
+      const r = await api('voice/speak', { method: 'POST', body: { text: 'Hola, soy el IT Manager de Teamit. Así sonarán las respuestas cortas.' } });
+      if (preview) preview.pause();
+      preview = new Audio('data:' + r.mime + ';base64,' + r.audio); await preview.play();
+    } });
+
+    box.append(
+      status,
+      ui.field('Clave de ElevenLabs', h('div', { class: 'row wrap', style: 'gap:8px' }, h('div', { class: 'grow', style: 'min-width:220px' }, keyIn), saveKey, dropKey),
+        v.can_store_key ? 'Se guarda cifrada en el vault. Nadie puede volver a verla, ni los agentes. Necesita permiso para Speech to Text, Text to Speech y Voices.' : 'El vault no está activo: la clave solo se puede dar con la variable TEAMIT_ELEVENLABS_KEY.'),
+      row('Usar ElevenLabs', 'Interruptor general de la voz con ElevenLabs.', ui.toggle(enabled, (x) => { enabled = x; })),
+      row('Transcribir lo que dices', 'Graba con el micrófono que elige cada persona (en Voz y micrófono) y lo pasa a texto. Hasta 60 s.', ui.toggle(stt, (x) => { stt = x; })),
+      row('Leer respuestas cortas', 'Solo las respuestas muy cortas del IT Manager a lo que se pregunta hablando, en la barra flotante y en Conversación.', ui.toggle(tts, (x) => { tts = x; })),
+      ui.field('Voz', h('div', { class: 'col', style: 'gap:6px' }, h('div', { class: 'row wrap', style: 'gap:8px' }, h('div', { class: 'grow', style: 'min-width:220px' }, voiceSel), listen, ui.btn('Recargar', { small: true, ghost: true, icon: 'refresh', onclick: () => loadVoices(true) })), voiceNote)),
+      ui.field('Máximo de caracteres para leer en voz alta', maxIn, 'Las respuestas más largas no se leen nunca. Entre 20 y ' + (v.hard_max_chars || 400) + ' (por defecto 160).'),
+      h('div', { class: 'row wrap', style: 'gap:8px' }, save, tryVoice),
+    );
+    loadVoices(false);
+    return ui.card({ title: 'Voz (ElevenLabs)', icon: 'mic', sub: 'Transcribir lo que se dice y leer en voz alta las respuestas muy cortas. Cada persona elige su micrófono en Voz y micrófono (menú de su usuario).', body: box });
+  }
+
   TM.view('entorno', {
     title: 'Entorno', icon: 'gear', group: 'Administración', order: 44, admin: true,
     async render(root, _param, ctx) {
@@ -593,6 +686,9 @@
         parts.push(ui.notice('No se pueden leer los ajustes de esta instalación: ' + s.error, 'bad'));
       }
 
+      /* voz */
+      parts.push(ui.section('Voz'), await voiceCard());
+
       /* detalles técnicos */
       if (st) {
         const sb = st.sandbox || {};
@@ -606,7 +702,11 @@
           ? h('span', { class: 'row wrap', style: 'gap:8px' }, h('span', null, 'Webhook a ' + n.host + ': ' + (n.sent || 0) + ' enviados' + (n.last_error ? ' (último error: ' + n.last_error + ')' : '')),
             ui.btn('Enviar prueba', { small: true, onclick: async () => { await api('notifications/test', { method: 'POST' }); TM.toast('Mensaje de prueba enviado', { kind: 'ok' }); } }))
           : 'Desactivados (se activan con TEAMIT_NOTIFY_WEBHOOK_URL)';
-        parts.push(ui.section('Detalles técnicos', ui.btn('Descargar copia de seguridad', { small: true, ghost: true, icon: 'out', title: 'Se descarga desde la versión web', onclick: () => TM.inv('open_web', { path: '#/entorno' }) })),
+        parts.push(ui.section('Detalles técnicos', ui.btn('Descargar copia de seguridad', { small: true, ghost: true, icon: 'out', title: 'Se guarda en Descargas', onclick: async () => {
+          const r = await TM.inv('save_backup');
+          if (!r || !r.path) throw new Error((r && r.error) || 'No se ha podido descargar la copia');
+          TM.toast('Copia guardada en ' + r.path, { kind: 'ok' });
+        } })),
           ui.card({ body: ui.kv([
             ['Aislamiento', h('span', { class: sb.mode === 'none' ? 'adm-bad' : '' }, sandboxText)],
             ['Acciones', 'Solo con plan aprobado (modo ' + st.action_mode + '; la aprobación caduca a las ' + st.approval_ttl_hours + ' h)'],

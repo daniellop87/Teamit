@@ -6,6 +6,7 @@ import { logEvent } from './events.js';
 import { parseBlock } from './protocol.js';
 import { assertCallable, checkArgs, createMcpPool, mcpCatalog } from './mcp/registry.js';
 import { BROWSER_ID, applyBrowserAction, browserCatalog } from './browser/index.js';
+import { describeChange } from './change_glance.js';
 
 /**
  * Cambios en sistemas externos que propone un agente mientras trabaja en un ticket (bloque ```cambios).
@@ -37,7 +38,7 @@ export function proposalPromptLines(catalog) {
       `- ${c.slug}: ${c.name}`,
       ...c.tools.map((t) => `    · ${t.name}: ${t.description}${t.schema ? ` (argumentos: ${t.schema}; * = obligatorio)` : ''}`),
     ]),
-    `Para proponerlos añade al final un bloque \`\`\`cambios con un array JSON (máximo ${MAX_PROPOSALS_PER_RUN}): [{"connector":"<nombre corto del conector>","tool":"<herramienta>","arguments":{...},"title":"qué se cambia, en una frase","reason":"por qué"}]. Propón solo cambios concretos y comprobados.`,
+    `Para proponerlos añade al final un bloque \`\`\`cambios con un array JSON (máximo ${MAX_PROPOSALS_PER_RUN}): [{"connector":"<nombre corto del conector>","tool":"<herramienta>","arguments":{...},"title":"qué se cambia, en una frase","reason":"por qué","para":"nombre y apellido de la persona a la que se asigna trabajo, solo si se asigna a alguien"}]. Propón solo cambios concretos y comprobados.`,
   ];
 }
 
@@ -56,9 +57,9 @@ export function recordProposals(db, { output, ticket, agent, projectId }) {
     if (!conn || !tool || checkArgs(tool.raw_schema, args)) continue;
     const id = randomUUID();
     db.prepare(
-      `INSERT INTO connector_actions (id, source_type, source_id, project_id, agent_id, connector_id, connector_name, tool, arguments, title, reason, created_at)
-       VALUES (?, 'ticket', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(id, ticket.id, ticket.project_id ?? null, agent.id, conn.id, conn.name, tool.name, JSON.stringify(args), clean(raw.title, 200) || `${conn.name}: ${tool.name}`, clean(raw.reason, 1000), now);
+      `INSERT INTO connector_actions (id, source_type, source_id, project_id, agent_id, connector_id, connector_name, tool, arguments, title, reason, for_whom, created_at)
+       VALUES (?, 'ticket', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(id, ticket.id, ticket.project_id ?? null, agent.id, conn.id, conn.name, tool.name, JSON.stringify(args), clean(raw.title, 200) || `${conn.name}: ${tool.name}`, clean(raw.reason, 1000), clean(raw.para ?? raw.for, 60), now);
     ids.push(id);
   }
   return ids;
@@ -72,7 +73,11 @@ export function listActions(db, access, { status = null, sourceId = null } = {})
     `SELECT a.*, t.title AS ticket_title FROM connector_actions a LEFT JOIN tickets t ON a.source_type = 'ticket' AND t.id = a.source_id
      WHERE (? IS NULL OR a.status = ?) AND (? IS NULL OR a.source_id = ?) ORDER BY a.created_at DESC LIMIT 200`,
   ).all(status, status, sourceId, sourceId);
-  return rows.filter((a) => (a.project_id ? access.can(a.project_id) : access.admin)).map(publicAction);
+  const cache = new Map();
+  return rows.filter((a) => (a.project_id ? access.can(a.project_id) : access.admin)).map((a) => {
+    const p = publicAction(a);
+    return { ...p, ...describeChange(db, p, cache) };
+  });
 }
 
 function visible(db, id, access) {
@@ -159,6 +164,69 @@ export function dismissAction(db, id, user, access) {
   recordUndo(db, { user, kind: 'change_dismiss', entityId: id, title: a.title, projectId: a.project_id });
   logEvent(db, { actor: `user:${user.username}`, type: 'mcp_action_dismissed', entity_type: 'connector', entity_id: a.connector_id, project_id: a.project_id, detail: { tool: a.tool } });
   return publicAction(db.prepare('SELECT * FROM connector_actions WHERE id = ?').get(id));
+}
+
+export const MAX_REDIRECT = 2000;
+
+/** Lo que una persona escribe en «Pedir otra cosa»: obligatorio y con tope. */
+export function redirectText(raw) {
+  const text = typeof raw === 'string' ? raw.replace(/\r\n/g, '\n').trim() : '';
+  if (!text) throw new ActionError('Escribe qué quieres que haga en su lugar', 400);
+  if (text.length > MAX_REDIRECT) throw new ActionError(`Como mucho ${MAX_REDIRECT} caracteres`, 400);
+  return text;
+}
+
+/**
+ * «Pedir otra cosa»: el cambio no se hace; se cierra como «Cambiado por ti» con lo que pide la persona, y vuelve al agente
+ * que lo propuso. Su tarea se pone otra vez en la cola con esa indicación y el cambio propuesto delante (jobs.redirect_from):
+ * esa ejecución solo lee y propone (runner.js), así que lo nuevo vuelve a Aprobaciones como siempre, o el agente responde.
+ * Solo quien puede aprobar el cambio puede pedir otra cosa.
+ */
+export function redirectAction(db, id, user, access, rawText, { worker = null } = {}) {
+  const a = visible(db, id, access);
+  const projectId = a.project_id ?? 'general';
+  if (!(access.admin || access.isManager(projectId))) throw new ActionError('Solo un administrador o el responsable del proyecto puede decidir sobre este cambio', 403);
+  const text = redirectText(rawText);
+  if (a.status !== 'proposed') throw new ActionError('Este cambio ya se hizo, se está haciendo o se descartó', 409);
+  const ticket = a.source_type === 'ticket' ? db.prepare('SELECT id, title, status, assignee_id FROM tickets WHERE id = ?').get(a.source_id) : null;
+  if (!ticket) throw new ActionError('Este cambio no viene de una tarea: no hay a quién pasarle la indicación. Descártalo y encárgalo de nuevo.', 409);
+  if (ticket.status === 'done') throw new ActionError('La tarea de este cambio ya está cerrada: reábrela para que el agente lo vuelva a estudiar', 409);
+  if (!ticket.assignee_id) throw new ActionError('La tarea de este cambio no tiene agente asignado', 409);
+  const now = Date.now();
+  const commentId = randomUUID();
+  db.exec('BEGIN');
+  try {
+    const claim = db.prepare("UPDATE connector_actions SET status = 'redirected', note = ?, decided_at = ?, decided_by = ? WHERE id = ? AND status = 'proposed'").run(text, now, user.username, id);
+    if (Number(claim.changes) !== 1) throw new ActionError('Este cambio ya se hizo, se está haciendo o se descartó', 409);
+    // Queda en la conversación de la tarea, para el agente y para quien la lea después.
+    db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(
+      commentId, ticket.id, 'humano', `${user.username} no quiere el cambio propuesto «${a.title}» (${a.connector_name} › ${a.tool}) y pide otra cosa: ${text}`, now,
+    );
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  let job = null;
+  let jobNew = false;
+  if (worker) {
+    try {
+      const q = worker.enqueue(ticket.id, `user:${user.username}`, { redirectFrom: id });
+      job = q.job;
+      jobNew = !q.existing;
+    } catch (err) {
+      // Si no se puede poner en la cola, no queda una decisión a medias: el cambio vuelve a estar pendiente.
+      db.prepare("UPDATE connector_actions SET status = 'proposed', note = '', decided_at = NULL, decided_by = NULL WHERE id = ? AND status = 'redirected'").run(id);
+      db.prepare('DELETE FROM ticket_comments WHERE id = ?').run(commentId);
+      throw new ActionError(`No se pudo pasar al agente: ${err.message}`, 409);
+    }
+  }
+  recordUndo(db, { user, kind: 'change_redirect', entityId: id, title: a.title, data: { ticket_id: ticket.id, comment_id: commentId, job_id: job?.id ?? null, job_new: jobNew, at: now }, projectId: a.project_id });
+  logEvent(db, {
+    actor: `user:${user.username}`, type: 'approval_redirected', entity_type: 'connector', entity_id: a.connector_id, project_id: a.project_id,
+    detail: { source: 'change', action: id, tool: a.tool, ticket: ticket.id, chars: text.length, queued: !!job },
+  });
+  return { ...publicAction(db.prepare('SELECT * FROM connector_actions WHERE id = ?').get(id)), follow_up: { ticket_id: ticket.id, agent_id: ticket.assignee_id, queued: !!job } };
 }
 
 /** Al arrancar: lo que quedó «haciéndose» por un apagado se marca como fallido (no se sabe si llegó a hacerse). */

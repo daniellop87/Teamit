@@ -40,6 +40,7 @@ const ALLOWED = {
   web_login: ['password'],
   oauth_client: ['client_id', 'client_secret', 'refresh_token'],
   proxmox: ['secret'],
+  service_key: ['key'],
 };
 
 /** Valida y normaliza los campos SECRETOS de un secreto. */
@@ -593,7 +594,7 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
 
     /**
      * Uso INTERNO de una credencial por parte de Teamit (no de un agente): devuelve { params, fields } y lo deja en el registro.
-     * Solo para tipos internos (proxmox), activos y no caducados.
+     * Solo para tipos internos (proxmox, service_key), activos y no caducados.
      */
     internal(name, { purpose = '', actor = 'system:broker' } = {}) {
       const r = db.prepare('SELECT * FROM secrets WHERE name = ?').get(String(name).toLowerCase());

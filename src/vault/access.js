@@ -8,9 +8,10 @@ import { assertSafeUrl, canSendSecret } from '../netsafe.js';
  *  - `params`: la configuracion NO secreta (servidor, usuario, URL, ambito...), sin cifrar y visible.
  */
 
-export const SECRET_TYPES = ['token', 'password', 'ssh', 'ssh_key', 'certificate', 'oauth_client', 'connection_string', 'http_basic', 'api_key', 'web_login', 'proxmox', 'generic'];
+export const SECRET_TYPES = ['token', 'password', 'ssh', 'ssh_key', 'certificate', 'oauth_client', 'connection_string', 'http_basic', 'api_key', 'web_login', 'proxmox', 'service_key', 'generic'];
 // Tipos de uso INTERNO: los usa Teamit (intermediario) y nunca se entregan a un agente, ni como variable ni como fichero.
-export const INTERNAL_TYPES = new Set(['proxmox']);
+// 'service_key': la clave de un servicio que usa el propio Teamit (por ejemplo ElevenLabs para la voz).
+export const INTERNAL_TYPES = new Set(['proxmox', 'service_key']);
 // Tipos cuyas variables se generan solas a partir de sus campos y parametros (no se pueden renombrar).
 export const AUTO_TYPES = new Set(['ssh', 'http_basic', 'api_key', 'web_login']);
 export const FILE_FIELDS = new Set(['private_key', 'certificate']);
@@ -28,6 +29,7 @@ const KNOWN = {
   web_login: ['login_url', 'username', 'username_field', 'password_field'],
   oauth_client: ['grant', 'token_url', 'auth_url', 'scopes', 'audience', 'inject', 'client_auth', 'public_client', 'auth_params'],
   proxmox: ['url', 'token_id', 'fingerprint', 'node', 'insecure_tls'],
+  service_key: ['service'],
 };
 
 const bad = (m) => { throw new VaultError(m); };
@@ -86,6 +88,9 @@ export function normalizeParams(type, raw) {
     }
     if (p.node && !/^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/.test(p.node)) bad('node no valido');
     if (p.insecure_tls && !['true', 'false'].includes(p.insecure_tls)) bad('insecure_tls debe ser true o false');
+  } else if (type === 'service_key') {
+    need('service');
+    if (!/^[a-z0-9][a-z0-9_-]{1,39}$/.test(p.service)) bad('service no valido (minusculas, numeros, guion o guion bajo)');
   } else if (type === 'oauth_client') {
     p.grant ??= 'client_credentials';
     if (!['client_credentials', 'refresh_token', 'authorization_code'].includes(p.grant)) bad('grant debe ser client_credentials, refresh_token o authorization_code');
@@ -115,6 +120,7 @@ export function requiredFields(type, params, present) {
     case 'http_basic': case 'web_login': return ['password'];
     case 'api_key': return ['key'];
     case 'proxmox': return ['secret'];
+    case 'service_key': return ['key'];
     case 'ssh': return present.includes('private_key') || present.includes('password') ? [] : ['private_key'];
     case 'oauth_client': {
       const grant = params.grant ?? 'client_credentials';

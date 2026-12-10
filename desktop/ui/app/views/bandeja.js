@@ -1,7 +1,7 @@
 // Bandeja: todo lo que espera a la persona en un solo sitio (preguntas, reuniones, decisiones, avisos y trabajo que revisar),
 // el detalle de cada aviso de las vigilancias, lo pospuesto, lo ya decidido y la configuración de qué se vigila.
 TM.view('bandeja', {
-  title: 'Bandeja', icon: 'inbox', group: '', order: 3,
+  title: 'Bandeja', icon: 'inbox', group: '', order: 3, wide: true,
   async render(root, param, ctx) {
     const { h, ui, api, icon } = TM;
     const DECIDE = new Set(['approval', 'change', 'vm', 'proposal']);
@@ -27,6 +27,15 @@ TM.view('bandeja', {
     const PRIO_TONE = TM.PRIO_TONE || {};
 
     let tab = TABS.some((t) => t.id === param) ? param : 'todo';
+    // De quién: todas, solo las mías (todo lo que no está asignado a otra persona) o solo las de otros. Se recuerda.
+    const OWN = [
+      { id: 'todas', label: 'Todas', title: 'Todo, sea de quien sea', test: () => true },
+      { id: 'mias', label: 'Mías', title: 'Oculta lo asignado a otras personas', test: (i) => i.mine !== false },
+      { id: 'otros', label: 'De otros', title: 'Solo lo asignado a otras personas', test: (i) => i.mine === false },
+    ];
+    const OWN_KEY = 'teamit.bandeja.owner';
+    let own = (() => { try { const v = localStorage.getItem(OWN_KEY); return OWN.some((o) => o.id === v) ? v : 'todas'; } catch { return 'todas'; } })();
+    const ownTest = () => OWN.find((o) => o.id === own).test;
     const S = { inbox: null, watch: null, error: null, pending: false };
     const cards = new Map(); // clave del elemento → { node, sig, done, item }
     let lastKeys = [];
@@ -179,10 +188,89 @@ TM.view('bandeja', {
       if (!i) { TM.toast('Ese aviso ya no está', { kind: 'bad' }); return; }
       TM.drawer({ title: i.title, sub: (i.watch_name || 'Vigilancia') + ' · ' + TM.datetime(i.created_at), render: (body) => body.append(...avisoDetail(i)) });
     }
+    // Lo de un vistazo de un aviso guardado (el mismo cálculo que las tarjetas, con todo su texto).
+    function glanceOf(i) {
+      const b = i.brief || {};
+      return Inbox.glance({ kind: b.starts_at ? 'meeting' : 'notice', title: i.title, ask: b.ask, body: i.summary, research: i.research,
+        proposal: b.action || i.proposal, from: b.who, source: b.source, tldr: b.tldr, facts: b.facts, due: b.due, decide: b.decide, starts_at: b.starts_at,
+        owner: b.owner, mine: b.mine });
+    }
+    const shortDate = (t) => { const d = new Date(t); return d.getDate() + '/' + (d.getMonth() + 1); };
+    // Línea de tiempo mínima: abierto → último avance → hoy → límite, con los días entre medias.
+    function timeline(dates) {
+      const pts = [['opened', 'Abierto'], ['last', 'Último avance'], ['today', 'Hoy'], ['due', 'Límite']]
+        .filter(([k]) => dates[k] != null).map(([k, label]) => ({ k, label, t: dates[k] }));
+      if (pts.length < 2) return null;
+      pts.sort((a, b) => a.t - b.t || (a.k === 'today' ? -1 : 1));
+      // Mismo día: un solo punto («Hoy · Límite»).
+      const merged = [];
+      for (const p of pts) {
+        const prev = merged[merged.length - 1];
+        if (prev && Math.round((p.t - prev.t) / 86400e3) === 0) { prev.label += ' · ' + p.label; prev.k += ' ' + p.k; } else merged.push({ ...p });
+      }
+      if (merged.length < 2) return null;
+      const today = dates.today;
+      const left = dates.due != null ? Inbox.countdown(dates.due, today) : null;
+      const out = h('div', { class: 'gl-line', role: 'img', 'aria-label': merged.map((p) => p.label + ' ' + shortDate(p.t)).join(', ') });
+      merged.forEach((p, n) => {
+        if (n) {
+          const days = Math.round((p.t - merged[n - 1].t) / 86400e3);
+          const ahead = merged[n - 1].t >= today;
+          out.append(h('div', { class: 'gl-seg' + (ahead ? ' ahead' + (left && left.tone ? ' t-' + left.tone : '') : '') }, h('span', null, days + (days === 1 ? ' día' : ' días'))));
+        }
+        const cls = p.k.split(' ').map((k) => 'is-' + k).join(' ');
+        out.append(h('div', { class: 'gl-pt ' + cls + (p.t < today ? ' past' : '') + (p.k.includes('due') && left && left.tone ? ' t-' + left.tone : '') },
+          h('span', { class: 'gl-dot' }), h('b', null, p.k.includes('today') ? 'Hoy' : shortDate(p.t)), h('span', null, p.k.includes('today') ? p.label.replace(/^Hoy( · )?/, '') || shortDate(p.t) : p.label)));
+      });
+      return out;
+    }
     function avisoDetail(i) {
       const b = brief(i);
+      const g = glanceOf(i);
       const snoozed = isSnoozed(i);
       const out = [];
+
+      // En 10 segundos: la frase, los datos, el tiempo y la decisión con su botón.
+      const quick = h('div', { class: 'gl-quick sev-' + (i.severity || 'normal') });
+      const sevName = { urgent: 'Urgente', normal: 'Atención', info: 'Para saber' }[i.severity || 'normal'] || 'Atención';
+      // De quién es, arriba y a la vista: «Tuya» o «De Andrés Fierro». Si no se sabe, nada.
+      const own = g.owner;
+      const ownTag = own ? h('span', { class: 'gl-own ' + (own.mine ? 'mine' : 'other'), title: own.tip }, Inbox.el(Inbox.svg('person', 12)), own.label) : null;
+      quick.classList.toggle('not-mine', !!own && !own.mine);
+      quick.append(h('div', { class: 'gl-kicker' }, h('span', { class: 'gl-sev sev-' + (i.severity || 'normal') }, h('i'), sevName), ownTag, h('span', null, 'En 10 segundos')));
+      quick.append(h('div', { class: 'gl-tldr selectable' }, g.tldr || i.title));
+      if (g.facts.length) {
+        quick.append(h('div', { class: 'gl-tiles' }, g.facts.slice(0, 4).map((f) => h('div', { class: 'gl-tile' + (f.tone ? ' t-' + f.tone : ''), title: [f.label, f.value, f.sub].filter(Boolean).join(' · ') },
+          f.label ? h('div', { class: 'gl-tlabel' }, f.label) : null,
+          h('div', { class: 'gl-tval' }, f.value),
+          f.sub ? h('div', { class: 'gl-tsub' }, f.sub) : null))));
+      }
+      const line = timeline(g.dates);
+      if (line) quick.append(line);
+
+      const res = i.result || {};
+      const n = (res.ticket_ids || []).length;
+      if (i.status === 'new') {
+        const tickets = i.tickets || [];
+        const question = (i.brief || {}).decide || (snoozed ? 'Pospuesto: vuelve ' + whenFuture(i.snoozed_until) : tickets.length ? '¿Lo encargas al equipo?' : '¿Lo das por atendido?');
+        const acts = h('div', { class: 'row wrap gl-acts' });
+        if (snoozed) {
+          acts.append(ui.btn('Verlo ya', { primary: true, onclick: () => snooze(i, null) }), ui.btn('Cambiar cuándo', { icon: 'clock', onclick: (e) => snoozeMenu(e.currentTarget, i) }));
+        } else {
+          acts.append(
+            ui.btn(tickets.length ? 'Encargar al equipo' : 'Atendido', { primary: true, icon: 'check', onclick: () => decide(i, 'accept') }),
+            ui.btn('Posponer', { icon: 'clock', onclick: (e) => snoozeMenu(e.currentTarget, i) }),
+            ui.btn('Hablarlo', { icon: 'chat', title: 'Hablarlo con el IT Manager', onclick: () => talk(i) }),
+            ui.btn('Descartar', { ghost: true, onclick: () => decide(i, 'dismiss') }));
+        }
+        if (b.link) acts.append(ui.btn(originLabel(b.source, b.link), { ghost: true, icon: 'out', onclick: () => openUrl(b.link) }));
+        quick.append(h('div', { class: 'gl-do' },
+          h('div', { class: 'gl-q' }, icon('chev', 15, 2.2), h('span', null, question)),
+          b.action ? h('div', { class: 'gl-a selectable' }, b.action, b.to ? h('span', { class: 'muted' }, ' → ' + b.to) : null) : null,
+          acts));
+      }
+      out.push(quick);
+
       out.push(h('div', { class: 'row wrap inbox-v-tags' },
         ui.badge(SEV[i.severity] ? SEV[i.severity][0] : i.severity, SEV[i.severity] ? SEV[i.severity][1] : '', { dot: true }),
         originBadge(b.source),
@@ -190,40 +278,30 @@ TM.view('bandeja', {
         b.starts_at ? ui.badge(Inbox.until(b.starts_at), 'blue') : null,
         i.status === 'new' && i.reminded_at ? ui.badge('Recordatorio · pospuesto ' + (i.snooze_count || 1) + ((i.snooze_count || 1) > 1 ? ' veces' : ' vez'), 'warn') : null,
         snoozed ? ui.badge('Vuelve ' + whenFuture(i.snoozed_until), 'blue') : null));
-      const line = (cls, label, text, extra) => h('div', { class: 'inbox-v-line ' + cls }, h('span', { class: 'inbox-v-lbl' }, label), h('span', { class: 'selectable' }, text, extra || null));
-      const lines = [
-        b.ask ? line('ask', 'Te piden', b.ask) : null,
-        b.action ? line('act', 'Propone', b.action, b.to ? h('span', { class: 'muted' }, ' → ' + b.to) : null) : null,
-        b.missing.length ? line('miss', 'Falta', b.missing.join(' · ')) : null,
-      ].filter(Boolean);
-      if (lines.length) out.push(h('div', { class: 'inbox-v-lines' }, lines));
+      if (b.missing.length) out.push(ui.notice('Falta para decidir: ' + b.missing.join(' · '), 'warn', { icon: 'flag' }));
 
-      const res = i.result || {};
-      const n = (res.ticket_ids || []).length;
-      const acts = h('div', { class: 'row wrap' });
-      if (i.status === 'new' && snoozed) {
-        acts.append(ui.btn('Verlo ya', { primary: true, onclick: () => snooze(i, null) }), ui.btn('Cambiar cuándo', { icon: 'clock', onclick: (e) => snoozeMenu(e.currentTarget, i) }));
-      } else if (i.status === 'new') {
-        acts.append(
-          ui.btn((i.tickets || []).length ? 'Encargar al equipo' : 'Atendido', { primary: true, icon: 'check', onclick: () => decide(i, 'accept') }),
-          ui.btn('Hablarlo con el IT Manager', { icon: 'chat', onclick: () => talk(i) }),
-          ui.btn('Posponer', { icon: 'clock', onclick: (e) => snoozeMenu(e.currentTarget, i) }),
-          ui.btn('Descartar', { ghost: true, onclick: () => decide(i, 'dismiss') }));
-      } else if (i.status === 'accepted') {
+      if (i.status === 'accepted') {
         out.push(ui.notice(n ? 'Encargado al equipo (' + n + (n === 1 ? ' tarea)' : ' tareas)') : 'Atendido', 'ok', { icon: 'check', action: n ? ui.btn('Ver en el tablero', { small: true, onclick: () => { TM.closeDrawer(); TM.go('tablero', n === 1 ? res.ticket_ids[0] : null); } }) : null }));
         if ((res.waiting || []).length) out.push(ui.notice('Alguna tarea no ha podido empezar: ' + (res.waiting[0].reason || 'sin motivo'), 'warn'));
-      } else {
+      } else if (i.status === 'dismissed') {
         out.push(ui.notice('Descartado ' + (i.decided_at ? TM.ago(i.decided_at) : ''), '', { icon: 'x' }));
       }
-      if (b.link) acts.append(ui.btn(originLabel(b.source, b.link), { ghost: true, icon: 'out', onclick: () => openUrl(b.link) }));
-      if (acts.childNodes.length) out.push(acts);
+      if (i.status !== 'new' && b.link) out.push(h('div', { class: 'row' }, ui.btn(originLabel(b.source, b.link), { ghost: true, icon: 'out', onclick: () => openUrl(b.link) })));
 
+      // Todo lo demás, plegado: está ahí si quieres leerlo, no estorba si no.
+      const more = h('div', { class: 'col gl-more-body' });
+      const row = (cls, label, text, extra) => h('div', { class: 'inbox-v-line ' + cls }, h('span', { class: 'inbox-v-lbl' }, label), h('span', { class: 'selectable' }, text, extra || null));
+      const lines = [
+        b.ask ? row('ask', 'Te piden', b.ask) : null,
+        b.action ? row('act', 'Propone', b.action, b.to ? h('span', { class: 'muted' }, ' → ' + b.to) : null) : null,
+      ].filter(Boolean);
+      if (lines.length) more.append(h('div', { class: 'inbox-v-lines' }, lines));
       const sec = (title, node) => h('div', { class: 'inbox-v-sec' }, h('h3', null, title), node);
-      if (i.summary) out.push(sec('Qué pasa', h('div', { class: 'selectable inbox-v-text' }, i.summary)));
-      if (i.proposal) out.push(sec('Solución que propone', ui.md(i.proposal)));
-      if (i.research) out.push(sec('Qué ha comprobado', ui.md(i.research)));
+      if (i.summary) more.append(sec('Qué pasa', h('div', { class: 'selectable inbox-v-text' }, i.summary)));
+      if (i.proposal) more.append(sec('Solución que propone', ui.md(i.proposal)));
+      if (i.research) more.append(sec('Qué ha comprobado', ui.md(i.research)));
       if ((i.tickets || []).length) {
-        out.push(sec('Trabajo que encargaría al equipo', h('div', { class: 'list' }, i.tickets.map((t) => {
+        more.append(sec('Trabajo que encargaría al equipo', h('div', { class: 'list' }, i.tickets.map((t) => {
           const who = TM.agent(t.assignee_id);
           return h('div', { class: 'li inbox-v-tk' },
             ui.avatar(t.assignee_id, 'sm'),
@@ -233,63 +311,68 @@ TM.view('bandeja', {
               t.description ? h('details', { class: 'inbox-v-fold sm' }, h('summary', null, 'Ver lo que le contaría'), h('div', { class: 'selectable inbox-v-text small' }, t.description)) : null));
         }))));
       }
-      if (b.missing.length) out.push(sec('Datos que faltan para decidir', h('ul', { class: 'inbox-v-ul' }, b.missing.map((m) => h('li', null, m)))));
+      if (b.missing.length) more.append(sec('Datos que faltan para decidir', h('ul', { class: 'inbox-v-ul' }, b.missing.map((m) => h('li', null, m)))));
+      if (more.childNodes.length) {
+        const parts = [i.summary ? 'qué pasa' : '', i.proposal ? 'solución' : '', i.research ? 'qué ha comprobado' : '', (i.tickets || []).length ? (i.tickets.length === 1 ? '1 tarea' : i.tickets.length + ' tareas') : ''].filter(Boolean);
+        out.push(h('details', { class: 'inbox-v-fold card gl-more', open: i.status !== 'new' && !g.facts.length && !(i.brief || {}).tldr },
+          h('summary', null, icon('memory', 15), 'Leer todo', parts.length ? h('span', { class: 'muted small' }, parts.join(' · ')) : null),
+          more));
+      }
       return out;
     }
 
     /* ---------- tarjetas de la bandeja ---------- */
-    function footFor(it) {
+    // Atajos de cada tarjeta, como iconos en la fila de acciones (el detalle se abre con el título o con el ojo).
+    function extraFor(it) {
       const f = [];
-      const small = (label, icn, run) => ui.btn(label, { small: true, ghost: true, icon: icn, onclick: run });
-      if (it.source && originName(it.source) && it.kind === 'notice') f.push(originBadge(it.source));
-      if (it.reminder) f.push(ui.badge('Recordatorio', 'warn'));
-      if (it.kind === 'notice' || it.kind === 'meeting') f.push(small('Detalle', 'eye', () => openAviso(it.id)));
-      if (it.kind === 'notice' && /^https:\/\//.test(it.link || '')) f.push(small(originLabel(it.source, it.link), 'out', () => openUrl(it.link)));
-      if (it.kind === 'notice') f.push(small('Hablarlo con el IT Manager', 'chat', () => talk(watchItem(it.id) || it)));
-      if (it.ticket_id) f.push(small('Abrir la tarea', 'board', () => TM.go('tablero', it.ticket_id)));
-      if (it.kind === 'change') f.push(small('Ver en Aprobaciones', 'shield', () => TM.go('aprobaciones')));
-      if (it.kind === 'vm') f.push(small('Ver máquinas', 'vm', () => TM.go('maquinas')));
-      if (it.kind === 'proposal') f.push(small('Ver la conversación', 'chat', () => TM.go('conversacion')));
+      if (it.kind === 'notice' && /^https:\/\//.test(it.link || '')) f.push({ icon: 'out', title: originLabel(it.source, it.link), run: () => openUrl(it.link) });
+      if (it.kind === 'notice') f.push({ icon: 'chat', title: 'Hablarlo con el IT Manager', run: () => talk(watchItem(it.id) || it) });
+      // Los cambios ya llevan la tarea en su línea de origen.
+      if (it.ticket_id && !(it.origin && it.origin.task)) f.push({ icon: 'board', title: 'Abrir la tarea', run: () => TM.go('tablero', it.ticket_id) });
+      if (it.kind === 'change') f.push({ icon: 'out', title: 'Ver en Aprobaciones', run: () => TM.go('aprobaciones') });
+      if (it.kind === 'vm') f.push({ icon: 'out', title: 'Ver máquinas', run: () => TM.go('maquinas') });
+      if (it.kind === 'proposal') f.push({ icon: 'chat', title: 'Ver la conversación', run: () => TM.go('conversacion') });
       return f;
     }
-    function buildCard(it) {
-      // Los avisos se posponen con el menú de «Luego» (varias opciones) y, si no proponen tareas, se dan por atendidos.
+    function buildCard(it, o = {}) {
+      // Los avisos se posponen con el menú de «Posponer» (varias opciones) y, si no proponen tareas, se dan por atendidos.
       let shown = it;
       if (it.kind === 'notice') {
         const acts = (it.actions || []).filter((a) => a.id !== 'snooze');
         if (!acts.some((a) => a.id === 'accept')) acts.unshift({ id: 'apply', label: 'Atendido', method: 'POST', path: '/api/watch/items/' + it.id + '/accept', body: {}, primary: true });
         shown = { ...it, actions: acts };
       }
-      const foot = h('div', { class: 'row wrap inbox-v-foot' }, footFor(it));
+      let node;
       const view = Inbox.render(shown, {
+        compact: true,
         view: false,
+        noTask: !!o.noTask,
+        extra: extraFor(it),
+        open: it.kind === 'notice' || it.kind === 'meeting' ? () => openAviso(it.id) : it.ticket_id ? () => TM.go('tablero', it.ticket_id) : null,
         later: it.kind === 'notice' ? (e) => snoozeMenu(e.currentTarget, watchItem(it.id) || it) : null,
         onDone: () => {
           const c = cards.get(it.key); if (c) c.done = true;
-          foot.hidden = true;
+          node.classList.add('is-done');
           // El elemento hecho se queda un rato con su «Deshacer» y luego se va.
           setTimeout(() => { const c2 = cards.get(it.key); if (c2 && c2.node === node && c2.done) { cards.delete(it.key); if (!busy()) paint(); } }, 12000);
           TM.emit('change'); reload(1500);
         },
         onUndo: () => { cards.delete(it.key); TM.emit('change'); reload(700); },
       });
-      if (!foot.childNodes.length) foot.hidden = true;
-      let node;
       if (it.kind === 'meeting' && it.starts_at) {
-        view.querySelectorAll('.meta span').forEach((s) => { if (s.textContent === Inbox.until(it.starts_at)) s.dataset.at = it.starts_at; });
         node = h('div', { class: 'card item-card inbox-v-meet' + (it.soon ? ' soon' : '') },
           h('div', { class: 'inbox-v-when' }, h('b', null, new Date(it.starts_at).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })), h('span', { dataset: { at: String(it.starts_at) } }, Inbox.until(it.starts_at))),
-          h('div', { class: 'inbox-v-mbody' }, view, foot));
+          h('div', { class: 'inbox-v-mbody' }, view));
       } else {
-        node = h('div', { class: 'card item-card' + (it.severity === 'urgent' ? ' inbox-v-urgent' : '') }, view, foot);
+        node = h('div', { class: 'card item-card' + (it.severity === 'urgent' ? ' inbox-v-urgent' : '') }, view);
       }
       return node;
     }
-    function itemCard(it) {
-      const sig = JSON.stringify(it);
+    function itemCard(it, o = {}) {
+      const sig = JSON.stringify(it) + (o.noTask ? '|g' : '');
       const c = cards.get(it.key);
       if (c && (c.done || c.sig === sig)) return c.node;
-      const node = buildCard(it);
+      const node = buildCard(it, o);
       cards.set(it.key, { node, sig, done: false, item: it });
       return node;
     }
@@ -306,7 +389,30 @@ TM.view('bandeja', {
       for (const k of [...cards.keys()]) if (!lastKeys.includes(k)) cards.delete(k);
       return live;
     }
-    const cardList = (items) => h('div', { class: 'ix' }, items.map(itemCard));
+    // Varios cambios propuestos desde la misma tarea van juntos, bajo ella: «4 cambios para: …». Cada uno se decide por
+    // separado (aplicar un cambio no se puede deshacer, así que no hay «Aplicar todos»).
+    function cardNodes(items) {
+      const per = new Map();
+      for (const i of items) if (i.kind === 'change' && i.group) per.set(i.group, (per.get(i.group) || 0) + 1);
+      const out = [];
+      const seen = new Set();
+      for (const i of items) {
+        if (!(i.kind === 'change' && i.group && per.get(i.group) > 1)) { out.push(itemCard(i)); continue; }
+        if (seen.has(i.group)) continue;
+        seen.add(i.group);
+        const list = items.filter((x) => x.kind === 'change' && x.group === i.group);
+        const o = i.origin || {};
+        const title = (o.task && o.task.title) || i.context || 'la misma tarea';
+        const where = o.client || o.project || '';
+        out.push(h('div', { class: 'ix-batch' },
+          h('div', { class: 'ix-batch-head' },
+            h('span', { class: 'n' }, list.length + ' cambios para:'), h('b', { title }, title), where ? h('span', { class: 'n' }, '(' + where + ')') : null,
+            h('button', { type: 'button', onclick: () => TM.go('tablero', i.group) }, 'Abrir la tarea')),
+          h('div', { class: 'ix ix-grid' }, list.map((x) => itemCard(x, { noTask: true })))));
+      }
+      return out;
+    }
+    const cardList = (items) => h('div', { class: 'ix ix-grid' }, cardNodes(items));
 
     /* ---------- pintar ---------- */
     const headBox = h('div');
@@ -316,9 +422,22 @@ TM.view('bandeja', {
     root.replaceChildren(headBox, noteBox, tabsBox, body);
 
     function setTab(id) { tab = id; paint(); }
+    let allItems = [];
+    // El filtro de quién: un control segmentado a la derecha de las pestañas, con cuántas hay de cada.
+    function ownSeg(list) {
+      const wrap = h('div', { class: 'tabs inbox-v-own', role: 'group', 'aria-label': 'De quién' });
+      for (const o of OWN) {
+        const n = o.id === 'todas' ? '' : list.filter(o.test).length || '';
+        wrap.append(h('button', { class: 'tab' + (o.id === own ? ' on' : ''), type: 'button', title: o.title, 'aria-pressed': String(o.id === own),
+          onclick: () => { own = o.id; try { localStorage.setItem(OWN_KEY, own); } catch { /* sin memoria: vale para esta vez */ } paint(); } },
+        o.label, n !== '' ? h('span', { class: 'n' }, String(n)) : null));
+      }
+      return wrap;
+    }
     function paint() {
-      const items = merged();
-      const live = (S.inbox && S.inbox.items) || [];
+      allItems = merged();
+      const items = allItems.filter(ownTest());
+      const live = ((S.inbox && S.inbox.items) || []).filter(ownTest());
       const c = (S.inbox && S.inbox.counts) || {};
       const running = (S.inbox && S.inbox.running) || [];
       const pulse = [c.waiting ? c.waiting + (c.waiting === 1 ? ' te espera' : ' te esperan') : '', c.urgent ? c.urgent + (c.urgent === 1 ? ' urgente' : ' urgentes') : '', running.length ? running.length + ' en marcha' : ''].filter(Boolean).join(' · ') || 'Nada te espera. El equipo vigila por ti.';
@@ -332,11 +451,24 @@ TM.view('bandeja', {
         if (t.id === 'vigilancias') return (S.watch && S.watch.watches.length) || '';
         return live.filter(t.test).length || '';
       };
-      tabsBox.replaceChildren(ui.tabs(TABS.map((t) => ({ id: t.id, label: t.label, count: count(t) })), tab, (id) => { tab = id; paintBody(items); }));
+      tabsBox.replaceChildren(ui.tabs(TABS.map((t) => ({ id: t.id, label: t.label, count: count(t) })), tab, (id) => { tab = id; paintBody(items); }), ownSeg((S.inbox && S.inbox.items) || []));
       paintBody(items);
     }
     function paintBody(items) {
+      // Las listas usan todo el ancho; la configuración de vigilancias se lee mejor estrecha.
+      body.classList.toggle('narrow', tab === 'vigilancias');
+      tabsBox.classList.toggle('no-own', tab === 'vigilancias');
       if (tab === 'vigilancias') return body.replaceChildren(...watchesView());
+      // Si el filtro de quién lo esconde todo, se dice (y se quita con un clic) en vez de decir que no hay nada.
+      if (own !== 'todas') {
+        const t = TABS.find((x) => x.id === tab);
+        const inTab = (list) => (t && t.test ? list.filter(t.test) : list);
+        if (!inTab(items).length && inTab(allItems).length) {
+          return body.replaceChildren(ui.card({ body: ui.empty(own === 'mias' ? 'Nada tuyo aquí' : 'Nada de otras personas aquí',
+            own === 'mias' ? 'Lo que hay está asignado a otras personas.' : 'Todo lo que hay aquí es tuyo o no tiene a nadie asignado.',
+            { icon: 'users', action: ui.btn('Ver todas', { small: true, onclick: () => { own = 'todas'; try { localStorage.setItem(OWN_KEY, own); } catch { /* da igual */ } paint(); } }) }) }));
+        }
+      }
       if (tab === 'avisos') return body.replaceChildren(...avisosView(items));
       if (tab === 'todo') return body.replaceChildren(...todoView(items));
       const t = TABS.find((x) => x.id === tab);
@@ -359,11 +491,9 @@ TM.view('bandeja', {
         return [ui.card({ body: ui.empty('Nada te espera', 'Cuando el equipo necesite algo de ti, aparecerá aquí y te levantará la mano.', { icon: 'check',
           action: w && !w.watches.length && w.can_manage ? ui.btn('Elegir qué vigilar', { primary: true, icon: 'eye', onclick: () => setTab('vigilancias') }) : null }) })];
       }
-      const out = [];
-      for (const [id, title, list] of groups) {
-        out.push(h('div', { class: 'inbox-v-group' }, ui.section(title + ' · ' + list.length, ui.btn('Solo esto', { small: true, ghost: true, onclick: () => setTab(id) })), cardList(list)));
-      }
-      return out;
+      // Una rejilla para todos los grupos: los grupos pequeños comparten fila (gN = cuántas columnas ocupa como mucho).
+      return [h('div', { class: 'ix-todo' }, groups.map(([id, title, list]) => h('div', { class: 'inbox-v-group g' + Math.min(list.length, 4) },
+        ui.section(title + ' · ' + list.length, ui.btn('Solo esto', { small: true, ghost: true, onclick: () => setTab(id) })), cardList(list))))];
     }
 
     /* ---------- avisos de las vigilancias ---------- */

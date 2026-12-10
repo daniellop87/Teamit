@@ -82,7 +82,8 @@ before(async () => {
   cmdb = imp.data.results[0].connector;
   await root.call('POST', `/api/mcp/${cmdb.id}/discover`);
   for (const t of ['crear', 'borrar']) await root.call('PUT', `/api/mcp/${cmdb.id}/tools/${t}`, { policy: 'approve' });
-  for (const t of ['enorme', 'falla', 'hostil', 'imagen', 'pid', 'entorno']) await root.call('PUT', `/api/mcp/${cmdb.id}/tools/${t}`, { policy: 'off' });
+  // sin_anotaciones también queda en «No usar» a propósito: si nadie la clasificara, al activar el conector pasaría a lo recomendado (cambio).
+  for (const t of ['enorme', 'falla', 'hostil', 'imagen', 'pid', 'entorno', 'sin_anotaciones']) await root.call('PUT', `/api/mcp/${cmdb.id}/tools/${t}`, { policy: 'off' });
   assert.equal((await root.call('POST', `/api/mcp/${cmdb.id}/enable`, { enabled: true })).status, 200);
 });
 after(() => {
@@ -721,7 +722,7 @@ test('los conectores de la cuenta de Claude Code: se descubren, se clasifican a 
   // Volver a buscar conserva lo clasificado, añade lo nuevo y quita lo que ya no existe.
   const again = syncNative(db, { servers: [{ name: 'claude_ai_Microsoft_365', title: 'Microsoft 365', status: 'connected', tools: ['outlook_email_search', 'outlook_calendar_search'] }] }, 'test');
   assert.deepEqual([again.added, again.updated, again.new_tools, again.removed_tools], [[], ['Microsoft 365'], 1, 1]);
-  assert.deepEqual(db.prepare('SELECT name, policy FROM mcp_tools WHERE connector_id = ? ORDER BY name').all(m365.id).map((t) => [t.name, t.policy]), [['outlook_calendar_search', 'off'], ['outlook_email_search', 'allow']]);
+  assert.deepEqual(db.prepare('SELECT name, policy FROM mcp_tools WHERE connector_id = ? ORDER BY name').all(m365.id).map((t) => [t.name, t.policy]), [['outlook_calendar_search', 'allow'], ['outlook_email_search', 'allow']], 'lo nuevo de un conector ya activo entra con lo recomendado (aquí, una consulta)');
   await root.call('DELETE', `/api/connectors/${m365.id}`);
   writeFileSync(join(tmp, 'fake-claude.json'), '{}');
 });

@@ -16,7 +16,7 @@ export class UndoError extends Error {
 
 const LABELS = {
   watch_dismiss: 'Descartaste un aviso', watch_snooze: 'Pospusiste un aviso', watch_accept: 'Encargaste un aviso al equipo',
-  change_dismiss: 'Descartaste un cambio propuesto', chat_dismiss: 'Descartaste una propuesta del IT Manager',
+  change_dismiss: 'Descartaste un cambio propuesto', change_redirect: 'Pediste otra cosa en lugar de un cambio', chat_dismiss: 'Descartaste una propuesta del IT Manager',
   ticket_status: 'Moviste una tarea', answer: 'Respondiste a un agente', approval_reject: 'Rechazaste un plan',
 };
 
@@ -69,6 +69,20 @@ const REVERT = {
   change_dismiss(db, u) {
     const r = db.prepare("UPDATE connector_actions SET status = 'proposed', decided_at = NULL, decided_by = NULL WHERE id = ? AND status = 'dismissed'").run(u.entity_id);
     if (!changed(r)) throw new UndoError('Este cambio ya no está descartado');
+  },
+  // «Pedir otra cosa»: solo mientras el agente no se haya puesto con tu indicación (después ya la ha leído).
+  change_redirect(db, u, d) {
+    if (one(db, "SELECT 1 AS x FROM jobs WHERE ticket_id = ? AND status = 'running'", d.ticket_id)
+      || one(db, 'SELECT 1 AS x FROM runs WHERE ticket_id = ? AND started_at >= ?', d.ticket_id, d.at ?? u.created_at)) {
+      throw new UndoError('El agente ya está trabajando con tu indicación: ya no se puede deshacer');
+    }
+    const r = db.prepare("UPDATE connector_actions SET status = 'proposed', note = '', decided_at = NULL, decided_by = NULL WHERE id = ? AND status = 'redirected'").run(u.entity_id);
+    if (!changed(r)) throw new UndoError('Este cambio ya no está pendiente de tu indicación');
+    if (d.job_id) {
+      if (d.job_new) db.prepare("UPDATE jobs SET status = 'cancelled', finished_at = ? WHERE id = ? AND status = 'queued'").run(Date.now(), d.job_id);
+      else db.prepare("UPDATE jobs SET redirect_from = NULL WHERE id = ? AND status = 'queued'").run(d.job_id);
+    }
+    if (d.comment_id) db.prepare('DELETE FROM ticket_comments WHERE id = ?').run(d.comment_id);
   },
   chat_dismiss(db, u) {
     const r = db.prepare("UPDATE chat_actions SET status = 'proposed', decided_at = NULL, decided_by = NULL WHERE id = ? AND status = 'dismissed'").run(u.entity_id);

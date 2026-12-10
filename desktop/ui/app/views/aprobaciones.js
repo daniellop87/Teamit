@@ -17,7 +17,7 @@ TM.view('aprobaciones', {
       autonomo: ['Actúan solos', 'Los planes se aprueban solos y los cambios en tus sistemas se hacen sin preguntar. Todo queda en el historial.', 'warn'],
     };
     const AP_ST = { pending: ['Pendiente', 'warn'], approved: ['Aprobado', 'ok'], consumed: ['Aprobado y ejecutado', 'ok'], rejected: ['Rechazado', 'bad'], revoked: ['Revocado', ''], expired: ['Caducado', ''], cancelled: ['Anulado', ''] };
-    const CH_ST = { proposed: ['Propuesto', 'warn'], running: ['Haciéndose', 'ac'], applied: ['Hecho', 'ok'], failed: ['Falló', 'bad'], dismissed: ['Descartado', ''] };
+    const CH_ST = { proposed: ['Propuesto', 'warn'], running: ['Haciéndose', 'ac'], applied: ['Hecho', 'ok'], failed: ['Falló', 'bad'], dismissed: ['Descartado', ''], redirected: ['Cambiado por ti', 'blue'] };
     const aname = (id) => (TM.agent(id) || {}).name || id || 'Un agente';
     const canDecide = () => TM.isAdmin() || (TM.project() || {}).my_role === 'manager';
     const bad = (e) => TM.toast(e.message, { kind: 'bad' });
@@ -71,6 +71,22 @@ TM.view('aprobaciones', {
       try { await api('changes/' + c.id + '/dismiss', { method: 'POST', body: {} }); TM.done('Cambio descartado', c.id); } catch (e) { bad(e); }
       await refresh();
     }
+    // «Pedir otra cosa»: un cuadro en la misma tarjeta; lo que escribas vuelve al agente, que lo estudia de nuevo.
+    function redirect(c, row) {
+      const box = Inbox.redirectBox({
+        who: aname(c.agent_id),
+        onCancel: () => { box.replaceWith(row); },
+        onSend: async (text) => {
+          await api('changes/' + c.id + '/redirect', { method: 'POST', body: { text } });
+          TM.done('Se lo he pasado a ' + aname(c.agent_id) + ': lo vuelve a estudiar y te propondrá otra cosa', c.id);
+          await refresh();
+        },
+      });
+      row.replaceWith(box);
+      box.focusInput();
+    }
+    // Lo de un vistazo de un cambio: de quién es (lo que sepa su origen), de dónde viene y para quién.
+    const withOwner = (c) => ({ ...c, owner: c.origin && c.origin.owner, mine: c.origin && c.origin.mine, owner_kind: c.origin && c.origin.owner_kind });
 
     /* ---------- piezas ---------- */
     function planBox(text) {
@@ -97,20 +113,25 @@ TM.view('aprobaciones', {
       const list = Object.entries(c.arguments || {});
       return list.length ? h('dl', { class: 'appr-args' }, list.map(([k, v]) => [h('dt', null, k), h('dd', null, h('code', null, typeof v === 'string' ? v : JSON.stringify(v)))])) : null;
     }
-    function changeCard(c) {
+    function changeCard(c, opts = {}) {
       const mine = canDecide();
+      const row = h('div', { class: 'row wrap' });
+      row.append(
+        ui.btn('Hacer este cambio', { primary: true, icon: 'bolt', onclick: () => apply(c) }),
+        c.source_type === 'ticket' ? ui.btn('Pedir otra cosa', { icon: 'chat', onclick: () => redirect(c, row) }) : null,
+        ui.btn('Descartar', { ghost: true, onclick: () => dismiss(c) }));
       return h('div', { class: 'card appr' },
         h('div', { class: 'appr-top' }, ui.avatar(c.agent_id),
           h('div', { class: 'grow' }, h('div', null, h('b', null, aname(c.agent_id)), h('span', { class: 'muted' }, ' quiere cambiar algo en ' + (c.connector_name || 'un sistema externo'))),
-            c.ticket_title && c.source_type === 'ticket' ? ticketLink(c.source_id, c.ticket_title) : null),
+            !opts.noTask && c.ticket_title && c.source_type === 'ticket' ? ticketLink(c.source_id, c.ticket_title) : null),
           h('span', { class: 'muted small' }, TM.ago(c.created_at))),
         h('h3', null, c.title),
-        c.reason ? h('div', { class: 'muted' }, c.reason) : null,
-        h('div', { class: 'appr-tool mono' }, icon('plug', 13), (c.connector_name || '?') + ' › ' + c.tool),
-        args(c),
-        mine ? h('div', { class: 'row wrap' },
-          ui.btn('Hacer este cambio', { primary: true, icon: 'bolt', onclick: () => apply(c) }),
-          ui.btn('Descartar', { ghost: true, onclick: () => dismiss(c) }))
+        c.sentence ? h('div', { class: 'appr-sentence' }, c.sentence) : null,
+        c.origin ? Inbox.originLine(withOwner(c), { noTask: true }) : null,
+        c.reason ? h('div', { class: 'muted small' }, c.reason) : null,
+        c.sentence ? Inbox.rawDetails(c) : h('div', { class: 'appr-tool mono' }, icon('plug', 13), (c.connector_name || '?') + ' › ' + c.tool),
+        c.sentence ? null : args(c),
+        mine ? row
           : h('div', { class: 'muted small' }, 'Solo un administrador o el responsable del proyecto puede hacer cambios en sistemas externos.'));
     }
     function approvalRow(a) {
@@ -155,11 +176,32 @@ TM.view('aprobaciones', {
           ui.badge(st[0], st[1], { dot: true })),
         h('div', { class: 'appr-rowbody' },
           h('div', { class: 'small' }, auto ? h('b', null, 'Hecho solo por la autonomía del proyecto.') : c.decided_by ? 'Decidido por ' + byLabel(c.decided_by) + '.' : null),
+          c.status === 'redirected' && c.note ? h('div', { class: 'appr-note' }, h('b', null, 'Le pediste otra cosa: '), c.note) : null,
+          c.sentence ? h('div', { class: 'small' }, c.sentence) : null,
           c.reason ? h('div', { class: 'muted small' }, c.reason) : null,
           args(c),
           c.error ? ui.notice(c.error, 'bad') : null,
           out ? h('div', { class: 'appr-out' }, h('pre', { class: 'selectable' }, String(out))) : null,
           c.source_type === 'ticket' && c.ticket_title ? h('div', null, ui.btn('Abrir la tarea', { small: true, ghost: true, icon: 'board', onclick: () => openTicket(c.source_id) })) : null));
+    }
+
+    function groupedChanges(list) {
+      const per = new Map();
+      for (const c of list) if (c.source_type === 'ticket') per.set(c.source_id, (per.get(c.source_id) || 0) + 1);
+      const out = [];
+      const seen = new Set();
+      for (const c of list) {
+        if (!(c.source_type === 'ticket' && per.get(c.source_id) > 1)) { out.push(changeCard(c)); continue; }
+        if (seen.has(c.source_id)) continue;
+        seen.add(c.source_id);
+        const same = list.filter((x) => x.source_type === 'ticket' && x.source_id === c.source_id);
+        const o = c.origin || {};
+        const where = o.client || o.project || '';
+        out.push(h('div', { class: 'appr-group' },
+          h('div', { class: 'appr-group-head' }, h('span', { class: 'muted' }, same.length + ' cambios para: '), ticketLink(c.source_id, c.ticket_title), where ? h('span', { class: 'muted' }, ' (' + where + ')') : null),
+          same.map((x) => changeCard(x, { noTask: true }))));
+      }
+      return out;
     }
 
     /* ---------- pantalla ---------- */
@@ -182,7 +224,7 @@ TM.view('aprobaciones', {
         }
         if (pendC.length) {
           nodes.push(ui.section('Cambios en tus sistemas', ui.badge(String(pendC.length), 'warn'), 'Un agente propone hacer estos cambios en un sistema real. Si lo apruebas, se hace exactamente lo que ves, una sola vez.'),
-            h('div', { class: 'col', style: 'gap:12px' }, pendC.map(changeCard)));
+            h('div', { class: 'col', style: 'gap:12px' }, groupedChanges(pendC)));
         }
         if (pendA.length) {
           nodes.push(ui.section('Planes', ui.badge(String(pendA.length), 'warn'), 'Hasta que decidas, el agente no cambia nada: solo lee.'),
@@ -222,7 +264,7 @@ TM.view('aprobaciones', {
     // En vivo: no se repinta mientras hay una ventana abierta (un motivo a medio escribir).
     let busy = false;
     const live = async () => {
-      if (busy || document.querySelector('.modal-wrap')) return;
+      if (busy || document.querySelector('.modal-wrap') || root.querySelector('.redir')) return; // ni con «Pedir otra cosa» a medio escribir
       busy = true;
       try { await load(); paint(); } catch { /* se reintenta en el siguiente aviso */ } finally { busy = false; }
     };

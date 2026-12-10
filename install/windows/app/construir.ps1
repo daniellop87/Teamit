@@ -42,6 +42,9 @@ New-Item -ItemType Directory -Force -Path (Join-Path $stage 'app'), (Join-Path $
 foreach ($carpeta in @('src', 'public', 'migrations', 'bin', 'docs')) {
     Copy-Item (Join-Path $raiz $carpeta) (Join-Path $stage "app\$carpeta") -Recurse
 }
+# El servidor sirve el diseño nuevo (desktop\ui) en el navegador: también la pantalla de la primera cuenta.
+New-Item -ItemType Directory -Force -Path (Join-Path $stage 'app\desktop') | Out-Null
+Copy-Item (Join-Path $raiz 'desktop\ui') (Join-Path $stage 'app\desktop\ui') -Recurse
 Copy-Item (Join-Path $raiz 'README.md') (Join-Path $stage 'app\README.md')
 # La version que ve la aplicacion es la del instalador (permite construir una version de prueba sin tocar package.json).
 $paquete = ([regex]'("version"\s*:\s*")[^"]+(")').Replace($paquete, "`${1}$Version`${2}", 1)

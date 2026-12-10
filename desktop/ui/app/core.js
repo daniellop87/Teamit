@@ -31,8 +31,10 @@
       P[k] = function (...kids) { return orig.apply(this, kids.filter((x) => x != null && x !== false)); };
     }
   }
-  const T = window.__TAURI__ && window.__TAURI__.core;
-  const EV = window.__TAURI__ && window.__TAURI__.event;
+  // En el navegador no hay programa detrás: web.js hace de puente con la misma forma (fetch con la cookie de sesión).
+  const WEB = !window.__TAURI__ && window.TeamitWeb ? window.TeamitWeb : null;
+  const T = (window.__TAURI__ && window.__TAURI__.core) || WEB;
+  const EV = (window.__TAURI__ && window.__TAURI__.event) || (WEB && WEB.event);
   const inv = (c, a) => (T ? T.invoke(c, a) : Promise.resolve(null));
 
   /* ---------- API ---------- */
@@ -143,6 +145,7 @@
     key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M15 8l2 2"/>',
     gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
     plus: '<path d="M12 5v14M5 12h14"/>', x: '<path d="M6 6l12 12M18 6 6 18"/>', search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4-4"/>',
+    volume: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>', mute: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="m16 9.5 5 5M21 9.5l-5 5"/>',
     mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
     play: '<path d="M7 4.5v15l12-7.5z"/>', stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
     refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>', undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
@@ -454,7 +457,7 @@
   let current = null, cleanup = null, ctxTimers = [], ctxChange = [];
   function view(name, def) { views.set(name, { name, order: 50, ...def }); }
   // Los enlaces de la web (#/tickets/<id>, #/avisos...) llevan a su pantalla de aquí.
-  const ALIAS = { inicio: 'conversacion', resumen: 'hoy', tickets: 'tablero', avisos: 'bandeja', disenos: 'disenos', aprobaciones: 'aprobaciones', auditoria: 'auditoria', maquinas: 'maquinas', memoria: 'memoria', actividad: 'actividad', equipo: 'equipo', integraciones: 'integraciones', usuarios: 'usuarios', credenciales: 'credenciales', entorno: 'entorno' };
+  const ALIAS = { inicio: 'conversacion', resumen: 'hoy', tickets: 'tablero', avisos: 'bandeja', disenos: 'disenos', aprobaciones: 'aprobaciones', auditoria: 'auditoria', maquinas: 'maquinas', memoria: 'memoria', actividad: 'actividad', equipo: 'equipo', integraciones: 'integraciones', usuarios: 'usuarios', credenciales: 'credenciales', entorno: 'entorno', laboratorio: 'maquinas' };
   function parse() {
     const parts = location.hash.replace(/^#\/?/, '').split('?')[0].split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
     let name = parts[0] || 'hoy';
@@ -505,7 +508,7 @@
 
   const $ = (s) => document.querySelector(s);
   window.TM = {
-    T, inv, api, h, esc, md, ago, date, datetime, money, icon, ICONS, STATUS, STATUS_TONE, PRIO, PRIO_TONE, DEPT, ORIGINS,
+    web: !!WEB, T, inv, api, h, esc, md, ago, date, datetime, money, icon, ICONS, STATUS, STATUS_TONE, PRIO, PRIO_TONE, DEPT, ORIGINS,
     on, emit, state, agent, projectName, loadBase, setProject, isAdmin, project, ui, drawer, closeDrawer, modal, confirm, ask, form,
     toast, done, view, views, go, refresh, render, parse, hue, initials, linkify, closeMenus, $,
   };

@@ -37,11 +37,11 @@ test('la aplicación: tiene todas las pantallas de la web, y las de administraci
   }
   for (const v of ['usuarios', 'credenciales', 'entorno']) assert.equal(views.get(v).admin, true, `${v} debe ser solo para administradores`);
 
-  // Cada sección de la web tiene su sitio en la aplicación (directamente o con su alias).
+  // Cada sección de la web antigua (sus enlaces #/sección siguen en avisos, notificaciones y conversaciones) tiene su sitio en
+  // la aplicación, directamente o con su alias.
   const core = read(join(ui, 'app', 'core.js'));
   const alias = Object.fromEntries([...core.match(/const ALIAS = \{([^}]+)\}/)[1].matchAll(/(\w+): '(\w+)'/g)].map((m) => [m[1], m[2]]));
-  const webViews = [...new Set([...read(join(root, 'public', 'index.html')).matchAll(/data-view="([\w-]+)"/g)].map((m) => m[1]))];
-  assert.ok(webViews.length >= 12);
+  const webViews = ['actividad', 'aprobaciones', 'auditoria', 'avisos', 'credenciales', 'disenos', 'entorno', 'equipo', 'inicio', 'integraciones', 'maquinas', 'memoria', 'resumen', 'tickets', 'usuarios', 'laboratorio'];
   for (const w of webViews) assert.ok(views.has(w) || views.has(alias[w]), `la sección «${w}» de la web no está en la aplicación`);
 });
 

@@ -135,6 +135,8 @@ test('aplicacion: el lanzador se compila con el C# que trae Windows (version 5),
   assert.doesNotMatch(cs, /\)\s*=>\s*[^{\s]/, 'miembros con cuerpo de expresion o lambdas (se usan delegados)');
   assert.doesNotMatch(cs, /\bout\s+(var|int|string)\s+\w+\s*\)/, 'variables out declaradas en la llamada');
   assert.match(appText('construir.ps1'), /Framework64\\v4\.0\.30319\\csc\.exe/);
+  // El servidor sirve el diseño nuevo en el navegador (también la primera cuenta): el instalador debe llevar desktop\ui.
+  assert.match(appText('construir.ps1'), /Copy-Item \(Join-Path \$raiz 'desktop\\ui'\)/);
 });
 
 test('aplicacion: lanzador, servidor, instalador y prueba hablan el mismo idioma (codigos de salida, ordenes, rutas y claves)', async () => {
@@ -165,7 +167,18 @@ test('aplicacion: lanzador, servidor, instalador y prueba hablan el mismo idioma
   assert.match(cs, /X-Teamit-Local/);
   assert.match(repo('src', 'api_system.js'), /x-teamit-local/);
   assert.match(cs, /"#instalar=" \+ setupToken/);
-  assert.match(repo('public', 'index.html'), /#instalar=/);
+  assert.match(repo('desktop', 'ui', 'web.js'), /#instalar=/, 'la pantalla del navegador (la aplicación nueva) crea la primera cuenta');
+  // abrir Teamit lleva a la ventana de Teamit de escritorio, nunca a la version web: el lanzador se lo pide con --abrir y
+  // reconoce cualquier copia en marcha por su mutex (tambien una abierta a mano)
+  const desk = repo('desktop', 'src', 'main.rs');
+  assert.match(cs, /DesktopMutexName = "TeamitEscritorioMutex"/);
+  assert.match(desk, /named\("TeamitEscritorioMutex"\)/);
+  assert.match(cs, /"--abrir=" \+/);
+  assert.match(desk, /strip_prefix\("--abrir="\)/);
+  assert.match(desk, /win::request_open\(/, 'una segunda copia con --abrir se lo pasa a la que esta en marcha');
+  assert.doesNotMatch(cs, /FocusExistingWindow|"VentanaPropia", !/, 'sin opciones de la ventana web en el menu');
+  assert.equal(cs.match(/LaunchBrowser\(/g).length, 2, 'el navegador solo se abre para crear la cuenta la primera vez');
+  assert.doesNotMatch(desk, /open_web/, 'Teamit de escritorio no abre la version web');
   // lo que se instala esta donde el lanzador lo busca
   assert.match(cs, /Path\.Combine\(exeDir, "node", "node\.exe"\)/);
   assert.match(cs, /Path\.Combine\(exeDir, "app", "src", "index\.js"\)/);

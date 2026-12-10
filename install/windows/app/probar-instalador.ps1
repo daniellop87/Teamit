@@ -175,7 +175,7 @@ try {
     Write-Host '== 3. Una sola copia; abrirlo otra vez ensena la ventana'
     $antes = Get-LineasRegistro
     Assert ((Invoke-Proceso $exe @() -Segundos 20) -eq 0) 'la segunda copia termina enseguida'
-    Assert (Wait-Registro -Patron '\[lanzador\] ventana: http://127\.0\.0\.1:' -Desde $antes) 'y la primera abre la ventana'
+    Assert (Wait-Registro -Patron '\[lanzador\] ventana: Teamit de escritorio' -Desde $antes) 'y la primera abre la ventana de Teamit de escritorio (nunca la version web)'
     Assert (@(Get-ProcesosTeamit | Where-Object { $_.Name -eq 'Teamit.exe' }).Count -eq 1) 'sigue habiendo un solo Teamit'
     Assert (@(Get-ProcesosTeamit | Where-Object { $_.Name -eq 'node.exe' }).Count -eq 1) 'y un solo servidor'
 

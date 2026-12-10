@@ -7,17 +7,45 @@
 .orb.live::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 1.5px solid hsla(var(--h), 90%, 66%, .8); animation: halo 2.2s cubic-bezier(.2,.7,.3,1) infinite; }
 @keyframes halo { from { transform: scale(1); opacity: .9 } to { transform: scale(1.75); opacity: 0 } }
 
-.who { font-size: 12.5px; color: rgba(247,246,243,.62); line-height: 1.3; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who { font-size: 12px; color: rgba(247,246,243,.6); line-height: 1.3; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .who b { color: #F7F6F3; font-weight: 600; }
-.who > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.who .meta { font-size: 11.5px; color: rgba(247,246,243,.45); margin-top: 1px; }
+.who .meta { font-size: 11.5px; color: rgba(247,246,243,.42); }
 .who .urg { color: #FF7A66; font-weight: 600; }
-.ttl { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; font-size: 15px; font-weight: 600; line-height: 1.35; color: #fff; letter-spacing: -.005em; }
-.sub { font-size: 12.5px; line-height: 1.45; color: rgba(247,246,243,.66); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; }
-.prop { font-size: 12.5px; line-height: 1.4; color: #FFD9BF; display: flex; gap: 6px; }
-.prop::before { content: "→"; color: #F59E5B; flex: none; }
-.ctx { font-size: 11.5px; color: rgba(247,246,243,.45); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* Tarjeta compacta: la gravedad es un icono, no una palabra. */
+.item { position: relative; }
+.item .it-sev { flex: none; width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; font: 800 10.5px/1 "Segoe UI", system-ui, sans-serif; color: #fff; background: #F59E0B; transform: scale(.55); }
+.item.sev-urgent .it-sev { background: #FF4D3A; transform: none; }
+.item.sev-info .it-sev { background: rgba(76,141,255,.9); transform: none; font-family: Georgia, serif; font-style: italic; }
+.head .orb { margin-left: -1px; }
+
+.ttl { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; font-size: 14.5px; font-weight: 600; line-height: 1.3; color: #fff; letter-spacing: -.005em;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.item.k-question .ttl { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+button.ttl.link { display: block; width: 100%; text-align: left; padding: 0; border: 0; background: none; cursor: pointer; font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
+button.ttl.link:hover, button.ttl.link:focus-visible { text-decoration: underline; text-decoration-color: rgba(255,255,255,.35); text-underline-offset: 3px; outline: none; }
+.it-tldr { font-size: 12.5px; line-height: 1.35; color: rgba(247,246,243,.7); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+.it-chips { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
+.it-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 22px; padding: 0 8px; border-radius: 999px; box-sizing: border-box;
+  background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.08); color: rgba(247,246,243,.62); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
+.it-chip .it-ic { flex: none; opacity: .85; }
+.it-chip .cl, .it-chip b { overflow: hidden; text-overflow: ellipsis; }
+.it-chip b { font-weight: 600; color: #F7F6F3; }
+.it-chip.t-bad { background: rgba(255,77,58,.14); border-color: rgba(255,77,58,.4); color: #FFB3A8; } .it-chip.t-bad b { color: #FF8A7A; }
+.it-chip.t-warn { background: rgba(245,181,68,.12); border-color: rgba(245,181,68,.35); color: #F7D9A0; } .it-chip.t-warn b { color: #FFC960; }
+.it-chip.t-blue { background: rgba(76,141,255,.12); border-color: rgba(76,141,255,.3); color: #B8D0FF; } .it-chip.t-blue b { color: #9CC0FF; }
+/* De quién es, sin colores de alarma: «Tuya» algo más marcada; «De …» hueca y apagada, igual que el título de lo que no es tuyo. */
+.it-chip.t-mine { background: rgba(255,255,255,.11); border-color: rgba(255,255,255,.24); color: #F7F6F3; }
+.it-chip.t-other { background: transparent; border-color: rgba(255,255,255,.14); color: rgba(247,246,243,.55); } .it-chip.t-other b { color: rgba(247,246,243,.78); }
+.item.not-mine .ttl { color: rgba(247,246,243,.7); }
+.item.not-mine .it-tldr { color: rgba(247,246,243,.5); }
+
+/* Pie: la decisión que se pide junto a la acción principal; si no cabe, las acciones bajan a la línea siguiente. */
+.it-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
+.it-decide { flex: 1 1 170px; min-width: 0; display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: #FFD9BF; }
+.it-decide .it-ic { flex: none; color: #F59E5B; }
+.it-decide span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .opts { display: flex; gap: 6px; flex-wrap: wrap; }
 .opt { height: 28px; padding: 0 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.04); color: #F7F6F3; font: 500 12.5px inherit; font-family: inherit; cursor: pointer; transition: background .15s, border-color .15s; }
 .opt:hover { background: rgba(255,255,255,.1); border-color: rgba(255,255,255,.3); }
@@ -29,8 +57,9 @@
 .send { flex: none; width: 30px; height: 30px; border-radius: 10px; border: 0; display: grid; place-items: center; cursor: pointer; background: #F7F6F3; color: #151514; transition: transform .12s; }
 .send:active { transform: scale(.92); }
 
-.acts { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-.btn { height: 30px; padding: 0 13px; border-radius: 10px; border: 1px solid transparent; font: 600 12.5px inherit; font-family: inherit; cursor: pointer; transition: background .15s, transform .12s; white-space: nowrap; }
+.acts { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; flex: 1 0 auto; }
+.acts .btn:not(.ghost) + .btn.ghost { margin-left: auto; }
+.btn { height: 28px; padding: 0 12px; border-radius: 10px; border: 1px solid transparent; font: 600 12.5px inherit; font-family: inherit; cursor: pointer; transition: background .15s, transform .12s; white-space: nowrap; }
 .btn:active { transform: scale(.96); }
 .btn.primary { background: #F7F6F3; color: #151514; }
 .btn.primary:hover { background: #fff; }
@@ -53,3 +82,67 @@
 .item .done .undo { margin-left: auto; height: 24px; padding: 0 10px; border-radius: 7px; border: 1px solid rgba(255,255,255,.18); background: transparent; color: inherit; font: 600 12px inherit; font-family: inherit; cursor: pointer; }
 .item .done .undo:hover { background: rgba(255,255,255,.08); }
 .item .done .grow { flex: 1; }
+
+/* Tarjeta mínima de las listas (Bandeja, Hoy): una línea arriba, la frase, una fila de chips y una fila de acciones. */
+.item.compact { gap: 6px; }
+.it-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.it-top .ttl { flex: 1; min-width: 0; }
+.it-top .it-sev { margin-left: -2px; }
+.it-who { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: rgba(247,246,243,.45); white-space: nowrap; }
+.it-who .orb { box-shadow: none; }
+/* Una sola fila de chips: los que no caben enteros pasan a una segunda línea que no se ve (mejor sin dato que a medias). */
+.item.compact .it-chips { flex-wrap: wrap; height: 22px; overflow: hidden; }
+.item.compact .it-chip { flex: 0 0 auto; }
+.item.compact .it-foot { flex-wrap: nowrap; }
+.item.compact .it-decide { flex: 1 1 auto; }
+.item.compact .acts { flex: 0 0 auto; flex-wrap: nowrap; gap: 4px; }
+.item.compact .acts .btn.primary { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+.btn.ico { width: 28px; padding: 0; display: inline-grid; place-items: center; background: transparent; color: rgba(247,246,243,.6); border: 1px solid transparent; }
+.btn.ico:hover, .btn.ico:focus-visible { background: rgba(255,255,255,.08); color: #fff; outline: none; }
+.btn.ico .it-ic { opacity: 1; }
+.item.compact .reply { padding: 2px 2px 2px 4px; gap: 4px; }
+.item.compact .reply .opts { flex: 0 1 auto; flex-wrap: nowrap; overflow: hidden; gap: 4px; min-width: 0; }
+.item.compact .reply .opt { height: 26px; padding: 0 10px; font-size: 12px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+.item.compact .reply input { min-width: 110px; padding-left: 8px; }
+.item.compact .it-foot:empty { display: none; }
+.item.compact.is-done { gap: 0; }
+.item.compact .done { padding: 0; font-size: 13px; min-width: 0; }
+.item.compact .done .grow { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item.compact .done .ok { width: 22px; height: 22px; flex: none; }
+.item.compact.k-question .ttl { display: block; white-space: nowrap; }
+
+/* Cambios propuestos: de dónde vienen (chips que se pueden abrir), lo técnico plegado y «Pedir otra cosa». */
+button.it-chip.link { cursor: pointer; font-family: inherit; font-size: 11.5px; line-height: inherit; }
+button.it-chip.link:hover, button.it-chip.link:focus-visible { background: rgba(255,255,255,.1); border-color: rgba(255,255,255,.28); outline: none; }
+.it-origin .it-chip { font-size: 11.5px; }
+.it-raw { font-size: 12px; color: rgba(247,246,243,.55); min-width: 0; }
+.it-raw > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 4px; user-select: none; }
+.it-raw > summary::-webkit-details-marker { display: none; }
+.it-raw > summary::before { content: "›"; display: inline-block; transition: transform .15s; }
+.it-raw[open] > summary::before { transform: rotate(90deg); }
+.it-raw > summary:hover { color: #F7F6F3; }
+.it-raw-body { margin-top: 6px; padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.07); }
+.it-raw-tool { font-family: Consolas, "Cascadia Mono", monospace; font-size: 11.5px; color: rgba(247,246,243,.75); }
+.it-raw dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px 10px; margin: 6px 0 0; }
+.it-raw dt { color: rgba(247,246,243,.5); }
+.it-raw dd { margin: 0; color: #F7F6F3; font-family: Consolas, "Cascadia Mono", monospace; font-size: 11.5px; word-break: break-word; user-select: text; }
+.item.compact.has-redirect .it-foot { flex-wrap: wrap; }
+.item.compact.has-redirect .acts { flex-wrap: wrap; flex: 1 1 auto; }
+.redir { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 12px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); transition: border-color .15s; }
+.redir:focus-within { border-color: hsla(var(--h, 24), 90%, 62%, .6); }
+.redir textarea { width: 100%; box-sizing: border-box; min-height: 52px; max-height: 180px; resize: vertical; border: 0; outline: none; background: transparent; color: #fff; font: 400 13px/1.4 inherit; font-family: inherit; padding: 2px 4px; }
+.redir textarea::placeholder { color: rgba(247,246,243,.42); }
+.redir-foot { display: flex; align-items: center; gap: 6px; }
+.redir-foot .grow { flex: 1; }
+.redir-n { font-size: 11px; color: rgba(247,246,243,.45); }
+.redir-err { font-size: 12px; color: #FF9B8A; }
+.redir-mic.rec { color: #FF7A66; }
+/* Varios cambios de la misma tarea, juntos bajo ella. */
+.ix-batch { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 8px; }
+.ix-batch-head { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; color: rgba(247,246,243,.6); }
+.ix-batch-head b { color: #F7F6F3; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ix-batch-head .n { flex: none; }
+.ix-batch-head button { flex: none; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; padding: 0; text-decoration: underline; text-decoration-color: rgba(255,255,255,.25); text-underline-offset: 3px; }
+.ix-batch-head button:hover { color: #fff; }
+/* En un cambio la frase es lo que va a pasar: se lee entera (hasta tres líneas), no se corta a una. */
+.item.k-change .it-tldr, .item.k-proposal .it-tldr { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; color: rgba(247,246,243,.82); }

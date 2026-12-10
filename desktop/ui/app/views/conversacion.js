@@ -53,15 +53,28 @@
       const input = h('textarea', { class: 'cv-input', rows: 1, maxlength: String(MAX), 'aria-label': 'Mensaje para el IT Manager',
         placeholder: 'Escribe lo que necesitas, p. ej. «Quiero montar un servidor de ficheros»' });
       const sendBtn = h('button', { class: 'cv-send', type: 'button', title: 'Enviar (Intro)', 'aria-label': 'Enviar', onclick: () => send(input.value) }, icon('send', 17, 2.1));
-      const micBtn = h('button', { class: 'voice-btn cv-mic', type: 'button', title: 'Hablar: lo que digas se escribe aquí', 'aria-label': 'Hablar',
-        onclick: () => (TM.listen ? TM.listen((text) => { input.value = (input.value.trim() ? input.value.trimEnd() + ' ' : '') + text; input.dispatchEvent(new Event('input')); input.focus(); }) : TM.toast('La voz no está disponible', { kind: 'bad' })) }, icon('mic', 15, 2.1));
+      // Lo que preguntas hablando puede contestarse en voz alta (solo respuestas muy cortas, con ElevenLabs).
+      let voiceTyped = false;
+      const micBtn = h('button', { class: 'voice-btn cv-mic', type: 'button', title: 'Hablar: lo que digas se escribe aquí (vuelve a pulsar para terminar)', 'aria-label': 'Hablar',
+        onclick: () => (TM.listen ? TM.listen((text) => { voiceTyped = true; input.value = (input.value.trim() ? input.value.trimEnd() + ' ' : '') + text; input.dispatchEvent(new Event('input')); input.focus(); }, { button: micBtn }) : TM.toast('La voz no está disponible', { kind: 'bad' })) }, icon('mic', 15, 2.1));
+      const V = window.TeamitVoice || null;
+      const speakBtn = h('button', { class: 'voice-btn cv-mic cv-speak', type: 'button', hidden: true, onclick: () => { if (V) { V.setSpeakOn(!V.speakOn()); paintSpeak(); } } });
+      function paintSpeak() {
+        const on = !!V && V.speakOn();
+        speakBtn.replaceChildren(icon(on ? 'volume' : 'mute', 15, 2));
+        speakBtn.title = on ? 'Leer en voz alta las respuestas cortas a lo que preguntas hablando: sí (pulsa para silenciar)' : 'Leer en voz alta las respuestas cortas: no (pulsa para activarlo)';
+        speakBtn.setAttribute('aria-label', speakBtn.title);
+        speakBtn.style.opacity = on ? '' : '.55';
+      }
+      paintSpeak();
+      if (V) V.config().then((c) => { speakBtn.hidden = !c.tts_on; }).catch(() => {});
       const counter = h('span', { class: 'cv-count' });
       const composer = h('div', { class: 'cv-composer' },
-        h('div', { class: 'cv-box' }, input, h('div', { class: 'cv-box-tools' }, counter, micBtn, sendBtn)),
+        h('div', { class: 'cv-box' }, input, h('div', { class: 'cv-box-tools' }, counter, speakBtn, micBtn, sendBtn)),
         h('div', { class: 'cv-hint' }, 'Intro para enviar · Mayús + Intro para una línea nueva. El IT Manager propone y tú decides: no se crea nada hasta que lo apruebas.'));
       const shell = h('div', { class: 'conv' }, side, h('section', { class: 'cv-main' }, headBox, bannerBox, thread, composer));
 
-      input.addEventListener('input', () => { drafts.set(draftKey(), input.value); autogrow(); paintComposer(); });
+      input.addEventListener('input', () => { if (!input.value.trim()) voiceTyped = false; drafts.set(draftKey(), input.value); autogrow(); paintComposer(); });
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(input.value); }
       });
@@ -208,10 +221,21 @@
       function applyData(d) {
         S.conv = d.conversation; S.messages = d.messages || []; S.actions = d.actions || []; S.tool_calls = d.tool_calls || [];
         paintHead(); paintThread(); paintComposer();
+        speakAnswer();
         let changed = listActive !== S.conv.id;
         const i = S.list.findIndex((c) => c.id === S.conv.id);
         if (i >= 0 && (S.list[i].status !== S.conv.status || S.list[i].title !== S.conv.title)) { S.list[i] = { ...S.list[i], status: S.conv.status, title: S.conv.title }; changed = true; }
         if (changed) paintList();
+      }
+
+      // Si lo último lo preguntaste hablando, la respuesta (si es muy corta) se lee en voz alta al llegar.
+      function speakAnswer() {
+        if (!S.speakFor || !S.conv || S.speakFor.conv !== S.conv.id || S.conv.status === 'thinking') return;
+        const after = S.messages.slice(S.speakFor.from);
+        const lastUser = after.map((m) => m.role).lastIndexOf('user');
+        const answer = after.slice(lastUser + 1).reverse().find((m) => m.role === 'assistant');
+        S.speakFor = null;
+        if (answer && !answer.is_error && alive && V) V.speakReply(answer.body);
       }
 
       async function openConversation(id, o = {}) {
@@ -268,6 +292,8 @@
         if (text.length > MAX) { TM.toast('El mensaje es demasiado largo (máximo ' + MAX + ' caracteres)', { kind: 'bad' }); return; }
         S.busy = true; paintComposer();
         const my = S.seq;
+        const byVoice = voiceTyped; voiceTyped = false;
+        S.speakFor = null;
         try {
           if (!S.conv) {
             const body = {};
@@ -281,6 +307,7 @@
             setHash(S.conv.id);
             S.list = [{ id: S.conv.id, title: S.conv.title, project_id: S.conv.project_id, status: 'thinking', created_at: S.conv.created_at, updated_at: Date.now() }, ...S.list];
           }
+          if (byVoice) S.speakFor = { conv: S.conv.id, from: S.messages.length };
           S.messages = [...S.messages, { id: 'pendiente', role: 'user', body: text, created_at: Date.now() }];
           S.conv = { ...S.conv, status: 'thinking' };
           input.value = ''; drafts.delete(S.conv.id); autogrow();
@@ -308,6 +335,26 @@
       function retryLast() {
         const last = [...S.messages].reverse().find((m) => m.role === 'user');
         if (last) send(last.body);
+      }
+
+      /* ---------- pedir otra cosa ---------- */
+      // En la misma tarjeta: lo que escribas sigue la conversación y el IT Manager lo vuelve a estudiar.
+      function redirectIn(a, row) {
+        if (!row) return;
+        const box = Inbox.redirectBox({
+          who: 'el IT Manager',
+          onCancel: () => { box.replaceWith(row); },
+          onSend: async (text) => {
+            const r = await api('chat/actions/' + encodeURIComponent(a.id) + '/redirect', { method: 'POST', body: { text } });
+            const k = S.actions.findIndex((x) => x.id === a.id);
+            if (k >= 0) S.actions[k] = r;
+            TM.emit('change');
+            if (S.conv) { const d = await api('chat/' + encodeURIComponent(S.conv.id)).catch(() => null); if (d && alive && S.conv && d.conversation.id === S.conv.id) { S.sig = ''; applyData(d); } }
+            else paintThread(true);
+          },
+        });
+        row.replaceWith(box);
+        box.focusInput();
       }
 
       /* ---------- aprobar o descartar ---------- */
@@ -483,9 +530,17 @@
           if (a.status === 'applied') btns.push(h('span', { class: 'cv-ok' }, icon('check', 14), 'Ya forma parte del equipo'), ui.btn('Ver en Equipo', { small: true, ghost: true, onclick: () => TM.go('equipo') }));
         } else if (a.kind === 'connector_call') {
           const args = Object.entries(p.arguments || {});
-          body.push(h('div', { class: 'muted small' }, 'Sistema: ' + (p.connector_name || '') + ' · Herramienta: ' + (p.tool || '')),
-            args.length ? h('div', { class: 'cv-args' }, args.map(([key, v]) => h('div', { class: 'cv-arg' }, h('span', { class: 'muted' }, key), h('code', { class: 'selectable' }, typeof v === 'string' ? v : JSON.stringify(v)))))
-              : h('div', { class: 'muted small' }, 'Sin argumentos'));
+          // Qué va a pasar, en una frase; lo técnico, plegado en «Detalles».
+          if (a.sentence) {
+            body.push(h('div', { class: 'cv-act-sentence' }, a.sentence));
+            if (a.for_whom) body.push(h('div', { class: 'muted small' }, 'Para: ' + a.for_whom));
+            body.push(Inbox.rawDetails({ connector_name: p.connector_name, tool: p.tool, arguments: p.arguments }));
+          } else {
+            body.push(h('div', { class: 'muted small' }, 'Sistema: ' + (p.connector_name || '') + ' · Herramienta: ' + (p.tool || '')),
+              args.length ? h('div', { class: 'cv-args' }, args.map(([key, v]) => h('div', { class: 'cv-arg' }, h('span', { class: 'muted' }, key), h('code', { class: 'selectable' }, typeof v === 'string' ? v : JSON.stringify(v)))))
+                : h('div', { class: 'muted small' }, 'Sin argumentos'));
+          }
+          if (a.status === 'redirected' && a.note) body.push(h('div', { class: 'appr-note' }, h('b', null, 'Le pediste otra cosa: '), a.note));
           if (a.status === 'proposed') body.push(h('div', { class: 'muted small' }, 'Cambia algo en un sistema real. Lo aprueba un administrador o un responsable del proyecto.'));
           if (a.status === 'applied') {
             btns.push(h('span', { class: 'cv-ok' }, icon('check', 14), 'Hecho'));
@@ -501,9 +556,11 @@
           const go = ui.btn(busy ? 'Haciéndolo…' : k.go, { small: true, primary: true, disabled: busy, onclick: () => runAction(a, 'apply') });
           if (busy) go.classList.add('busy');
           btns.unshift(go);
+          if (!busy && a.kind === 'connector_call') btns.push(ui.btn('Pedir otra cosa', { small: true, onclick: (e) => redirectIn(a, e.currentTarget.closest('.cv-act-b')) }));
           if (!busy) btns.push(ui.btn('Descartar', { small: true, ghost: true, onclick: () => runAction(a, 'dismiss') }));
         }
         if (a.status === 'dismissed') btns.push(h('span', { class: 'muted small' }, 'Descartado'));
+        if (a.status === 'redirected') btns.push(h('span', { class: 'muted small' }, 'Cambiado por ti'));
         if (a.status === 'failed' && a.kind !== 'connector_call') btns.push(h('span', { class: 'cv-err' }, a.error || 'No se pudo hacer'));
         return h('div', { class: 'cv-act ' + a.status + (busy ? ' running' : '') },
           h('div', { class: 'cv-act-h' }, h('span', { class: 'cv-act-i' }, icon(k.icon, 15)), h('div', { class: 'grow' }, h('div', { class: 'cv-act-k' }, k.label), h('div', { class: 'cv-act-t' }, title))),
