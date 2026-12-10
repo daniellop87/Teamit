@@ -256,13 +256,14 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
   const wantsToken = (r) => r.type === 'oauth_client' && ['token', 'both'].includes(parse(r.params, {}).inject);
 
   /** Que credenciales corresponden a una ejecucion (sin descifrar nada todavia). */
-  function selectFor({ projectId, agentId, mode = 'plan', connectorIds = [], ticketId = null, runId = null }) {
+  function selectFor({ projectId, agentId, mode = 'plan', connectorIds = [], ticketId = null, runId = null, types = null }) {
     const t = now();
     const grants = db.prepare('SELECT * FROM secret_grants WHERE project_id = ? AND expires_at > ?').all(projectId, t);
     const candidates = [];
     const withheld = [];
     for (const r of db.prepare('SELECT * FROM secrets WHERE enabled = 1').all()) {
       if (INTERNAL_TYPES.has(r.type)) continue; // de uso interno: nunca llegan a un agente
+      if (types && !types.includes(r.type)) continue; // p. ej. el Navegador solo recibe inicios de sesión web
       if (r.scope === 'project' && r.project_id !== projectId) continue;
       if (r.connector_id && !connectorIds.includes(r.connector_id)) continue;
       const allow = parse(r.agent_ids, []);

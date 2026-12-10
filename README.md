@@ -194,6 +194,19 @@ Seguridad:
 - Los agentes usan los conectores directamente solo con agentes reales y sin contenedor (`TEAMIT_RUNTIME=claude`, `TEAMIT_SANDBOX=none`, lo predeterminado). Con contenedor, el IT Manager sigue consultando desde el chat (hasta 3 rondas y 8 consultas por mensaje, hechas por Teamit) y los cambios pasan siempre por aprobación.
 - Interruptor de emergencia: `TEAMIT_MCP_DISABLED=1` desactiva todos los conectores.
 
+### Navegador de los agentes
+
+Para las herramientas que solo tienen web (el portal de un proveedor, la consola de un fabricante, un panel sin API), los agentes tienen un **navegador propio**: Edge o Chrome del equipo, sin ventana, manejado por Teamit. Se enciende **por proyecto** en *Proyecto → Navegador de los agentes* o en *Integraciones → Navegador*, y está **apagado por defecto**.
+
+Qué puede hacer el agente: abrir una página (`navegar`), leerla (`leer_pagina`, con los enlaces, botones y campos numerados), hacer una captura (`captura`), seguir un enlace, volver atrás e iniciar sesión con una credencial del Vault (`iniciar_sesion`). Rellenar, pulsar o enviar algo es `actuar`, con los pasos exactos.
+
+- **Solo los destinos del proyecto.** El navegador solo llega a los «destinos de red permitidos» del proyecto (la misma lista que el aislamiento). Lo demás se bloquea dos veces: Teamit revisa cada petición de la página, imágenes y scripts incluidos, y además todo sale por el proxy de salida, que deniega lo que no está en la lista, los metadatos de nube y la propia máquina (salvo que la lista nombre su IP). Con la lista vacía no puede abrir nada. Lo bloqueado queda anotado en el ticket y genera el evento `browser_blocked`.
+- **Perfil aislado.** Cada proyecto y agente tiene su propio perfil en la carpeta de datos de Teamit (`navegador/perfiles/<proyecto>/<agente>`). Nunca usa tu navegador, tus cookies ni tus sesiones. Las descargas están desactivadas.
+- **Inicios de sesión desde el Vault.** Las credenciales de tipo *Login web con formulario* del proyecto (dirección de la página, usuario y contraseña) se ofrecen por su nombre. El agente pide «inicia sesión con `portal-proveedor`» y Teamit rellena el formulario: **el agente nunca ve la contraseña**, ni en la configuración, ni en el prompt, ni en lo que se guarda de la página.
+- **Mirar es libre; actuar depende de la autonomía.** En *autónomo*, el agente puede usar `actuar` directamente. Por debajo (*consultar*, *proponer*, *confiar*) el navegador es de solo lectura: el agente propone la acción y aparece en *Aprobaciones → Cambios en sistemas reales* con la página y los pasos exactos. Al aprobarla, Teamit la ejecuta una vez, tal cual, en el perfil de ese agente (con su sesión iniciada). Descartarla se puede deshacer.
+- **Todo queda guardado con la ejecución.** Cada paso (qué herramienta, qué página, qué se bloqueó) y sus capturas se guardan con la ejecución o la acción aprobada. Se ven en *Actividad → En la web* y en *Auditoría → Navegador*. Los valores de las contraseñas se tapan antes de guardarse.
+- Funciona con agentes reales sin contenedor (`TEAMIT_RUNTIME=claude`, `TEAMIT_SANDBOX=none`), igual que los conectores. Si el equipo no tiene Edge ni Chrome, el agente no recibe el navegador y queda el evento `browser_unavailable`. Se puede indicar otro con `TEAMIT_BROWSER_PATH`.
+
 ### Avisos: vigilancia del correo y los tickets
 
 En *Avisos* le dices al IT Manager qué quieres que vigile, con tus palabras y cada cuánto: «revisa mi bandeja de entrada y avísame de lo que pida algo de IT», «mira los tickets que tengo asignados y los que llevan parados más de dos días». Hay dos plantillas para empezar (*Mi correo* y *Mis tickets*).
@@ -360,6 +373,7 @@ Los ajustes quedan en `data\servicio.json` y el registro en `data\logs\teamit.lo
 | `TEAMIT_CHAT_CALL_MAX_USD` | `3` | Tope de gasto por respuesta del IT Manager en el chat, solo con pago por uso. Es un freno de emergencia, no un presupuesto. |
 | `TEAMIT_CHAT_MODEL` | modelo por defecto | Modelo del chat con el IT Manager. |
 | `TEAMIT_MCP_DISABLED` | _(vacío)_ | `1` desactiva todos los conectores MCP (interruptor de emergencia). |
+| `TEAMIT_BROWSER_PATH` / `TEAMIT_BROWSER_DIR` / `TEAMIT_BROWSER_HEADLESS` | Edge o Chrome del equipo / `navegador` junto a la base de datos / `1` | Navegador de los agentes: qué ejecutable usar, dónde guardar perfiles, pasos y capturas, y `0` para ver la ventana mientras trabaja. |
 | `TEAMIT_CLAUDE_DESKTOP_DIR` | `%APPDATA%\Claude` | Carpeta de Claude Desktop de la que se importan los conectores. |
 | `TEAMIT_CLAUDE_CODE_CONFIG` | `~/.claude.json` | Configuración de Claude Code de la que se importan los conectores con comando. |
 | `TEAMIT_WATCH_DISABLED` | _(vacío)_ | `1` desactiva las vigilancias programadas (se pueden lanzar a mano). |

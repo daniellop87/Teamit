@@ -34,6 +34,7 @@ import { auditApi } from './api_audit.js';
 import { reviewsApi } from './api_reviews.js';
 import { chatApi } from './api_chat.js';
 import { mcpApi } from './api_mcp.js';
+import { browserApi } from './api_browser.js';
 import { watchApi } from './api_watch.js';
 import { backupName, backupTo } from './backups.js';
 import { logEvent } from './events.js';
@@ -329,6 +330,7 @@ export function createApp({
       if (await auditApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await reviewsApi({ db, runtime, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await mcpApi({ db, vault, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      if (await browserApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await watchApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await chatApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
@@ -419,6 +421,8 @@ export function createApp({
           if (bad) throw new HttpError(400, `Destino no válido: ${bad} (usa host, host:puerto o *.dominio)`);
           out.egress_allow = JSON.stringify([...new Set(list)]);
         }
+        // Navegador de los agentes: apagado por defecto; con él, solo van a los destinos de egress_allow.
+        if ('browser_enabled' in body) out.browser_enabled = body.browser_enabled ? 1 : 0;
         if ('origin_notes' in body) out.origin_notes = String(body.origin_notes ?? '').slice(0, 10000);
         if ('workdir' in body) {
           const w = body.workdir;
@@ -438,7 +442,7 @@ export function createApp({
         db.prepare('INSERT INTO projects (id, name, description, workdir, created_at) VALUES (?, ?, ?, ?, ?)').run(
           pid, f.name, f.description ?? '', f.workdir ?? null, Date.now(),
         );
-        for (const k of ['budget_usd_month', 'origin_type', 'origin_notes', 'allow_actions', 'autonomy', 'egress_allow']) {
+        for (const k of ['budget_usd_month', 'origin_type', 'origin_notes', 'allow_actions', 'autonomy', 'egress_allow', 'browser_enabled']) {
           if (k in f) db.prepare(`UPDATE projects SET ${k} = ? WHERE id = ?`).run(f[k], pid);
         }
         logEvent(db, { actor: `user:${user.username}`, type: 'project_created_pending_audit', entity_type: 'project', entity_id: pid, project_id: pid });
@@ -453,6 +457,9 @@ export function createApp({
         db.prepare(`UPDATE projects SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(
           ...keys.map((k) => f[k]), id,
         );
+        if ('browser_enabled' in f && f.browser_enabled !== cur.browser_enabled) {
+          logEvent(db, { actor: `user:${user.username}`, type: f.browser_enabled ? 'browser_enabled' : 'browser_disabled', entity_type: 'project', entity_id: id, project_id: id });
+        }
         return send(res, 200, publicProject(project(id)));
       }
       // Quien tiene acceso al proyecto (solo administradores). PUT sustituye la lista completa.

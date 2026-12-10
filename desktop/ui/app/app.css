@@ -204,3 +204,7 @@ hr.sep { border: 0; height: 1px; background: var(--line); margin: 16px 0; }
 
 /* ---------- elementos de la bandeja (comparten inbox.js) ---------- */
 .ix { display: flex; flex-direction: column; gap: 10px; }
+
+/* navegador de los agentes */
+.web-shot { width: 100%; max-height: 420px; object-fit: contain; object-position: top left; border: 1px solid var(--line); border-radius: 8px; background: #fff; margin-top: 6px; }
+.web-step.write { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }

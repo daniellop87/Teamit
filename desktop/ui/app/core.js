@@ -148,6 +148,7 @@
     refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>', undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
     clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/>', bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
     calendar: '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9s-1.3 6.5-3.8 9c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3z"/>',
     eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
     more: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
     chev: '<path d="m9 6 6 6-6 6"/>', down: '<path d="m6 9 6 6 6-6"/>', link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
@@ -272,6 +273,52 @@
   ui.notice = (text, tone = '', o = {}) => h('div', { class: 'notice ' + tone }, o.icon ? icon(o.icon, 16) : null, h('div', { class: 'grow' }, text), o.action || null);
   ui.bar = (ratio, color) => h('div', { class: 'bar' }, h('i', { style: 'width:' + Math.max(0, Math.min(100, ratio * 100)).toFixed(1) + '%' + (color ? ';background:' + color : '') }));
   ui.md = (text) => { const d = h('div', { class: 'md selectable', html: md(text) }); linkify(d); return d; };
+  // Lo que hicieron los agentes con su navegador (Actividad y Auditoría): sesiones, y al abrir una, cada paso con su captura.
+  const WEB_TOOL = { navegar: 'Abrió', leer_pagina: 'Leyó', captura: 'Capturó', seguir_enlace: 'Siguió un enlace', atras: 'Volvió atrás', iniciar_sesion: 'Inició sesión', actuar: 'Actuó' };
+  const WEB_STATUS = { ok: ['Hecho', 'ok'], blocked: ['Bloqueado', 'bad'], error: ['Falló', 'warn'] };
+  ui.webTrail = (projectId, o = {}) => {
+    const box = h('div', { class: 'col web-trail', style: 'gap:8px' }, ui.loading('Cargando lo que hicieron en la web…'));
+    const shot = (url) => {
+      const img = h('img', { class: 'web-shot', alt: 'Captura de la página', loading: 'lazy' });
+      api(url + '?as=json').then((d) => { img.src = d.data; }).catch(() => { img.replaceWith(h('div', { class: 'muted small' }, 'La captura ya no está disponible.')); });
+      return img;
+    };
+    const openSession = (s) => drawer({
+      title: s.kind === 'action' ? 'Acción aprobada en la web' : 'Navegador: ' + (s.ticket_title || 'ejecución'), sub: datetime(s.started_at) + ' · ' + (s.steps === 1 ? '1 paso' : s.steps + ' pasos'), width: 'min(860px, 70vw)',
+      render: (body) => {
+        body.replaceChildren(ui.loading());
+        api('browser/steps?trace=' + encodeURIComponent(s.trace)).then((steps) => {
+          body.replaceChildren(h('div', { class: 'col', style: 'gap:12px' },
+            s.action_title ? ui.notice(s.action_title, 'blue', { icon: 'check' }) : null,
+            ...steps.map((st) => {
+              const [lab, tone] = WEB_STATUS[st.status] || [st.status, ''];
+              return h('div', { class: 'card web-step' + (st.is_write ? ' write' : '') },
+                h('div', { class: 'row', style: 'gap:8px' }, h('b', null, st.seq + '. ' + (WEB_TOOL[st.tool] || st.tool)), st.is_write ? ui.badge('Cambio', 'warn') : null, ui.badge(lab, tone, { dot: true }), h('span', { class: 'grow' }), h('span', { class: 'muted small' }, new Date(st.created_at).toLocaleTimeString('es-ES'))),
+                st.title || st.url ? h('div', { class: 'small selectable ellipsis' }, st.title ? h('b', null, st.title + ' ') : null, h('span', { class: 'muted mono' }, st.url)) : null,
+                st.detail ? h('div', { class: 'muted small selectable' }, st.detail) : null,
+                st.blocked.length ? h('div', { class: 'small', style: 'color:var(--warn)' }, 'Bloqueado al cargar: ' + st.blocked.map((b) => b.host).join(', ')) : null,
+                st.screenshot_url ? shot(st.screenshot_url) : null);
+            })));
+        }).catch((e) => body.replaceChildren(ui.notice(e.message, 'bad')));
+      },
+    });
+    api('browser' + (projectId ? '?project_id=' + encodeURIComponent(projectId) : '')).then((d) => {
+      const list = d.sessions.slice(0, o.limit || 20);
+      const head = [];
+      if (d.project && !d.project.enabled) head.push(ui.notice('El navegador está apagado en este proyecto. Se enciende en Proyecto o en Integraciones.', '', { icon: 'globe' }));
+      if (!d.browser_found) head.push(ui.notice('No hay Edge ni Chrome en este equipo: el navegador no puede arrancar.', 'warn', { icon: 'globe' }));
+      if (!list.length) { box.replaceChildren(...head, ui.empty('Todavía no han usado el navegador', 'Cuando un agente abra una web, aquí verás cada paso con su captura.', { icon: 'globe' })); return; }
+      box.replaceChildren(...head, h('div', { class: 'list' }, list.map((s) => h('div', { class: 'li click', onclick: () => openSession(s) },
+        s.kind === 'action' ? h('span', { class: 'act-who' }, icon('check', 12)) : ui.avatar(s.agent_id, 'sm'),
+        h('div', { class: 'grow', style: 'min-width:0' },
+          h('div', { class: 'ellipsis' }, h('b', null, s.kind === 'action' ? (s.action_title || 'Acción aprobada') : ((agent(s.agent_id) || {}).name || s.agent_id || 'Agente')), s.ticket_title ? ' · ' + s.ticket_title : ''),
+          h('div', { class: 'muted small ellipsis' }, [ago(s.last_at), s.steps + (s.steps === 1 ? ' paso' : ' pasos'), s.screenshots ? s.screenshots + ' capturas' : '', s.first_url || ''].filter(Boolean).join(' · '))),
+        s.writes ? ui.badge(s.writes + (s.writes === 1 ? ' cambio' : ' cambios'), 'warn') : null,
+        s.refused ? ui.badge(s.refused + ' bloqueado' + (s.refused === 1 ? '' : 's'), 'bad') : null,
+        icon('chev', 14)))));
+    }).catch((e) => box.replaceChildren(ui.notice(e.message, 'bad')));
+    return box;
+  };
   function linkify(root) {
     root.querySelectorAll('a[data-href]').forEach((a) => {
       a.onclick = (e) => { e.preventDefault(); const u = a.dataset.href; if (u.startsWith('#/')) openHash(u); else inv('open_url', { url: u }); };

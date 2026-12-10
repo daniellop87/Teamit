@@ -17,5 +17,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # La prueba real del navegador de los agentes arranca el Chrome del runner con su sandbox; Ubuntu 24.04
+      # restringe los espacios de nombres sin privilegios que ese sandbox necesita.
+      - name: Chrome sandbox (Linux)
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Tests
         run: npm test

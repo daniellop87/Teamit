@@ -25,6 +25,7 @@ import { HYPOTHESIS_METHOD } from './lab.js';
 import { agentEnv, egressAllowList, loadSandboxConfig, prependPath, runInSandbox, sandboxPreflight } from './sandbox.js';
 import { RunError } from './errors.js';
 import { nativeMcp, nativePromptLines } from './mcp/native.js';
+import { browserForRun, finishRun as finishBrowser, withBrowser } from './browser/index.js';
 import { applyAction as applyChange, proposableCatalog, proposalPromptLines, recordProposals } from './connector_actions.js';
 import { AUTONOMY_ACCESS, AUTONOMY_USER, autoApproves, autoAppliesChanges, autonomyOf } from './autonomy.js';
 import { approve as approvePlan } from './approvals.js';
@@ -673,6 +674,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   // Lo que no puede hacer por su cuenta lo propone con un bloque ```cambios y lo aprueba una persona.
   let mcp = null;
   let proposable = [];
+  let browser = null;
   if (!audit && mode === 'plan') {
     try {
       if (runtime.nativeMcp?.()) mcp = await nativeMcp({ db, vault: opts.vault ?? null, projectId, runId });
@@ -681,8 +683,22 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     } catch (err) {
       logEvent(db, { actor: 'system', type: 'mcp_unavailable', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { reason: String(err.message).slice(0, 200) }, dedupeMs: 600_000 });
     }
+    // Navegador: solo si el proyecto lo tiene encendido. Va con los conectores nativos (Claude Code arranca su servidor).
+    if (runtime.nativeMcp?.()) {
+      try {
+        const b = await browserForRun({ db, vault: opts.vault ?? null, project, projectId, agent, runId, ticketId });
+        if (b?.unavailable) logEvent(db, { actor: 'system', type: 'browser_unavailable', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { reason: b.unavailable }, dedupeMs: 3_600_000 });
+        else if (b) { browser = b; mcp = withBrowser(mcp, b); }
+      } catch (err) {
+        logEvent(db, { actor: 'system', type: 'browser_unavailable', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { reason: String(err.message).slice(0, 200) }, dedupeMs: 600_000 });
+      }
+      if (browser) {
+        const direct = new Set([...(mcp?.index.values() ?? [])].map((v) => `${v.connector_id}:${v.tool}`));
+        proposable = proposable.filter((c) => c.id !== 'navegador' || !direct.has('navegador:actuar'));
+      }
+    }
   }
-  const mcpLines = [...nativePromptLines(mcp), ...proposalPromptLines(proposable)];
+  const mcpLines = [...nativePromptLines(mcp), ...(browser?.promptLines ?? []), ...proposalPromptLines(proposable)];
   const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...WORK_RULES, ...toolMemoryLines(db, { query })] });
   db.prepare(
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)
@@ -796,6 +812,8 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     logEvent(db, { actor, type: 'egress_denied', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { run: runId, hosts: usage.egress.denied.slice(0, 10).map((d) => d.host) } });
   }
   const toolCalls = usage.tool_calls ?? [];
+  let web = null;
+  try { web = finishBrowser(db, browser, { runId, projectId, agentId: agent.id, ticketId }); } catch { /* el registro del navegador es un extra */ }
   try { noteToolHealth(db, toolCalls); } catch { /* solo es un aviso para Integraciones */ }
   try { learnToolUse(db, { task: ticket.title, toolCalls }); } catch { /* aprender es un extra */ }
   if (toolCalls.length) {
@@ -815,6 +833,9 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     const writes = toolCalls.filter((c) => c.write && c.status === 'ok');
     if (used.length) notes.push(`Sistemas consultados: ${used.join(', ')}.`);
     if (writes.length) notes.push(`CAMBIOS HECHOS en sistemas reales: ${writes.map((c) => `${c.connector_name} › ${c.tool}`).join(', ')}.`);
+  }
+  if (web) {
+    notes.push(`Navegador: ${web.steps} ${web.steps === 1 ? 'paso' : 'pasos'}${web.pages.length ? ` en ${web.pages.slice(0, 3).join(', ')}` : ''}${web.screenshots ? `, ${web.screenshots} capturas` : ''}.${web.writes ? ` HIZO ${web.writes} ${web.writes === 1 ? 'acción' : 'acciones'} en webs.` : ''}${web.refused.length ? ` Bloqueado (fuera de la lista del proyecto): ${web.refused.join(', ')}.` : ''}`);
   }
   if (made.changes.length) notes.push(`Propone ${made.changes.length} ${made.changes.length === 1 ? 'cambio' : 'cambios'} en sistemas reales: pendiente${made.changes.length === 1 ? '' : 's'} de aprobación.`);
   if (made.findings.length || made.inventory.length) notes.push(`Auditoria: ${made.findings.length} hallazgos/lagunas y ${made.inventory.length} elementos de inventario registrados.`);
@@ -874,6 +895,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     usage: { input_tokens: usage.input, output_tokens: usage.output, cost_usd: usage.cost },
     sandbox: usage.sandbox,
     egress: usage.egress,
+    browser: web,
   };
 }
 

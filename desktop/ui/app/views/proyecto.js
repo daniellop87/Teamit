@@ -232,9 +232,18 @@
         : [h('span', { class: 'muted small' }, 'Solo lo imprescindible: el modelo de IA y lo que usan sus conectores y credenciales.')]));
     }
     paintEgress();
-    const netCard = ui.card({ title: 'Red de sus agentes', icon: 'shield', sub: 'Destinos extra a los que pueden conectarse. Solo se aplica con el aislamiento activado.',
+    const netCard = ui.card({ title: 'Red de sus agentes', icon: 'shield', sub: 'Destinos a los que pueden conectarse: es lo único que puede abrir su navegador, y lo que se suma al aislamiento cuando está activado.',
       body: h('div', { class: 'col' }, egressList, canEdit ? h('div', { class: 'row' }, h('div', { class: 'grow' }, egressIn), ui.btn('Añadir', { small: true, icon: 'plus', onclick: addEgress }), saveEgress) : null,
         h('div', { class: 'muted small' }, 'Ejemplos: registry.npmjs.org, *.pypi.org, git.miempresa.com:443')) });
+
+    /* navegador */
+    const webMode = !p.browser_enabled ? null : p.autonomy === 'autonomo' ? 'Pueden mirar y también actuar (rellenar, pulsar, enviar): el proyecto está en autonomía total.' : 'Pueden abrir, leer, capturar e iniciar sesión. Rellenar, pulsar o enviar algo te lo piden en Aprobaciones.';
+    const webCard = ui.card({ title: 'Navegador de los agentes', icon: 'globe', sub: 'Un navegador propio, sin ventana, para webs y herramientas que solo funcionan en el navegador.',
+      right: ui.toggle(!!p.browser_enabled, async (on) => { await patch({ browser_enabled: on }, on ? 'Navegador encendido' : 'Navegador apagado'); TM.refresh(); }, { disabled: !canEdit, title: 'Encender o apagar el navegador en este proyecto' }),
+      body: h('div', { class: 'col' },
+        h('div', { class: 'muted small' }, p.browser_enabled ? webMode : 'Apagado. Al encenderlo, solo podrán ir a los destinos de «Red de sus agentes»; lo demás se bloquea.'),
+        p.browser_enabled && !(p.egress_allow || []).length ? ui.notice('Todavía no hay ningún destino permitido: el navegador lo bloqueará todo. Añade los sitios en «Red de sus agentes».', 'warn', { icon: 'shield' }) : null,
+        h('div', { class: 'muted small' }, 'Perfil propio por proyecto y agente (nunca tus cookies ni tus sesiones). Las contraseñas salen de Credenciales (tipo «inicio de sesión web») y el agente no las ve. Cada paso y cada captura quedan en Actividad y Auditoría.')) });
 
     /* personas */
     let peopleCard = null;
@@ -284,7 +293,7 @@
         autoCard,
         h('div', { class: 'proj-cols' },
           h('div', { class: 'col', style: 'gap:14px' }, dataCard),
-          h('div', { class: 'col', style: 'gap:14px' }, auditCard, peopleCard, netCard))),
+          h('div', { class: 'col', style: 'gap:14px' }, auditCard, peopleCard, netCard, webCard))),
     );
     if (!canEdit) root.querySelector('.proj').prepend(ui.notice('Solo los responsables del proyecto y los administradores cambian estos ajustes.', 'blue', { icon: 'lock' }));
     // Si algo cambia fuera (otra persona, la auditoría) y no estás escribiendo, se vuelve a dibujar.
