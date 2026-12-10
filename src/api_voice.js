@@ -144,8 +144,24 @@ export function speakable(text) {
   return String(text ?? '').replace(/```[\s\S]*?```/g, ' ').replace(/\[(.+?)\]\(.+?\)/g, '$1').replace(/\*\*|__|`|^#+\s*/gm, '').replace(/\s+/g, ' ').trim();
 }
 
+// Voces en español de España: acento o idioma que lo dice (ElevenLabs lo marca como «peninsular», «castilian», «es-ES»…).
+const SPAIN = /peninsular|castil|castellan|espa[nñ]a|spain|\bes[-_]es\b|iberian|madrid/i;
+const SPANISH = /^es(\b|[-_])|spanish|espa[nñ]ol|castellano/i;
+/** Cómo suena una voz: si es en español y si es de España, mirando etiquetas, idioma, acento y los idiomas verificados. */
+export function voiceLang(v) {
+  const labels = v && typeof v.labels === 'object' && v.labels ? v.labels : {};
+  const verified = Array.isArray(v?.verified_languages) ? v.verified_languages : [];
+  const bits = [labels.accent, labels.language, labels.locale, v?.accent, v?.language, v?.locale, ...verified.flatMap((l) => [l?.language, l?.accent, l?.locale])]
+    .filter((x) => typeof x === 'string' && x);
+  const spain = bits.some((x) => SPAIN.test(x));
+  return { spain, spanish: spain || bits.some((x) => SPANISH.test(x)) };
+}
+const cleanVoiceId = (x) => (typeof x === 'string' && /^[A-Za-z0-9]{8,64}$/.test(x) ? x : null);
+const httpsOrNull = (u) => (typeof u === 'string' && u.startsWith('https://') ? u : null);
+const short = (x, n) => (typeof x === 'string' ? x.slice(0, n) : null);
+
 export async function voiceApi({ db, vault, req, res, url, user, parts, env = process.env, fetch: fetchImpl = globalThis.fetch, h }) {
-  const [resource, sub] = parts;
+  const [resource, sub, sub2] = parts;
   if (resource !== 'voice') return false;
   const actor = `user:${user.username}`;
   const isAdmin = user.role === 'admin';
@@ -168,7 +184,18 @@ export async function voiceApi({ db, vault, req, res, url, user, parts, env = pr
       if (b.voice_id === null || b.voice_id === '') { next.voice_id = null; next.voice_name = null; } else {
         if (typeof b.voice_id !== 'string' || !/^[A-Za-z0-9]{8,64}$/.test(b.voice_id)) throw new h.HttpError(400, 'voice_id no es válido');
         next.voice_id = b.voice_id;
-        next.voice_name = typeof b.voice_name === 'string' ? b.voice_name.slice(0, 80) : null;
+        next.voice_name = typeof b.voice_name === 'string' && b.voice_name.trim() ? b.voice_name.slice(0, 80) : null;
+        if (!next.voice_name && b.voice_id !== cur.voice_id) {
+          // Un ID pegado a mano: se comprueba que la cuenta puede usar esa voz y se trae su nombre.
+          const key = readKey(vault, env, 'voz-voces', actor);
+          if (key) {
+            const r = await call(fetchImpl, h, `${ELEVEN_BASE}/v1/voices/${b.voice_id}`, { headers: { 'xi-api-key': key, accept: 'application/json' } }, 15_000);
+            if (r.status === 404 || r.status === 400) throw new h.HttpError(400, 'Esa voz no está en tu cuenta de ElevenLabs. Si es de la biblioteca, búscala aquí en «Voces de España» y pulsa «Usar», o añádela en ElevenLabs a «Mis voces».');
+            if (!r.ok) throw await elevenError(r, h);
+            const j = await r.json().catch(() => ({}));
+            next.voice_name = short(j.name, 80);
+          }
+        }
       }
     }
     for (const [k, re] of [['stt_model', /^[a-z0-9_]{3,40}$/], ['tts_model', /^[a-z0-9_]{3,40}$/]]) {
@@ -208,9 +235,56 @@ export async function voiceApi({ db, vault, req, res, url, user, parts, env = pr
       voice_id: v.voice_id, name: String(v.name ?? v.voice_id).slice(0, 80), category: v.category ?? null,
       preview_url: typeof v.preview_url === 'string' && v.preview_url.startsWith('https://') ? v.preview_url : null,
       labels: v.labels && typeof v.labels === 'object' ? Object.fromEntries(Object.entries(v.labels).slice(0, 8).map(([a, c]) => [String(a).slice(0, 30), String(c).slice(0, 40)])) : {},
+      ...voiceLang(v),
     }));
+    voices.sort((a, b) => (b.spain - a.spain) || (b.spanish - a.spanish));
     voicesCache = { sig, at: Date.now(), voices };
     h.send(res, 200, { voices, cached: false });
+    return true;
+  }
+
+  // Biblioteca de ElevenLabs: voces en español de España para añadir a la cuenta.
+  if (sub === 'library' && !sub2 && req.method === 'GET') {
+    if (!isAdmin) throw new h.HttpError(403, 'Solo para administradores');
+    const key = readKey(vault, env, 'voz-voces', actor);
+    if (!key) throw new h.HttpError(409, 'Falta la clave de ElevenLabs: guárdala en Entorno > Voz.');
+    const q = String(url.searchParams.get('q') ?? '').trim().slice(0, 60);
+    const qs = new URLSearchParams({ page_size: '100', language: 'es', sort: 'usage_character_count_1y' });
+    if (q) qs.set('search', q);
+    const r = await call(fetchImpl, h, `${ELEVEN_BASE}/v1/shared-voices?${qs}`, { headers: { 'xi-api-key': key, accept: 'application/json' } }, 15_000);
+    if (!r.ok) throw await elevenError(r, h);
+    const j = await r.json().catch(() => ({}));
+    const voices = (Array.isArray(j.voices) ? j.voices : [])
+      .filter((v) => v && cleanVoiceId(v.voice_id) && typeof v.public_owner_id === 'string' && /^[A-Za-z0-9]{8,80}$/.test(v.public_owner_id))
+      .map((v) => ({
+        voice_id: v.voice_id, public_owner_id: v.public_owner_id, name: String(v.name ?? v.voice_id).slice(0, 80),
+        accent: short(v.accent, 40), gender: short(v.gender, 20), age: short(v.age, 20), descriptive: short(v.descriptive, 40), use_case: short(v.use_case, 40),
+        description: short(v.description, 200), preview_url: httpsOrNull(v.preview_url), added: !!v.is_added_by_user, ...voiceLang(v),
+      }))
+      .filter((v) => v.spain)
+      .slice(0, 60);
+    h.send(res, 200, { voices });
+    return true;
+  }
+  if (sub === 'library' && sub2 === 'add' && req.method === 'POST') {
+    if (!isAdmin) throw new h.HttpError(403, 'Solo para administradores');
+    const b = await h.readJson(req);
+    const voiceId = cleanVoiceId(b.voice_id);
+    const owner = typeof b.public_owner_id === 'string' && /^[A-Za-z0-9]{8,80}$/.test(b.public_owner_id) ? b.public_owner_id : null;
+    if (!voiceId || !owner) throw new h.HttpError(400, 'Falta la voz de la biblioteca');
+    const name = (typeof b.name === 'string' && b.name.trim() ? b.name.trim() : 'Voz de España').slice(0, 60);
+    const key = readKey(vault, env, 'voz-voces', actor);
+    if (!key) throw new h.HttpError(409, 'Falta la clave de ElevenLabs: guárdala en Entorno > Voz.');
+    let id = voiceId;
+    if (!b.added) {
+      const r = await call(fetchImpl, h, `${ELEVEN_BASE}/v1/voices/add/${owner}/${voiceId}`, { method: 'POST', headers: { 'xi-api-key': key, accept: 'application/json', 'content-type': 'application/json' }, body: JSON.stringify({ new_name: name }) }, 15_000);
+      if (!r.ok) throw await elevenError(r, h);
+      const j = await r.json().catch(() => ({}));
+      id = cleanVoiceId(j.voice_id) ?? voiceId;
+    }
+    voicesCache = null;
+    logEvent(db, { actor, type: 'voice_settings_changed', entity_type: 'voice', detail: { keys: ['library_add'] } });
+    h.send(res, 200, { voice_id: id, name });
     return true;
   }
 

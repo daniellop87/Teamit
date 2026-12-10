@@ -484,33 +484,90 @@
     let voices = [];
     const voiceNote = h('span', { class: 'muted small' });
     let preview = null;
+    const playUrl = (u) => {
+      if (!u) throw new Error('Esa voz no tiene muestra');
+      if (preview) preview.pause();
+      preview = new Audio(u); preview.play().catch(() => TM.toast('No se ha podido reproducir la muestra', { kind: 'bad' }));
+    };
     const listen = ui.btn('Escuchar', { small: true, icon: 'play', onclick: async () => {
       const it = voices.find((x) => x.voice_id === voiceSel.value);
-      if (!it || !it.preview_url) throw new Error('Esa voz no tiene muestra');
-      if (preview) preview.pause();
-      preview = new Audio(it.preview_url); preview.play().catch(() => TM.toast('No se ha podido reproducir la muestra', { kind: 'bad' }));
+      playUrl(it && it.preview_url);
     } });
+    // Solo voces de España (por defecto): las demás están a un clic.
+    let onlySpain = localStorage.getItem('teamit.voz.soloEspana') !== '0';
+    let customId = null; // un ID pegado a mano que no está en la lista
+    const label = (x) => x.name + (x.labels && (x.labels.accent || x.labels.language) ? ' · ' + (x.labels.accent || x.labels.language) : '') + (x.category && x.category !== 'premade' ? ' (' + x.category + ')' : '');
+    const spainSw = ui.btn('Ver todas', { small: true, ghost: true, onclick: () => { onlySpain = !onlySpain; localStorage.setItem('teamit.voz.soloEspana', onlySpain ? '1' : '0'); paintVoices(); } });
+    function paintVoices() {
+      const shown = onlySpain ? voices.filter((x) => x.spain || x.voice_id === v.voice_id) : voices;
+      const opts = shown.map((x) => h('option', { value: x.voice_id }, label(x)));
+      if (customId && !voices.some((x) => x.voice_id === customId)) opts.unshift(h('option', { value: customId }, 'ID ' + customId));
+      else if (v.voice_id && !voices.some((x) => x.voice_id === v.voice_id)) opts.unshift(h('option', { value: v.voice_id }, v.voice_name || ('ID ' + v.voice_id)));
+      voiceSel.replaceChildren(h('option', { value: '' }, 'Elige una voz…'), ...opts);
+      voiceSel.value = customId || v.voice_id || '';
+      const spain = voices.filter((x) => x.spain).length;
+      voiceNote.textContent = !voices.length ? 'Tu cuenta no tiene voces: busca una de España en la biblioteca o pega su ID.'
+        : onlySpain ? (spain ? spain + ' voces de España en tu cuenta.' : 'En tu cuenta no hay voces de España: búscalas abajo en la biblioteca o pega su ID.')
+          : voices.length + ' voces de tu cuenta de ElevenLabs.';
+      spainSw.textContent = onlySpain ? 'Ver todas' : 'Solo España';
+    }
     async function loadVoices(fresh) {
       if (!v.configured) { voiceNote.textContent = 'Guarda la clave para ver las voces.'; return; }
       voiceNote.textContent = 'Cargando voces…';
       try {
         const r = await api('voice/voices' + (fresh ? '?fresh=1' : ''));
         voices = r.voices || [];
-        const label = (x) => x.name + (x.labels && (x.labels.accent || x.labels.language) ? ' · ' + (x.labels.accent || x.labels.language) : '') + (x.category && x.category !== 'premade' ? ' (' + x.category + ')' : '');
-        voiceSel.replaceChildren(h('option', { value: '' }, 'Elige una voz…'), ...voices.map((x) => h('option', { value: x.voice_id }, label(x))));
-        voiceSel.value = voices.some((x) => x.voice_id === v.voice_id) ? v.voice_id : '';
-        voiceNote.textContent = voices.length ? voices.length + ' voces de tu cuenta de ElevenLabs.' : 'Tu cuenta no tiene voces: añade una en ElevenLabs.';
+        paintVoices();
       } catch (e) { voiceNote.textContent = e.message; }
     }
+
+    // Biblioteca de ElevenLabs: voces de España para añadir a la cuenta con un clic.
+    const libBox = h('div', { class: 'col', style: 'gap:6px' });
+    const libQ = ui.input({ placeholder: 'Buscar (opcional): mujer, narradora, cálida…' });
+    const libFail = (e) => libBox.replaceChildren(h('div', { class: 'muted small' }, e.message));
+    async function loadLibrary() {
+      libBox.replaceChildren(h('div', { class: 'muted small' }, 'Buscando voces de España…'));
+      const q = libQ.value.trim();
+      const r = await api('voice/library' + (q ? '?q=' + encodeURIComponent(q) : ''));
+      const list = r.voices || [];
+      if (!list.length) { libBox.replaceChildren(h('div', { class: 'muted small' }, 'No hay voces de España con esa búsqueda.')); return; }
+      libBox.replaceChildren(...list.map((x) => h('div', { class: 'row', style: 'gap:8px;padding:6px 0;border-top:1px solid var(--line)' },
+        h('div', { class: 'grow', style: 'min-width:0' },
+          h('div', { style: 'font-weight:600' }, x.name),
+          h('div', { class: 'muted small' }, [x.accent, x.gender, x.age, x.descriptive, x.use_case].filter(Boolean).join(' · '))),
+        ui.btn('Escuchar', { small: true, ghost: true, icon: 'play', onclick: () => playUrl(x.preview_url) }),
+        ui.btn(x.added ? 'Usar' : 'Añadir y usar', { small: true, onclick: async () => {
+          const a = await api('voice/library/add', { method: 'POST', body: { voice_id: x.voice_id, public_owner_id: x.public_owner_id, name: x.name, added: x.added } });
+          await loadVoices(true);
+          customId = null; v.voice_id = a.voice_id; v.voice_name = a.name; paintVoices();
+          TM.toast('«' + x.name + '» lista. Pulsa «Guardar voz».', { kind: 'ok' });
+        } }))));
+    }
+    const libDetails = h('details', null,
+      h('summary', { style: 'cursor:pointer;font-weight:600' }, 'Voces de España en la biblioteca de ElevenLabs'),
+      h('div', { class: 'row wrap', style: 'gap:8px;margin:8px 0' }, h('div', { class: 'grow', style: 'min-width:220px' }, libQ), ui.btn('Buscar', { small: true, onclick: () => loadLibrary().catch(libFail) })),
+      libBox);
+    libDetails.addEventListener('toggle', () => { if (libDetails.open && !libBox.childNodes.length) loadLibrary().catch(libFail); });
+    libQ.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); loadLibrary().catch(libFail); } });
+
+    // O el ID de una voz, pegado a mano (en ElevenLabs, en la ficha de la voz).
+    const idIn = ui.input({ placeholder: 'Pega aquí el ID de la voz' });
+    const useId = ui.btn('Usar este ID', { small: true, onclick: () => {
+      const id = idIn.value.trim();
+      if (!/^[A-Za-z0-9]{8,64}$/.test(id)) throw new Error('Ese ID no parece de ElevenLabs (letras y números, sin espacios)');
+      customId = id; paintVoices();
+      TM.toast('Pulsa «Guardar voz»: se comprueba que tu cuenta puede usarla.', { kind: 'ok' });
+    } });
 
     const save = ui.btn('Guardar voz', { primary: true, onclick: async () => {
       const n = Number(maxIn.value);
       if (!Number.isInteger(n) || n < 20 || n > (v.hard_max_chars || 400)) throw new Error('El máximo de caracteres debe estar entre 20 y ' + (v.hard_max_chars || 400));
       const it = voices.find((x) => x.voice_id === voiceSel.value);
       const body = { enabled, stt, tts, max_chars: n };
-      if (voiceSel.value) { body.voice_id = voiceSel.value; body.voice_name = it ? it.name : v.voice_name; } else if (voices.length) body.voice_id = null;
+      if (voiceSel.value) { body.voice_id = voiceSel.value; body.voice_name = it ? it.name : (voiceSel.value === v.voice_id ? v.voice_name : null); } else if (voices.length) body.voice_id = null;
       if (tts && !body.voice_id && !v.voice_id) throw new Error('Elige la voz con la que se leen las respuestas');
       v = await api('voice', { method: 'PUT', body });
+      customId = null; idIn.value = ''; paintVoices();
       paintStatus();
       TM.toast('Ajustes de voz guardados', { kind: 'ok' });
     } });
@@ -528,7 +585,11 @@
       row('Usar ElevenLabs', 'Interruptor general de la voz con ElevenLabs.', ui.toggle(enabled, (x) => { enabled = x; })),
       row('Transcribir lo que dices', 'Graba con el micrófono que elige cada persona (en Voz y micrófono) y lo pasa a texto. Hasta 60 s.', ui.toggle(stt, (x) => { stt = x; })),
       row('Leer respuestas cortas', 'Solo las respuestas muy cortas del IT Manager a lo que se pregunta hablando, en la barra flotante y en Conversación.', ui.toggle(tts, (x) => { tts = x; })),
-      ui.field('Voz', h('div', { class: 'col', style: 'gap:6px' }, h('div', { class: 'row wrap', style: 'gap:8px' }, h('div', { class: 'grow', style: 'min-width:220px' }, voiceSel), listen, ui.btn('Recargar', { small: true, ghost: true, icon: 'refresh', onclick: () => loadVoices(true) })), voiceNote)),
+      ui.field('Voz', h('div', { class: 'col', style: 'gap:8px' },
+        h('div', { class: 'row wrap', style: 'gap:8px' }, h('div', { class: 'grow', style: 'min-width:220px' }, voiceSel), listen, spainSw, ui.btn('Recargar', { small: true, ghost: true, icon: 'refresh', onclick: () => loadVoices(true) })),
+        voiceNote,
+        h('div', { class: 'row wrap', style: 'gap:8px' }, h('div', { class: 'grow', style: 'min-width:220px' }, idIn), useId),
+        libDetails)),
       ui.field('Máximo de caracteres para leer en voz alta', maxIn, 'Las respuestas más largas no se leen nunca. Entre 20 y ' + (v.hard_max_chars || 400) + ' (por defecto 160).'),
       h('div', { class: 'row wrap', style: 'gap:8px' }, save, tryVoice),
     );

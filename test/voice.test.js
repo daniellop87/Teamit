@@ -8,7 +8,7 @@ import { createUser } from '../src/auth.js';
 import { createVault } from '../src/vault/vault.js';
 import { newKey, parseKey } from '../src/vault/crypto.js';
 import { createApp } from '../src/server.js';
-import { resetVoiceState } from '../src/api_voice.js';
+import { resetVoiceState, voiceLang } from '../src/api_voice.js';
 
 process.env.TEAMIT_REQUIRE_AUDIT = '0';
 const MIGRATIONS = fileURLToPath(new URL('../src/vault/migrations', import.meta.url));
@@ -219,6 +219,52 @@ test('leer en voz alta: solo respuestas cortas, con la voz elegida, y nunca más
   assert.equal((await member.call('POST', '/api/voice/speak', { text: 'y'.repeat(401) })).status, 422);
   const ev = db.prepare("SELECT detail FROM events WHERE type = 'voice_used' AND entity_id = 'speak' AND detail LIKE '%\"ok\":true%'").get();
   assert.ok(ev && !ev.detail.includes('marcha'), 'el registro no guarda el texto');
+});
+
+test('voces de España: se reconocen por acento, idioma o idiomas verificados', () => {
+  assert.deepEqual(voiceLang({ labels: { accent: 'peninsular' } }), { spain: true, spanish: true });
+  assert.deepEqual(voiceLang({ labels: { accent: 'american' } }), { spain: false, spanish: false });
+  assert.deepEqual(voiceLang({ labels: { language: 'es', accent: 'mexican' } }), { spain: false, spanish: true });
+  assert.deepEqual(voiceLang({ verified_languages: [{ language: 'es', locale: 'es-ES' }] }), { spain: true, spanish: true });
+  assert.deepEqual(voiceLang({ accent: 'castilian spanish' }), { spain: true, spanish: true });
+});
+
+test('biblioteca: busca en español, deja solo las de España y añade la elegida a la cuenta', async () => {
+  reply = (url) => {
+    if (url.includes('/v1/shared-voices')) return jsonRes(200, { voices: [
+      { voice_id: 'VozEspana00001', public_owner_id: 'Duenio00000001', name: 'Marina', accent: 'peninsular', language: 'es', preview_url: 'https://example.com/m.mp3' },
+      { voice_id: 'VozMexico00001', public_owner_id: 'Duenio00000002', name: 'Lupita', accent: 'mexican', language: 'es' },
+    ] });
+    if (url.includes('/v1/voices/add/')) return jsonRes(200, { voice_id: 'VozEspana00001' });
+    return jsonRes(404, {});
+  };
+  assert.equal((await member.call('GET', '/api/voice/library')).status, 403);
+  const l = await root.call('GET', '/api/voice/library?q=narradora');
+  assert.equal(l.status, 200);
+  assert.deepEqual(l.data.voices.map((v) => v.name), ['Marina']);
+  assert.match(calls[0].url, /\/v1\/shared-voices\?.*language=es/);
+  assert.match(calls[0].url, /search=narradora/);
+  const a = await root.call('POST', '/api/voice/library/add', { voice_id: 'VozEspana00001', public_owner_id: 'Duenio00000001', name: 'Marina' });
+  assert.equal(a.status, 200);
+  assert.equal(a.data.voice_id, 'VozEspana00001');
+  assert.match(calls.at(-1).url, /\/v1\/voices\/add\/Duenio00000001\/VozEspana00001$/);
+  assert.equal(JSON.parse(calls.at(-1).init.body).new_name, 'Marina');
+  assert.equal((await root.call('POST', '/api/voice/library/add', { voice_id: '../x', public_owner_id: 'Duenio00000001' })).status, 400);
+});
+
+test('ID de voz pegado a mano: se comprueba en la cuenta y se guarda con su nombre', async () => {
+  reply = (url) => {
+    if (url.endsWith('/v1/voices/IdManual000001')) return jsonRes(200, { voice_id: 'IdManual000001', name: 'Lucía (España)' });
+    if (url.includes('/v1/voices/')) return jsonRes(404, { detail: { status: 'voice_not_found' } });
+    return jsonRes(404, {});
+  };
+  const ok = await root.call('PUT', '/api/voice', { voice_id: 'IdManual000001' });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.voice_id, 'IdManual000001');
+  assert.equal(ok.data.voice_name, 'Lucía (España)');
+  const bad = await root.call('PUT', '/api/voice', { voice_id: 'NoEstaEnCuenta01' });
+  assert.equal(bad.status, 400);
+  assert.match(bad.data.error, /no está en tu cuenta/);
 });
 
 test('quitar la clave: deja de estar configurada y la credencial desaparece del vault', async () => {

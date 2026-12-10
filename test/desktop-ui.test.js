@@ -61,3 +61,11 @@ test('el programa: cada comando que usan las pantallas está declarado y permiti
   for (const c of used) assert.ok(declared.has(c), `las pantallas usan «${c}» pero el programa no lo declara`);
   for (const w of ['hud', 'panel', 'strip', 'hand', 'edge', 'main']) assert.ok(caps.windows.includes(w), `la ventana ${w} no tiene permisos`);
 });
+
+test('lo que se enseña sin Tauri (show_quiet) se esconde también sin Tauri: la luz roja y la tira no se quedan a la vista', () => {
+  const main = read(join(root, 'desktop', 'src', 'main.rs'));
+  const fn = (name) => main.slice(main.indexOf(`fn ${name}(`), main.indexOf('\n}\n', main.indexOf(`fn ${name}(`)));
+  assert.match(fn('edge_tick'), /hide_quiet/, 'la luz de la barra se esconde con hide_quiet');
+  const loop = main.slice(main.indexOf('let mut edge'), main.indexOf('fn edge_tick('));
+  assert.match(loop, /placed\.take\(\)[^\n]*hide_quiet/, 'la tira se esconde con hide_quiet');
+});
