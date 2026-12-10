@@ -103,13 +103,17 @@ async function leave(collapse) {
   if (leaving) return;
   leaving = true;
   clearTimeout(timer);
-  const card = document.querySelector('.card');
-  if (card) { card.classList.add('leave'); await new Promise((r) => setTimeout(r, 260)); }
-  // Recoger no descarta nada: lo pendiente sigue contado en la tira.
-  if (collapse) await inv('hand_done', { key: null });
-  await inv('hide_window', { label: 'hand' });
-  $('wrap').replaceChildren();
-  leaving = false;
+  try {
+    const card = document.querySelector('.card');
+    if (card) { card.classList.add('leave'); await new Promise((r) => setTimeout(r, 260)); }
+    // Recoger no descarta nada: lo pendiente sigue contado en la tira.
+    if (collapse) await inv('hand_done', { key: null }).catch(() => {});
+  } finally {
+    // Pase lo que pase, la ventana se esconde: si se quedara puesta y vacía, taparía los clics de lo que hay debajo.
+    await inv('hide_window', { label: 'hand' }).catch(() => {});
+    $('wrap').replaceChildren();
+    leaving = false;
+  }
 }
 
 async function load() {
