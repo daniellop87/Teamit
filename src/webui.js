@@ -27,7 +27,7 @@ export const contentType = (file) => MIME[extname(file).toLowerCase()] ?? 'appli
 export function webFile(pathname) {
   let rel;
   try { rel = decodeURIComponent(pathname); } catch { return null; }
-  if (rel.includes('\0')) return null;
+  if (rel.includes('\0') || rel.includes('\\')) return null; // la barra invertida no es una ruta en Linux: se rechaza en todas partes
   if (APP_PAGES.has(rel)) return join(UI_DIR, 'app.html');
   rel = rel.replace(/^\/+/, '');
   if (PUBLIC_FILES.has(rel)) return join(PUBLIC_DIR, rel);
