@@ -42,6 +42,8 @@ export async function callAgent({ db, runtime, agent, projectId = null, text, ru
     cost_usd: Number(result.cost_usd ?? 0),
     started_at: startedAt,
     tool_calls: Array.isArray(result.tool_calls) ? result.tool_calls : [],
+    // Lo que ocupó el contexto en la última petición al modelo (si el runtime lo dice): para el medidor del chat.
+    context: result.context && typeof result.context === 'object' ? result.context : null,
   });
   return String(result.text ?? '');
 }

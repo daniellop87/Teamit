@@ -70,6 +70,16 @@ button.b:disabled { opacity: .5; cursor: default; }
 .q .now:hover { background: rgba(255,255,255,.08); }
 .q .x { flex: none; width: 26px; height: 26px; border: 0; border-radius: 8px; background: transparent; color: rgba(247,246,243,.6); font: 600 15px inherit; font-family: inherit; cursor: pointer; }
 .q .x:hover { background: rgba(255,255,255,.08); color: #fff; }
+/* contexto: medidor y marca de resumen */
+.ctx { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-variant-numeric: tabular-nums; margin-left: auto; }
+.ctx:not([hidden]) ~ .speak { margin-left: 0; }
+.ctx[hidden] { display: none; }
+.ctx .bar { width: 26px; height: 4px; border-radius: 2px; background: rgba(255,255,255,.15); overflow: hidden; }
+.ctx .bar i { display: block; height: 100%; background: #7DA7FF; }
+.ctx.warn { color: #F5B544; } .ctx.warn .bar i { background: #F5B544; }
+.mark { display: flex; align-items: center; gap: 10px; color: rgba(247,246,243,.6); font-size: 12px; }
+.mark::before, .mark::after { content: ''; flex: 1; height: 1px; background: rgba(255,255,255,.14); }
+.kv { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; } .kv b { font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -86,6 +96,7 @@ button.b:disabled { opacity: .5; cursor: default; }
     <span><span class="k">Ctrl+Alt+Espacio</span>hablar</span>
     <a id="new">Nueva conversación</a>
     <a id="full">Seguir en Teamit</a>
+    <a id="ctx" class="ctx" hidden role="button"></a>
     <a id="speak" class="speak"></a>
     <span id="esc"><span class="k">Esc</span>cerrar</span>
   </div>
@@ -257,9 +268,67 @@ function setBusy(on) {
   inv('hud_state', { level: on ? 'thinking' : (document.hidden ? null : 'listening') });
 }
 
+/* ---------- Contexto: el medidor y las órdenes (las mismas que en la pantalla de conversación) ---------- */
+const fmtN = (n) => Number(n || 0).toLocaleString('es-ES', { useGrouping: 'always' });
+let ctxv = null;
+function paintCtx(cv) {
+  ctxv = cv || null;
+  const el = $('ctx');
+  el.hidden = !cv || cv.percent == null;
+  if (el.hidden) return;
+  const b = cv.breakdown || {};
+  el.className = 'ctx' + (cv.warn ? ' warn' : '');
+  el.innerHTML = '<span class="bar"><i style="width:' + Math.max(0, Math.min(100, cv.percent)) + '%"></i></span>Contexto: ' + cv.percent + ' %';
+  el.title = 'Contexto: ' + fmtN(cv.tokens) + ' de ' + fmtN(cv.window) + ' tokens' + (cv.estimated ? ' (estimado)' : '') +
+    '\n· Instrucciones del IT Manager: ' + fmtN(b.system) + '\n· Herramientas y Claude Code: ' + fmtN(b.tools) + '\n· Conversación: ' + fmtN(b.conversation) +
+    (cv.summarized ? ' (con lo antiguo resumido)' : '') + '\nAl pasar del 70 % se resume solo lo antiguo. Escribe /compact o /clear para hacerlo tú.';
+}
+$('ctx').onclick = () => command('context');
+const HELP = [['/compact [instrucciones]', 'Resumir la conversación para seguir el hilo'], ['/clear', 'Contexto nuevo: el IT Manager deja de ver lo anterior'], ['/context', 'Cuánto ocupa la conversación'], ['/cost', 'Tokens y coste'], ['/model', 'Elegir modelo (en Teamit)'], ['/help', 'Esta ayuda']];
+/** Órdenes escritas en la barra. Devuelve true si el texto era una orden. */
+async function command(name, arg = '') {
+  if (name === 'help') { clearCards(); card('<div class="label">Órdenes del chat</div>' + HELP.map(([k, v]) => '<div class="kv"><span>' + esc(v) + '</span><b>' + esc(k) + '</b></div>').join('')); return; }
+  if (name === 'model') { clearCards(); card('<div class="label">Modelo</div><div>El modelo de cada conversación se elige en Teamit, en el menú «⋯» de la conversación.</div>'); return; }
+  const id = localStorage.getItem(KEY);
+  if (!id) { clearCards(); card('<div class="muted">Esta conversación aún no ha empezado: escribe primero un mensaje.</div>'); return; }
+  try {
+    if (name === 'compact' || name === 'clear') {
+      if (cur.status === 'thinking') throw new Error('El IT Manager está respondiendo: espera a que termine o páralo (Esc).');
+      clearCards(); card('<div class="muted">' + (name === 'compact' ? 'Resumiendo la conversación…' : 'Empezando un contexto nuevo…') + '</div>');
+      const d = await api('/api/chat/' + id + '/' + name, { method: 'POST', body: name === 'compact' ? { instructions: arg } : {} });
+      paintCtx(d.context);
+      clearCards();
+      card('<div class="mark">' + (name === 'clear' ? 'Contexto nuevo: el IT Manager no ve lo anterior' : d.compacted ? 'Conversación resumida para seguir el hilo' : 'Todavía no hay nada que resumir') + '</div>');
+    } else if (name === 'context' || name === 'cost') {
+      const r = await api('/api/chat/' + id + '/context');
+      const cv = r.context || {}, b = cv.breakdown || {}, c = r.cost || {};
+      paintCtx(cv);
+      clearCards();
+      if (name === 'context') {
+        card('<div class="label">Contexto de la conversación</div>' + (cv.percent == null ? '<div class="muted">Se sabrá con la primera respuesta.</div>'
+          : '<div class="kv"><span>Ocupado</span><b>' + fmtN(cv.tokens) + ' / ' + fmtN(cv.window) + ' (' + cv.percent + ' %)</b></div>' +
+            '<div class="kv"><span>Instrucciones del IT Manager</span><b>' + fmtN(b.system) + '</b></div><div class="kv"><span>Herramientas y Claude Code</span><b>' + fmtN(b.tools) + '</b></div>' +
+            '<div class="kv"><span>Conversación' + (cv.summarized ? ' (resumida)' : '') + '</span><b>' + fmtN(b.conversation) + '</b></div>'));
+      } else {
+        card('<div class="label">Tokens y coste</div><div class="kv"><span>Llamadas</span><b>' + fmtN(c.calls) + '</b></div><div class="kv"><span>Tokens de entrada / salida</span><b>' + fmtN(c.input_tokens) + ' / ' + fmtN(c.output_tokens) + '</b></div>' +
+          '<div class="kv"><span>Coste' + (c.billing === 'subscription' ? ' (equivalente; va con tu suscripción)' : '') + '</span><b>' + (c.cost_usd || 0).toFixed(4) + ' USD</b></div>');
+      }
+    }
+  } catch (e) { showError(e); }
+}
+function parseCommand(text) {
+  const m = /^\/([a-z]+)(?:\s+([\s\S]*))?$/i.exec(text);
+  if (!m) return null;
+  const name = m[1].toLowerCase();
+  if (['compact', 'clear', 'context', 'cost', 'model', 'help'].includes(name)) return { name, arg: (m[2] || '').trim() };
+  return m[2] ? null : { name: 'help', arg: '' };
+}
+
 async function send() {
   const text = $('q').value.trim();
   if (!text || sending) return;
+  const cmd = text.startsWith('/') ? parseCommand(text) : null;
+  if (cmd) { $('q').value = ''; $('q').style.height = 'auto'; await command(cmd.name, cmd.arg); $('q').focus(); return; }
   let body = text;
   if (useWin && winTitle) body += '\n\n(Lo pido con esta ventana delante: «' + winTitle + '»)';
   if (useClip && clip) body += '\n\nTexto que tengo seleccionado:\n"""\n' + clip + '\n"""';
@@ -415,7 +484,11 @@ function render(data) {
   const idx = msgs.map((m) => m.role).lastIndexOf('user');
   const mine = idx >= 0 ? msgs[idx] : null;
   const answer = msgs.slice(idx + 1).reverse().find((m) => m.role === 'assistant');
+  paintCtx(data.context);
   if (!answer) { card('<div class="muted">Sin respuesta todavía. Ábrelo en Teamit para seguir.</div>'); return null; }
+  // Si para responder se resumió la conversación, se dice (los mensajes siguen en Teamit; al IT Manager le llega el resumen).
+  const since = mine ? mine.created_at : 0;
+  if ((data.markers || []).some((x) => x.kind === 'compact' && x.created_at >= since && x.created_at <= answer.created_at)) card('<div class="mark">Conversación resumida para seguir el hilo</div>', 'note');
   const ids = new Set([mine && mine.id, answer.id]);
   const calls = data.tool_calls.filter((t) => ids.has(t.message_id));
   if (calls.length) {
