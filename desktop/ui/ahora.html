@@ -9,9 +9,10 @@
 html, body { margin: 0; height: 100%; background: transparent; color: #F4F2EE; overflow: hidden; user-select: none; }
 input, textarea, select { user-select: text; }
 /* La ventana es transparente: el panel redondeado lo dibuja la página. */
-.shell { box-sizing: border-box; margin: 8px; padding: 14px 14px 12px; background: #1D1C1A; border: 1px solid rgba(255,255,255,.08); border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.45); max-height: calc(100vh - 16px); overflow: auto; }
-.top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-.top b { font-size: 12px; color: rgba(244,242,238,.62); font-weight: 600; }
+/* Ocupa toda la ventana (nunca queda un hueco transparente) y solo se desplaza si el contenido no cabe en 640 px. */
+.shell { box-sizing: border-box; margin: 8px; padding: 16px 16px 12px; background: #1D1C1A; border: 1px solid rgba(255,255,255,.10); border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.45); height: calc(100vh - 16px); overflow: auto; }
+.top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.top b { font-size: 14px; color: #F4F2EE; font-weight: 650; }
 .top a { font-size: 12px; color: rgba(244,242,238,.62); cursor: pointer; text-decoration: none; }
 .top a:hover { color: #F4F2EE; }
 .priv { margin-top: 10px; font-size: 11px; color: rgba(244,242,238,.45); }
@@ -19,9 +20,11 @@ input, textarea, select { user-select: text; }
 </head>
 <body>
 <div class="shell" id="shell">
-  <div class="top"><b>Ahora</b><a id="all" title="Abrir Mi tiempo">Mi tiempo</a></div>
+  <div id="inner">
+  <div class="top"><b>¿En qué estás trabajando?</b><a id="all" title="Abrir Mi tiempo">Ver mi día ›</a></div>
   <div id="root"></div>
-  <div class="priv">Solo lo ves tú.</div>
+  <div class="priv">Teamit lo apunta para que luego imputes el tiempo con un clic. Solo lo ves tú.</div>
+  </div>
 </div>
 <script src="ahora.js"></script>
 <script>
@@ -36,8 +39,9 @@ async function api(method, path, body) {
 }
 // La altura de la ventana sigue a la del contenido.
 let lastH = 0;
-const fit = () => { const h = Math.ceil(document.getElementById('shell').getBoundingClientRect().height) + 16; if (Math.abs(h - lastH) > 2) { lastH = h; inv('fit', { label: 'ahora', height: Math.min(h, 640) }); } };
-new ResizeObserver(fit).observe(document.getElementById('shell'));
+// Se mide el contenido (no el panel, que tiene la altura de la ventana): si no, la ventana nunca crecería.
+const fit = () => { const h = Math.ceil(document.getElementById('inner').getBoundingClientRect().height) + 16 + 28 + 2; if (Math.abs(h - lastH) > 2) { lastH = h; inv('fit', { label: 'ahora', height: Math.min(h, 640) }); } };
+new ResizeObserver(fit).observe(document.getElementById('inner'));
 const view = Ahora.mount(document.getElementById('root'), { api, flush: () => inv('time_tracking', { flush: true }) });
 window.ahoraOpen = () => view.refresh(true);
 document.getElementById('all').onclick = () => inv('open_teamit', { path: '#/tiempo' });
