@@ -15,6 +15,11 @@ fn main() {
             "hand_reveal",
             "hand_focus",
             "refresh_inbox",
+            "voice_listen",
+            "voice_status",
+            "win_ctl",
+            "open_url",
+            "open_web",
         ]),
     ))
     .expect("no se pudo preparar la app de Tauri");

@@ -1,0 +1,43 @@
+/* Estilos propios de cada pantalla. Cada bloque lleva el nombre de su pantalla. */
+
+/* lo que inbox.css define para la mano y aquí no debe aplicarse fuera de los elementos */
+.head .sub, .mh .sub, .dh .sub, .card .sub { display: block; -webkit-line-clamp: unset; font-size: inherit; line-height: inherit; }
+.item-card .sub { display: block; -webkit-line-clamp: unset; font-size: 13px; }
+.item-card .who { font-size: 13px; }
+
+/* hoy */
+.hello { margin: 6px 0 20px; } .hello .date { text-transform: capitalize; } .hello h1 { font-size: 30px; margin: 4px 0 8px; }
+.pulse-line { display: flex; align-items: center; gap: 9px; color: var(--tx2); }
+.pdot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 4px var(--okbg); }
+.pdot.busy { background: var(--ac); box-shadow: 0 0 0 4px var(--acbg); animation: breathe 2s ease-in-out infinite; }
+.pdot.wait { background: var(--warn); box-shadow: 0 0 0 4px var(--warnbg); } .pdot.urgent { background: var(--bad); box-shadow: 0 0 0 4px var(--badbg); animation: breathe 1.2s ease-in-out infinite; }
+@keyframes breathe { 50% { box-shadow: 0 0 0 7px transparent } }
+.ask-bar { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 18px; border-radius: 18px; background: var(--s1); border: 1px solid var(--line2); box-shadow: 0 10px 40px rgba(0,0,0,.25); color: var(--ac2); position: relative; }
+.ask-bar::before { content: ''; position: absolute; inset: -1px; border-radius: 19px; padding: 1px; background: linear-gradient(120deg, rgba(232,105,42,.5), rgba(76,141,255,.35), transparent 60%); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; pointer-events: none; }
+.ask-input { flex: 1; height: 40px; border: 0; outline: none; background: transparent; color: var(--tx); font: 400 16px var(--font); }
+.ask-input::placeholder { color: var(--tx3); }
+.today { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr); gap: 26px; margin-top: 6px; }
+@media (max-width: 1150px) { .today { grid-template-columns: 1fr; } }
+.big { font: 650 24px var(--display); }
+.meet-time { min-width: 74px; font: 650 12px var(--font); color: var(--blue); } .meet-time.soon { color: var(--bad); }
+
+/* elementos de la bandeja dentro de la aplicación (inbox.js) */
+.item-card { padding: 16px 18px; }
+.item-card .item { display: flex; flex-direction: column; gap: 9px; }
+.item-card .head { display: flex; align-items: center; gap: 11px; margin: 0; }
+.item-card .who { flex: 1; min-width: 0; color: var(--tx2); font-size: 13px; } .item-card .who b { color: var(--tx); }
+.item-card .meta { color: var(--tx3); font-size: 12px; }
+.item-card .ttl { font: 620 15px var(--display); color: var(--tx); }
+.item-card .ctx { color: var(--tx3); font-size: 12.5px; }
+.item-card .sub { color: var(--tx2); white-space: pre-wrap; line-height: 1.5; }
+.item-card .prop { color: var(--tx2); padding: 9px 12px; border-radius: 10px; background: var(--s2); border: 1px solid var(--line); }
+.item-card .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+.item-card .acts .btn.soft { background: var(--s2); }
+.item-card .acts .push { margin-left: auto; }
+.item-card .opts { display: flex; gap: 8px; flex-wrap: wrap; }
+.item-card .reply { display: flex; gap: 8px; }
+.item-card .reply input { flex: 1; height: 34px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--line2); background: var(--bg2); color: var(--tx); font: 400 13px var(--font); outline: none; }
+.item-card .reply input:focus { border-color: rgba(76,141,255,.7); }
+.item-card .reply .send { width: 34px; height: 34px; border-radius: 9px; border: 0; background: var(--ac); color: #fff; display: grid; place-items: center; cursor: pointer; }
+.item-card .err { color: #FF8A7E; font-size: 12.5px; }
+.item-card .done { color: var(--tx); font-size: 13.5px; }

@@ -1,3 +1,4 @@
+import { recordUndo } from './undo.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { RunError, slaHours } from './runner.js';
 import { parseBlock } from './protocol.js';
@@ -585,5 +586,6 @@ export function dismissAction(db, actionId, user) {
   if (!action || !canUseConversation(conv, user)) throw new ChatError('Acción no encontrada', 404);
   if (action.status !== 'proposed') throw new ChatError('Esta acción ya está decidida', 409);
   db.prepare("UPDATE chat_actions SET status = 'dismissed', decided_at = ?, decided_by = ? WHERE id = ?").run(Date.now(), user.username, actionId);
+  recordUndo(db, { user, kind: 'chat_dismiss', entityId: actionId, title: action.title, projectId: conv.project_id ?? null });
   return publicAction(db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId));
 }

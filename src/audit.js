@@ -1,3 +1,4 @@
+import { autonomyOf } from './autonomy.js';
 import { randomUUID } from 'node:crypto';
 import { logEvent } from './events.js';
 import { createMemory } from './memory.js';
@@ -342,6 +343,7 @@ export function publicProject(p, env = process.env, now = Date.now()) {
   return {
     ...p,
     allow_actions: !!p.allow_actions,
+    autonomy: autonomyOf(p),
     egress_allow: (() => { try { return JSON.parse(p.egress_allow ?? '[]'); } catch { return []; } })(),
     audit_required: auditRequired(env),
     audit_age_days: ageDays,

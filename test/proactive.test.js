@@ -407,7 +407,7 @@ test('vigilancias: las crean los administradores, se validan y son privadas de q
   assert.equal(w.created_by, 'root');
   const mine = (await root.call('GET', '/api/watch')).data;
   assert.ok(mine.watches.some((x) => x.id === w.id));
-  assert.deepEqual(mine.templates.map((t) => t.name), ['Mi correo', 'Mis tickets', 'Tickets de mi equipo', 'Proyectos y tareas']);
+  assert.deepEqual(mine.templates.map((t) => t.name), ['Mi correo', 'Mis tickets', 'Tickets de mi equipo', 'Mis reuniones', 'Proyectos y tareas']);
   assert.equal(mine.connectors, 1);
   assert.equal((await zoe.call('GET', '/api/watch')).data.watches.length, 0, 'otro administrador no ve mis vigilancias');
   for (const [m, p, b] of [['PUT', `/api/watch/${w.id}`, { name: 'robada' }], ['POST', `/api/watch/${w.id}/run`], ['DELETE', `/api/watch/${w.id}`]]) assert.equal((await zoe.call(m, p, b)).status, 404);

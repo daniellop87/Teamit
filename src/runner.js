@@ -25,7 +25,9 @@ import { HYPOTHESIS_METHOD } from './lab.js';
 import { agentEnv, egressAllowList, loadSandboxConfig, prependPath, runInSandbox, sandboxPreflight } from './sandbox.js';
 import { RunError } from './errors.js';
 import { nativeMcp, nativePromptLines } from './mcp/native.js';
-import { proposableCatalog, proposalPromptLines, recordProposals } from './connector_actions.js';
+import { applyAction as applyChange, proposableCatalog, proposalPromptLines, recordProposals } from './connector_actions.js';
+import { AUTONOMY_ACCESS, AUTONOMY_USER, autoApproves, autoAppliesChanges, autonomyOf } from './autonomy.js';
+import { approve as approvePlan } from './approvals.js';
 import { claudeCommand } from './claudebin.js';
 import {
   billingMode, holdMessage, noteApiKeySource, noteLimitReached, noteLoggedOut, noteRateLimit, noteSessionWorks, subscriptionHold,
@@ -90,6 +92,15 @@ export async function mockRuntime(prompt, agent, _ctx) {
   }
   if (String(prompt).startsWith('[[SUMMARY]]')) return '[mock] Resumen ejecutivo simulado de la evaluacion.';
   if (String(prompt).startsWith('[[CHAT]]')) return mockChatReply(String(prompt));
+  if (String(prompt).startsWith('[[WATCH]]') && /calendario/i.test(String(prompt).split('\n').slice(0, 8).join(' '))) {
+    return 'Revisión de ejemplo: 1 reunión.\n\n```avisos\n' + JSON.stringify([{
+      source_key: 'demo-reunion-1', severity: 'normal', title: '[Ejemplo] Seguimiento mensual con el cliente', starts_at: new Date(Date.now() + 12 * 60_000).toISOString(),
+      who: 'Inés Fernández · DAKS', ask: 'Llevar decidido cuándo se migra la carpeta compartida', action: 'Repasar las 2 incidencias abiertas antes de entrar', source: 'calendario',
+      summary: 'Tarjeta de demostración: con agentes reales verías tu próxima reunión, quién asiste y lo que tenéis abierto con ellos.',
+      research: 'Con agentes reales, el IT Manager habría mirado el calendario, el correo y los tickets del cliente.',
+      proposal: '1. Repasar las incidencias abiertas.\n2. Llevar la fecha de la migración.', tickets: [],
+    }]) + '\n```';
+  }
   if (String(prompt).startsWith('[[WATCH]]')) {
     return 'Revisión de ejemplo: 1 aviso.\n\n```avisos\n' + JSON.stringify([{
       source_key: 'demo-correo-1', severity: 'normal', title: '[Ejemplo] Una compañera no puede acceder a la carpeta compartida',
@@ -810,13 +821,27 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   if (notes.length) {
     db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticketId, agent.id, notes.join(' '), now);
   }
+  const level = autonomyOf(project);
   if (ok && wantsApproval && !approval) {
     made.approval = requestApproval(db, { ticket: { ...ticket, assignee_id: agent.id }, runId, plan: stripBlocks(output) });
-    notes.push('Propone acciones: queda pendiente de aprobacion de una persona.');
+    // Con más autonomía, el plan se aprueba solo (queda en el registro como decidido por «autonomía»).
+    if (autoApproves(level, ticket)) {
+      try {
+        approvePlan(db, made.approval, `autonomia:${level}`, `Aprobado solo: el proyecto deja actuar sin preguntar (${level})`);
+        made.autoApproved = true;
+      } catch { /* si no se puede, queda pendiente como siempre */ }
+    }
+    notes.push(made.autoApproved ? `Propone acciones y se aprueban solas por el nivel de autonomía del proyecto (${level}).` : 'Propone acciones: queda pendiente de aprobacion de una persona.');
     db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticketId, agent.id, notes.at(-1), now);
   }
   const waiting = made.messages.some((m) => (m.kind === 'consulta' || m.kind === 'pregunta') && m.wait);
-  db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?').run(ok ? (waiting ? 'in_progress' : 'review') : 'blocked', now, ticketId);
+  db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?').run(ok ? (waiting ? 'in_progress' : made.autoApproved ? 'todo' : 'review') : 'blocked', now, ticketId);
+  // En autonomía total, los cambios propuestos en sistemas externos se hacen solos.
+  if (ok && made.changes.length && autoAppliesChanges(level) && opts.vault) {
+    for (const cid of made.changes) {
+      try { await applyChange(db, opts.vault, cid, AUTONOMY_USER, AUTONOMY_ACCESS); made.autoApplied = (made.autoApplied ?? 0) + 1; } catch { /* queda propuesto */ }
+    }
+  }
   logEvent(db, {
     actor, type: ok ? 'run_succeeded' : 'run_failed', entity_type: 'ticket', entity_id: ticketId, project_id: projectId,
     detail: { run: runId, model: plan.tier, effort: plan.effort, cost_usd: usage.cost },
@@ -842,6 +867,9 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     inventory: made.inventory,
     mode: approval ? 'act' : 'plan',
     approval_requested: made.approval,
+    auto_approved: !!made.autoApproved,
+    auto_applied: made.autoApplied ?? 0,
+    autonomy: level,
     route: { model: plan.tier, effort: plan.effort, complexity: plan.complexity, reason: plan.reason },
     usage: { input_tokens: usage.input, output_tokens: usage.output, cost_usd: usage.cost },
     sandbox: usage.sandbox,

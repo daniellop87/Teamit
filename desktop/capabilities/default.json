@@ -7,7 +7,8 @@
     "panel",
     "strip",
     "hand",
-    "edge"
+    "edge",
+    "main"
   ],
   "permissions": [
     "core:default",
@@ -23,6 +24,12 @@
     "allow-hand-done",
     "allow-hand-reveal",
     "allow-hand-focus",
-    "allow-refresh-inbox"
+    "allow-refresh-inbox",
+    "allow-voice-listen",
+    "allow-voice-status",
+    "allow-win-ctl",
+    "allow-open-url",
+    "allow-open-web",
+    "core:window:allow-start-dragging"
   ]
 }

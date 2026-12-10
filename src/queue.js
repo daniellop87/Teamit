@@ -69,9 +69,11 @@ export function createWorker(db, runtime, { concurrency = Number(process.env.TEA
       let status = 'done';
       let error = null;
       let runId = null;
+      let followUp = false;
       try {
         const r = await runTicket(db, runtime, job.ticket_id, { fetch: fetchImpl, vault, vms });
         runId = r.runId;
+        if (r.auto_approved) followUp = true;
       } catch (err) {
         status = 'failed';
         error = err.message;
@@ -81,6 +83,8 @@ export function createWorker(db, runtime, { concurrency = Number(process.env.TEA
       db.prepare('UPDATE jobs SET status = ?, finished_at = ?, run_id = ?, error = ? WHERE id = ?').run(status, Date.now(), runId, error, job.id);
       running.delete(job.id);
       emit(`job_${status}`, job);
+      // Plan aprobado solo por la autonomía del proyecto: ahora actúa.
+      if (followUp && status === 'done') { try { enqueue(job.ticket_id, 'autonomia'); } catch { /* queda en «Por hacer» */ } }
       pump();
     })();
     running.set(job.id, { promise, ticketId: job.ticket_id, agent: job.agent });

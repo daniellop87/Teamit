@@ -9,6 +9,7 @@ import { nativeMcp, nativePromptLines } from './mcp/native.js';
 import { cleanLink, normOrigin, webLinkLines } from './mcp/weblinks.js';
 import { fixedModelOf } from './router.js';
 import { WORK_RULES, learnToolUse, saveLearned, taskMemoryLines, toolMemoryLines } from './toolmemory.js';
+import { recordUndo } from './undo.js';
 
 /**
  * Vigilancia proactiva. Cada cierto tiempo el IT Manager revisa lo que se le ha pedido (el correo, los tickets...),
@@ -47,6 +48,10 @@ export const WATCH_TEMPLATES = [
   {
     key: 'tecnicos', name: 'Tickets de mi equipo',
     instructions: 'Revisa las incidencias abiertas de los técnicos de mi equipo en la herramienta de gestión (la lista de técnicos la da listar_asignables o equivalente). Busca por técnico con filtros, sin abrir una a una. Avísame, agrupado por técnico, de lo que necesita que yo intervenga: incidencias paradas más de 2 días laborables, SLA vencido o a punto, clientes esperando respuesta, técnicos con demasiada carga frente a otros, y lo mal clasificado (sin prioridad, nivel o tipo de actuación). Propón a quién reasignar o qué pedirle a cada técnico. Lee el hilo solo de los casos dudosos (como mucho 5).',
+  },
+  {
+    key: 'reuniones', name: 'Mis reuniones',
+    instructions: 'Revisa mi calendario: las reuniones que empiezan en las próximas 12 horas. Para cada reunión con clientes, proveedores o de trabajo (no las personales ni los bloqueos de agenda), prepárame una tarjeta para entrar sabiendo de qué va: quién asiste y de qué empresa, qué tenemos abierto con ellos (incidencias, proyectos, tareas vencidas, correos sin contestar) y qué conviene llevar decidido o preguntar. Pon la hora de inicio en starts_at y el enlace de la reunión en link. Una tarjeta por reunión; si no hay nada útil que decir de una reunión, no la incluyas.',
   },
   {
     key: 'proyectos', name: 'Proyectos y tareas',
@@ -155,6 +160,7 @@ export function snoozeItem(db, id, user, until, now = Date.now()) {
     if (!Number.isFinite(t) || t <= now + 60_000) throw new WatchError('Elige un momento futuro para que te lo recuerde', 400);
     if (t > now + MAX_SNOOZE_DAYS * 86_400_000) throw new WatchError(`Como mucho se pospone ${MAX_SNOOZE_DAYS} días`, 400);
     db.prepare('UPDATE watch_items SET snoozed_until = ?, reminded_at = NULL, snooze_count = snooze_count + 1 WHERE id = ?').run(Math.round(t), id);
+    recordUndo(db, { user, kind: 'watch_snooze', entityId: id, title: item.title, data: { snoozed_until: item.snoozed_until, reminded_at: item.reminded_at }, projectId: item.project_id });
     logEvent(db, { actor: `user:${user.username}`, type: 'watch_item_snoozed', entity_type: 'watch_item', entity_id: id, project_id: item.project_id, detail: { until: new Date(t).toISOString() } });
   }
   return publicItem(db.prepare('SELECT i.*, w.name AS watch_name FROM watch_items i JOIN watches w ON w.id = i.watch_id WHERE i.id = ?').get(id));
@@ -215,6 +221,7 @@ export function buildWatchPrompt({ db, watch, native = null, known = [], now = D
     '```avisos',
     '[{"source_key": "<identificador estable del origen: el id del correo o del ticket>", "severity": "info|normal|urgent", "title": "<qué pasa, en pocas palabras (máximo 70 caracteres)>", "who": "<quién lo pide o de dónde viene: persona y empresa, p. ej. Inés Fernández · DAKS>", "ask": "<qué te piden o qué necesitas decidir, en una frase corta que empiece por verbo>", "action": "<qué propone hacer el equipo, en una frase corta que empiece por verbo>", "source": "outlook|teams|calendario|sharepoint|gestion|cmdb|otro (de dónde viene)", "link": "<enlace web https para abrir el origen: la incidencia, el correo, el proyecto…; vacío si no lo tienes>", "missing": ["<dato que falta para decidir y a quién pedirlo; solo si lo has buscado y no está>"], "summary": "<qué ocurre, quién lo pide y desde cuándo>", "research": "<qué has comprobado y qué has encontrado, con datos concretos>", "proposal": "<la solución que propones, paso a paso>", "tickets": [{"title": "...", "description": "<todo el contexto: el agente no ve esta revisión>", "assignee_id": "<id del equipo>", "priority": "low|medium|high|urgent"}]}]',
     '```',
+    'Si el aviso es una reunión o algo con hora (una llamada, una visita, un vencimiento de hoy), añade "starts_at": fecha y hora de inicio en ISO 8601 con zona: Teamit te lo recuerda justo antes.',
     'La persona lee los avisos de un vistazo: "title", "who", "ask" y "action" deben entenderse en dos segundos, sin jerga ni detalles (los detalles van en summary, research y proposal).',
     `"tickets" es opcional (máximo ${MAX_TICKETS_PER_ITEM} por aviso). "missing" es opcional (máximo 3). Fuera del bloque, escribe solo una línea de resumen y, si has aprendido algo de las herramientas, el bloque memoria.`,
     '',
@@ -223,6 +230,12 @@ export function buildWatchPrompt({ db, watch, native = null, known = [], now = D
     '',
     known.length ? `Orígenes de los que YA has avisado (no los repitas): ${known.join(', ')}` : 'Todavía no has avisado de nada en esta vigilancia.',
   ].join('\n');
+}
+
+/** Hora de inicio de un aviso con hora: una fecha válida entre hace un día y dentro de 60 días; si no, nada. */
+export function startsAt(v, now = Date.now()) {
+  const t = typeof v === 'number' ? v : typeof v === 'string' && v.length <= 40 ? Date.parse(v) : NaN;
+  return Number.isFinite(t) && t > now - 86_400_000 && t < now + 60 * 86_400_000 ? Math.round(t) : null;
 }
 
 /** Valida lo que devuelve el modelo: nada de lo que diga se cree sin comprobar. */
@@ -249,6 +262,7 @@ export function parseItems(db, output) {
       source_key: key, severity: SEVERITIES.includes(raw.severity) ? raw.severity : 'normal', title,
       summary: clean(raw.summary, 2000), research: clean(raw.research, 6000), proposal: clean(raw.proposal, 8000), tickets,
       brief: { who: clean(raw.who, 80), ask: clean(raw.ask, 160), action: clean(raw.action, 160), source: normOrigin(raw.source), link: cleanLink(raw.link),
+        ...(startsAt(raw.starts_at) ? { starts_at: startsAt(raw.starts_at) } : {}),
         missing: (Array.isArray(raw.missing) ? raw.missing : []).map((m) => clean(m, 160)).filter(Boolean).slice(0, 3) },
     });
   }
@@ -378,13 +392,15 @@ export function acceptItem(db, id, user, access, { worker = null } = {}) {
   const result = { ticket_ids: ids, project_id: projectId, started: started.started, waiting: started.waiting };
   db.prepare('UPDATE watch_items SET result = ? WHERE id = ?').run(JSON.stringify(result), id);
   logEvent(db, { actor: `user:${user.username}`, type: 'watch_item_accepted', entity_type: 'watch_item', entity_id: id, project_id: item.project_id, detail: { tickets: ids.length, started: started.started } });
+  recordUndo(db, { user, kind: 'watch_accept', entityId: id, title: item.title, data: { ticket_ids: ids }, projectId: item.project_id });
   return publicItem(db.prepare('SELECT i.*, w.name AS watch_name FROM watch_items i JOIN watches w ON w.id = i.watch_id WHERE i.id = ?').get(id));
 }
 
 export function dismissItem(db, id, user) {
-  ownItem(db, id, user);
+  const item = ownItem(db, id, user);
   const done = db.prepare("UPDATE watch_items SET status = 'dismissed', snoozed_until = NULL, decided_at = ?, decided_by = ? WHERE id = ? AND status = 'new'").run(Date.now(), user.username, id);
   if (Number(done.changes) !== 1) throw new WatchError('Este aviso ya está decidido', 409);
+  recordUndo(db, { user, kind: 'watch_dismiss', entityId: id, title: item.title, projectId: item.project_id });
   return publicItem(db.prepare('SELECT i.*, w.name AS watch_name FROM watch_items i JOIN watches w ON w.id = i.watch_id WHERE i.id = ?').get(id));
 }
 

@@ -1482,10 +1482,10 @@ $('#newAgent').addEventListener('click', () => openEditor({ title: 'Nuevo agente
 $('#editProject').addEventListener('click', async () => {
   const p = projects.find((x) => x.id === projectId);
   const members = await api('projects/' + p.id + '/members').catch(() => []);
-  openEditor({ title: 'Proyecto: ' + p.name, values: { ...p, egress_allow: (p.egress_allow || []).join('\n'), members: members.map((m) => m.username + (m.role === 'manager' ? ':manager' : '')).join('\n'), budget_usd_month: p.budget_usd_month ?? '', workdir: p.workdir ?? '' },
+  openEditor({ title: 'Proyecto: ' + p.name, values: { ...p, autonomy: p.autonomy || (p.allow_actions ? 'proponer' : 'consultar'), egress_allow: (p.egress_allow || []).join('\n'), members: members.map((m) => m.username + (m.role === 'manager' ? ':manager' : '')).join('\n'), budget_usd_month: p.budget_usd_month ?? '', workdir: p.workdir ?? '' },
     fields: [{ name: 'name', label: 'Nombre' }, { name: 'description', label: 'Descripción', type: 'textarea' },
       { name: 'workdir', label: 'Carpeta de trabajo (relativa, opcional)', hint: 'Subcarpeta de TEAMIT_WORKDIR donde trabajan los agentes de este proyecto.' },
-      { name: 'allow_actions', label: 'Permitir que los agentes actuen (siempre tras aprobar su plan)', type: 'checkbox' },
+      { name: 'autonomy', label: 'Autonomía del equipo', type: 'select', options: [['consultar', 'Solo consultan: nunca actúan'], ['proponer', 'Te piden permiso para todo'], ['confiar', 'Lo de prioridad baja y media lo hacen solos; lo importante te lo preguntan'], ['autonomo', 'Actúan solos, también en tus sistemas']], hint: 'Lo que se aprueba solo queda en el registro igual que si lo hubieras aprobado tú.' },
       { name: 'egress_allow', label: 'Destinos de red permitidos a sus agentes (uno por línea: host, host:puerto o *.dominio)', type: 'textarea', hint: 'Solo con aislamiento activado. Además de lo imprescindible (el modelo) y de lo que usan sus conectores y credenciales. Ej.: registry.npmjs.org, *.pypi.org' },
       { name: 'members', label: 'Quien tiene acceso (uno por línea: usuario o usuario:manager)', type: 'textarea', hint: 'Los administradores ven todos los proyectos. El responsable (manager) además aprueba o rechaza las acciones de los agentes.' },
       { name: 'origin_type', label: 'Origen del proyecto', type: 'select', options: [['existing', 'Ya existe un entorno/sistema que auditar'], ['new', 'Parte de cero (se audita el origen: requisitos, alcance, dependencias)']] },
@@ -1494,7 +1494,7 @@ $('#editProject').addEventListener('click', async () => {
     onSave: async (b) => {
       const list = b.members.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const [username, role] = l.split(':'); return { username: username.trim(), role: (role || 'member').trim() }; });
       await api('projects/' + p.id + '/members', { method: 'PUT', body: { members: list } });
-      return api('projects/' + p.id, { method: 'PATCH', body: { egress_allow: b.egress_allow.split('\n').map((x) => x.trim()).filter(Boolean), allow_actions: b.allow_actions, name: b.name, description: b.description, origin_type: b.origin_type, origin_notes: b.origin_notes, workdir: b.workdir.trim() || null, budget_usd_month: num(b.budget_usd_month) } });
+      return api('projects/' + p.id, { method: 'PATCH', body: { egress_allow: b.egress_allow.split('\n').map((x) => x.trim()).filter(Boolean), autonomy: b.autonomy, name: b.name, description: b.description, origin_type: b.origin_type, origin_notes: b.origin_notes, workdir: b.workdir.trim() || null, budget_usd_month: num(b.budget_usd_month) } });
     } });
 });
 function editConnector(c) {

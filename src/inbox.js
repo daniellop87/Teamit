@@ -1,6 +1,7 @@
 import { listItems } from './watch.js';
 import { listActions } from './connector_actions.js';
 import { answerQuestion } from './messaging.js';
+import { recordUndo } from './undo.js';
 
 /**
  * Bandeja de lo que espera a una persona, en un solo sitio: preguntas de los agentes, decisiones (planes, cambios,
@@ -14,7 +15,10 @@ import { answerQuestion } from './messaging.js';
 
 const RECENT_MS = 14 * 86400e3;
 const RANK = { urgent: 0, normal: 1, info: 2 };
-const KIND_RANK = { question: 0, approval: 1, change: 1, vm: 1, proposal: 2, notice: 2, blocked: 3, review: 4 };
+const KIND_RANK = { question: 0, meeting: 0, approval: 1, change: 1, vm: 1, proposal: 2, notice: 2, blocked: 3, review: 4 };
+/** Una reunión se recuerda (la mano se levanta) desde 15 minutos antes; deja de verse media hora después de empezar. */
+export const MEETING_SOON_MS = 15 * 60_000;
+export const MEETING_GONE_MS = 30 * 60_000;
 
 const json = (s, fallback) => { try { return s ? JSON.parse(s) : fallback; } catch { return fallback; } };
 const clip = (s, n) => (s == null ? '' : String(s).replace(/\s+\n/g, '\n').trim().slice(0, n));
@@ -90,6 +94,22 @@ export function buildInbox(db, user, access, now = Date.now()) {
   for (const i of listItems(db, user, { status: 'new', limit: 100 })) {
     if (i.snoozed_until && i.snoozed_until > now) continue;
     const b = i.brief ?? {};
+    // Reuniones: tarjeta para prepararla. Tranquila hasta 15 minutos antes; entonces cambia de clave y la mano se levanta.
+    if (b.starts_at) {
+      if (b.starts_at < now - MEETING_GONE_MS) continue;
+      const soon = b.starts_at - now <= MEETING_SOON_MS;
+      items.push({
+        key: `meeting:${i.id}${soon ? ':soon' : ''}`, kind: 'meeting', id: i.id, severity: soon ? (i.severity === 'urgent' ? 'urgent' : 'normal') : 'info',
+        who: who('it-manager'), from: clip(b.who, 120), title: i.title, ask: clip(b.ask, 300), body: clip(i.summary, 600),
+        proposal: clip(b.action || i.proposal, 300), source: b.source || 'calendario', link: b.link || '#/avisos', starts_at: b.starts_at, soon,
+        created_at: i.created_at,
+        actions: [
+          ...(b.link ? [act('open', 'Entrar', 'OPEN', b.link, { primary: true })] : []),
+          act('dismiss', 'Listo', 'POST', `/api/watch/items/${i.id}/dismiss`, { body: {}, primary: !b.link }),
+        ],
+      });
+      continue;
+    }
     items.push({
       key: `notice:${i.id}`, kind: 'notice', id: i.id, severity: i.severity === 'urgent' ? 'urgent' : i.severity === 'info' ? 'info' : 'normal',
       who: who('it-manager'), from: clip(b.who, 120), title: i.title, ask: clip(b.ask, 300), body: clip(i.summary, 600),
@@ -169,7 +189,8 @@ export function buildInbox(db, user, access, now = Date.now()) {
     }
   }
 
-  items.sort((a, b) => RANK[a.severity] - RANK[b.severity] || KIND_RANK[a.kind] - KIND_RANK[b.kind] || b.created_at - a.created_at);
+  items.sort((a, b) => RANK[a.severity] - RANK[b.severity] || KIND_RANK[a.kind] - KIND_RANK[b.kind]
+    || (a.starts_at && b.starts_at ? a.starts_at - b.starts_at : 0) || b.created_at - a.created_at);
 
   const s = scope('t.project_id');
   const running = db.prepare(
@@ -202,10 +223,12 @@ export async function inboxApi({ db, req, res, user, parts, h, access, worker })
     const body = await h.readJson(req);
     const r = answerQuestion(db, id, { answer: body.answer, by: user.username });
     if (r.error) throw new h.HttpError(r.status, r.error);
+    const t = db.prepare('SELECT title, project_id FROM tickets WHERE id = ?').get(r.ticketId);
+    const undoId = recordUndo(db, { user, kind: 'answer', entityId: id, title: t?.title, data: { comment_id: r.commentId, resumed: r.resumed }, projectId: t?.project_id });
     // Sigue en cuanto tiene la respuesta, aunque el trabajo automático esté apagado.
     if (r.resumed && worker) worker.enqueue(r.ticketId, `user:${user.username}`);
     res.auditEntity = r.ticketId;
-    h.send(res, 200, { question: r.question, resumed: r.resumed });
+    h.send(res, 200, { question: r.question, resumed: r.resumed, undo_id: undoId });
     return true;
   }
   return false;

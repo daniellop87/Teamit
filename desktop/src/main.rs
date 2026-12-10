@@ -5,11 +5,18 @@
 // - Panel de misiones (clic en el punto o Ctrl+Mayús+Espacio): qué te espera y qué está en marcha.
 // - La mano: cuando el equipo necesita algo de ti (una pregunta, un permiso, un aviso), una cápsula sube desde la tira sin
 //   quitarte el foco; lo urgente además enciende una luz sobre la barra de tareas. «No molestar» deja pasar solo lo urgente.
+// - Voz: dicta con el micrófono de la barra o con Ctrl+Alt+Espacio; con «Oye Teamit» encendido, basta con decirlo.
+// - La aplicación: una ventana propia (ui/app.html) con todo lo de Teamit, rediseñada para el escritorio.
 // Las pantallas van dentro del programa (ui/) y todo lo que piden a Teamit pasa por el comando «api», que habla con el
-// servidor con el código local que le da Teamit.exe: no hay una segunda sesión que abrir.
+// servidor con el código local que le da Teamit.exe: no hay una segunda sesión que abrir. Los cambios llegan en vivo por
+// /api/stream y se avisan a las pantallas con el evento «teamit-change».
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod voice;
+
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -17,7 +24,7 @@ use serde_json::{json, Value};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 const HUD_W: f64 = 760.0;
@@ -47,6 +54,10 @@ struct Shared {
     hand: Mutex<Vec<String>>,                 // lo que la mano tiene que enseñarte, en orden
     strip_at: Mutex<Option<(i32, i32, u32, u32)>>,
     raised_at: Mutex<Option<Instant>>,
+    wake_on: AtomicBool,       // escuchar «Oye Teamit»
+    dictating: AtomicBool,     // dictando ahora: la escucha de la palabra suelta el micrófono
+    wake_reset: AtomicBool,    // la escucha se cortó sola: hay que volver a empezar
+    voice_error: Mutex<String>,
 }
 
 fn base_url() -> String {
@@ -131,7 +142,7 @@ fn poll(app: &AppHandle) {
             for (k, urgent) in &keys {
                 if seen.insert(k.clone()) && (!quiet || *urgent) && !hand.contains(k) {
                     // Al arrancar solo sube lo urgente y las preguntas, de golpe; luego, cada cosa nueva.
-                    if !first || *urgent || k.starts_with("question:") { hand.push(k.clone()); }
+                    if !first || *urgent || k.starts_with("question:") || k.starts_with("meeting:") { hand.push(k.clone()); }
                 }
             }
             seen.retain(|k| live.contains(k.as_str()));
@@ -171,6 +182,14 @@ mod win {
     };
 
     fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }
+
+    /// Abre un enlace con el programa que Windows tenga para él (navegador, Teams...).
+    pub fn open_url(url: &str) -> bool {
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        let (verb, target) = (wide("open"), wide(url));
+        let r = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
+        r as isize > 32
+    }
 
     /// Avisa a Teamit.exe por uno de sus eventos con nombre (TeamitAppOpen, TeamitAppMenu...).
     pub fn signal(name: &str) -> bool {
@@ -600,8 +619,45 @@ fn set_hud(app: &AppHandle, s: Option<&str>) {
     p.hud = s.map(String::from);
 }
 
-/// Abre Teamit. Con Teamit.exe detrás, en su propia ventana (la de siempre, con su sesión); si no, en una ventana de aquí.
+/// Abre la aplicación de escritorio (ui/app.html) en la pantalla que toque: «/#/tickets/<id>», «#/avisos»...
 fn open_app(app: &AppHandle, path: &str) {
+    let hash = path.trim_start_matches('/');
+    let hash = if hash.starts_with('#') { hash.to_string() } else if hash.is_empty() { String::new() } else { format!("#/{hash}") };
+    let w = match app.get_webview_window("main") {
+        Some(w) => w,
+        None => {
+            let url = format!("app.html{hash}");
+            let Ok(w) = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(url.into()))
+                .title("Teamit")
+                .inner_size(1360.0, 860.0)
+                .min_inner_size(980.0, 620.0)
+                .decorations(false)
+                .center()
+                .visible(false)
+                .build() else { return };
+            // En pantallas pequeñas (o con mucho zoom de Windows) no cabe: se ajusta al hueco libre, sin tapar la barra de tareas.
+            if let Ok(Some(m)) = w.current_monitor() {
+                let k = m.scale_factor();
+                let area = m.work_area();
+                let (aw, ah) = (area.size.width as f64 / k, area.size.height as f64 / k);
+                let (ww, wh) = (1360f64.min(aw * 0.94).max(980f64.min(aw)), 860f64.min(ah * 0.92).max(620f64.min(ah)));
+                let _ = w.set_size(tauri::LogicalSize::new(ww, wh));
+                let _ = w.set_position(tauri::LogicalPosition::new(area.position.x as f64 / k + (aw - ww) / 2.0, area.position.y as f64 / k + (ah - wh) / 2.0));
+            }
+            let _ = w.set_shadow(true); // sombra y esquinas redondeadas de Windows 11, sin la barra de título de Windows
+            let _ = w.show();
+            let _ = w.set_focus();
+            return;
+        }
+    };
+    if !hash.is_empty() { let _ = w.eval(&format!("window.appOpen && window.appOpen({:?})", hash)); }
+    let _ = w.show();
+    let _ = w.unminimize();
+    let _ = w.set_focus();
+}
+
+/// La versión web de siempre: con Teamit.exe detrás, en su ventana; si no, en el navegador.
+fn open_web_page(app: &AppHandle, path: &str) {
     let hash = path.trim_start_matches('/');
     #[cfg(windows)]
     if app.state::<Shared>().supervised {
@@ -609,16 +665,86 @@ fn open_app(app: &AppHandle, path: &str) {
         if win::signal("TeamitAppOpen") { return; }
     }
     let url = format!("{}/{}", app.state::<Shared>().base, hash);
-    if let Some(w) = app.get_webview_window("app") {
-        let _ = w.eval(&format!("location.href = {:?}", url));
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-        return;
+    #[cfg(windows)]
+    { win::open_url(&url); }
+}
+
+/* ---------- Cambios en vivo ---------- */
+
+/// Escucha /api/stream y avisa a todas las pantallas («teamit-change») cuando algo cambia en Teamit. Se reconecta sola.
+fn stream_loop(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        let (base, token) = creds(&app);
+        let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).build();
+        if let Ok(r) = agent.get(&format!("{base}/api/stream")).set("x-teamit-desktop", &token).call() {
+            use std::io::BufRead;
+            let reader = std::io::BufReader::new(r.into_reader());
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                if line.starts_with("event: change") || line.starts_with("event:change") {
+                    let _ = app.emit("teamit-change", ());
+                    // También la bandeja: la mano y la tira no esperan a la siguiente vuelta.
+                    let a = app.clone();
+                    std::thread::spawn(move || poll(&a));
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    });
+}
+
+/* ---------- Voz ---------- */
+
+/// Abre la barra y se pone a escuchar (la palabra de activación o Ctrl+Alt+Espacio).
+fn listen_now(app: &AppHandle) {
+    if !app.get_webview_window("hud").is_some_and(|w| w.is_visible().unwrap_or(false)) { hide(app, "panel"); show_hud(app); }
+    if let Some(w) = app.get_webview_window("hud") { let _ = w.eval("window.voiceListen && window.voiceListen(true)"); }
+}
+
+/// Mantiene viva la escucha de «Oye Teamit» mientras esté encendida y no estés dictando.
+#[cfg(windows)]
+fn wake_loop(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut current: Option<voice::Wake> = None;
+        let mut retry_at: Option<Instant> = None;
+        loop {
+            std::thread::sleep(Duration::from_millis(400));
+            let s = app.state::<Shared>();
+            let want = s.wake_on.load(Ordering::Relaxed) && !s.dictating.load(Ordering::Relaxed);
+            if s.wake_reset.swap(false, Ordering::Relaxed) { current = None; }
+            if !want { current = None; continue; }
+            if current.is_some() || retry_at.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) { continue; }
+            let (a1, a2) = (app.clone(), app.clone());
+            match voice::start_wake(
+                move || { let a = a1.clone(); let _ = a1.run_on_main_thread(move || listen_now(&a)); },
+                move || a2.state::<Shared>().wake_reset.store(true, Ordering::Relaxed),
+            ) {
+                Ok(w) => { current = Some(w); retry_at = None; s.voice_error.lock().unwrap().clear(); }
+                Err(e) => { *s.voice_error.lock().unwrap() = e; retry_at = Some(Instant::now()); }
+            }
+        }
+    });
+}
+
+/// Dicta una frase: { text } o { error }.
+#[tauri::command]
+async fn voice_listen(app: AppHandle) -> Value {
+    #[cfg(windows)]
+    {
+        app.state::<Shared>().dictating.store(true, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(450)); // que la escucha de la palabra suelte el micrófono
+        let r = tauri::async_runtime::spawn_blocking(voice::listen_once).await.unwrap_or_else(|_| Err("Fallo interno al dictar".into()));
+        app.state::<Shared>().dictating.store(false, Ordering::Relaxed);
+        match r { Ok(t) => json!({ "text": t }), Err(e) => json!({ "error": e }) }
     }
-    if let Ok(u) = url.parse() {
-        let _ = WebviewWindowBuilder::new(app, "app", WebviewUrl::External(u)).title("Teamit").inner_size(1360.0, 860.0).center().build();
-    }
+    #[cfg(not(windows))]
+    { let _ = app; json!({ "error": "La voz solo está disponible en Windows" }) }
+}
+
+#[tauri::command]
+fn voice_status(app: AppHandle) -> Value {
+    let s = app.state::<Shared>();
+    json!({ "wake": s.wake_on.load(Ordering::Relaxed), "error": s.voice_error.lock().unwrap().clone() })
 }
 
 /* ---------- Comandos que llaman las pantallas ---------- */
@@ -736,11 +862,41 @@ fn show_surface(app: AppHandle, name: String) {
     }
 }
 
+/// Botones de la ventana de la aplicación (no tiene la barra de título de Windows).
+#[tauri::command]
+fn win_ctl(app: AppHandle, action: String) {
+    let Some(w) = app.get_webview_window("main") else { return };
+    match action.as_str() {
+        "min" => { let _ = w.minimize(); }
+        "max" => { if w.is_maximized().unwrap_or(false) { let _ = w.unmaximize(); } else { let _ = w.maximize(); } }
+        "close" => { let _ = w.hide(); } // la presencia sigue; se vuelve a abrir desde la bandeja
+        _ => {}
+    }
+}
+
+/// Abre un enlace de fuera (web, Teams, correo) con Windows. Solo esquemas conocidos.
+#[tauri::command]
+fn open_url(url: String) -> bool {
+    let ok = ["https://", "http://", "mailto:", "msteams:", "ms-outlook:"].iter().any(|p| url.to_ascii_lowercase().starts_with(p)) && url.len() < 4000;
+    if !ok { return false; }
+    #[cfg(windows)]
+    { win::open_url(&url) }
+    #[cfg(not(windows))]
+    { false }
+}
+
+#[tauri::command]
+fn open_web(app: AppHandle, path: Option<String>) {
+    open_web_page(&app, path.as_deref().unwrap_or("/"));
+}
+
 #[tauri::command]
 fn open_teamit(app: AppHandle, path: Option<String>) {
     hide(&app, "hud");
     hide(&app, "panel");
-    open_app(&app, path.as_deref().unwrap_or("/"));
+    // En Windows, crear una ventana dentro de un comando síncrono se queda bloqueado: se hace desde otro hilo.
+    let path = path.unwrap_or_else(|| "/".into());
+    std::thread::spawn(move || open_app(&app, &path));
 }
 
 /* ---------- Arranque ---------- */
@@ -764,12 +920,19 @@ fn main() {
             hand: Mutex::new(vec![]),
             strip_at: Mutex::new(None),
             raised_at: Mutex::new(None),
+            wake_on: AtomicBool::new(pref("palabra", false)),
+            dictating: AtomicBool::new(false),
+            wake_reset: AtomicBool::new(false),
+            voice_error: Mutex::new(String::new()),
         })
         .invoke_handler(tauri::generate_handler![
             api, hud_state, hide_window, fit, hud_context, strip_info, show_surface, open_teamit,
-            hand_data, hand_done, hand_reveal, hand_focus, refresh_inbox
+            hand_data, hand_done, hand_reveal, hand_focus, refresh_inbox, voice_listen, voice_status, win_ctl, open_url, open_web
         ])
         .on_window_event(|win, ev| {
+            if let WindowEvent::CloseRequested { api, .. } = ev {
+                if win.label() == "main" { api.prevent_close(); let _ = win.hide(); return; }
+            }
             // La barra y el panel se van solos en cuanto pasas a otra cosa; la mano se queda, pero devuelve el teclado.
             if let WindowEvent::Focused(false) = ev {
                 let l = win.label();
@@ -783,25 +946,31 @@ fn main() {
 
             let hud_key = Shortcut::new(Some(Modifiers::CONTROL), Code::Space);
             let panel_key = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Space);
+            let voice_key = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
             handle.plugin(
                 tauri_plugin_global_shortcut::Builder::new()
                     .with_handler(move |app, sc, ev| {
                         if ev.state() != ShortcutState::Pressed { return; }
-                        if sc == &hud_key { toggle_hud(app) } else if sc == &panel_key { toggle_panel(app) }
+                        if sc == &hud_key { toggle_hud(app) } else if sc == &panel_key { toggle_panel(app) } else if sc == &voice_key { listen_now(app) }
                     })
                     .build(),
             )?;
             if let Err(e) = handle.global_shortcut().register(hud_key) { eprintln!("No se pudo usar Ctrl+Espacio: {e}"); }
             if let Err(e) = handle.global_shortcut().register(panel_key) { eprintln!("No se pudo usar Ctrl+Mayús+Espacio: {e}"); }
+            if let Err(e) = handle.global_shortcut().register(voice_key) { eprintln!("No se pudo usar Ctrl+Alt+Espacio: {e}"); }
 
             let m_hud = MenuItem::with_id(app, "hud", "Barra flotante\tCtrl+Espacio", true, None::<&str>)?;
             let m_panel = MenuItem::with_id(app, "panel", "Misiones\tCtrl+Mayús+Espacio", true, None::<&str>)?;
             let m_app = MenuItem::with_id(app, "app", "Abrir Teamit", true, None::<&str>)?;
+            let m_web = MenuItem::with_id(app, "web", "Versión web", true, None::<&str>)?;
             let m_wait = MenuItem::with_id(app, "waiting", "Lo que te espera", true, None::<&str>)?;
             let strip_on = *app.state::<Shared>().strip_on.lock().unwrap();
             let m_strip = CheckMenuItem::with_id(app, "strip", "Tira en la barra de tareas", true, strip_on, None::<&str>)?;
             let quiet_on = *app.state::<Shared>().quiet.lock().unwrap();
             let m_quiet = CheckMenuItem::with_id(app, "quiet", "No molestar (solo lo urgente)", true, quiet_on, None::<&str>)?;
+            let m_voice = MenuItem::with_id(app, "voice", "Hablar\tCtrl+Alt+Espacio", true, None::<&str>)?;
+            let wake_on = app.state::<Shared>().wake_on.load(Ordering::Relaxed);
+            let m_wake = CheckMenuItem::with_id(app, "wake", "Escuchar «Oye Teamit»", cfg!(windows), wake_on, None::<&str>)?;
             // Con Teamit.exe detrás, sus opciones (arranque, actualizaciones, registro, salir) se abren desde aquí.
             let m_quit = if supervised {
                 MenuItem::with_id(app, "options", "Más opciones de Teamit…", true, None::<&str>)?
@@ -810,10 +979,11 @@ fn main() {
             };
             let sep = PredefinedMenuItem::separator(app)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&m_wait, &m_hud, &m_panel, &m_app, &sep, &m_strip, &m_quiet, &sep2, &m_quit])?;
+            let menu = Menu::with_items(app, &[&m_wait, &m_hud, &m_voice, &m_panel, &m_app, &m_web, &sep, &m_strip, &m_quiet, &m_wake, &sep2, &m_quit])?;
 
             let strip_item = m_strip.clone();
             let quiet_item = m_quiet.clone();
+            let wake_item = m_wake.clone();
             TrayIconBuilder::with_id("presence")
                 .icon(dot_icon("offline", 0.0))
                 .tooltip("Teamit")
@@ -823,6 +993,7 @@ fn main() {
                     "hud" => show_hud(app),
                     "panel" => toggle_panel(app),
                     "app" => open_app(app, "/"),
+                    "web" => open_web_page(app, "/"),
                     "strip" => {
                         let on = {
                             let s = app.state::<Shared>();
@@ -844,6 +1015,14 @@ fn main() {
                         let _ = quiet_item.set_checked(on);
                     }
                     "waiting" => show_all(app),
+                    "voice" => listen_now(app),
+                    "wake" => {
+                        let s = app.state::<Shared>();
+                        let on = !s.wake_on.load(Ordering::Relaxed);
+                        s.wake_on.store(on, Ordering::Relaxed);
+                        save_pref("palabra", on);
+                        let _ = wake_item.set_checked(on);
+                    }
                     "quit" => app.exit(0),
                     "options" => {
                         #[cfg(windows)]
@@ -860,7 +1039,10 @@ fn main() {
 
             create_windows(&handle)?;
             watch_loop(handle.clone());
+            stream_loop(handle.clone());
             pulse_loop(handle.clone());
+            #[cfg(windows)]
+            wake_loop(handle.clone());
             #[cfg(windows)]
             strip_loop(handle);
             Ok(())
