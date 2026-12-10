@@ -1,5 +1,5 @@
 import { mkdirSync } from 'node:fs';
-import { projectWorkdir } from './runner.js';
+import { abortError, projectWorkdir } from './runner.js';
 import { budgetStatus, fixedModelOf } from './router.js';
 
 /** Carpeta (vacía) desde la que trabajan los agentes que solo conversan o evalúan: no ven el repositorio ni los datos del servidor. */
@@ -10,8 +10,10 @@ export const AGENT_SANDBOX_DIR = '.teamit-review';
  * respetando el presupuesto del agente, del proyecto y el global.
  * Acepta runtimes que devuelven texto o { text, input_tokens, output_tokens, cost_usd }.
  * `record` recibe el gasto de la llamada para que quien la hace lo guarde donde corresponda.
+ * `onStream` recibe la respuesta a trozos según se escribe (ver claudeStreamReader) y `signal` la para.
  */
-export async function callAgent({ db, runtime, agent, projectId = null, text, runId, maxUsd = 1, model = null, record = null, env = process.env, mcp = null }) {
+export async function callAgent({ db, runtime, agent, projectId = null, text, runId, maxUsd = 1, model = null, record = null, env = process.env, mcp = null, onStream = null, signal = null }) {
+  if (signal?.aborted) throw abortError(signal);
   const budget = budgetStatus(db, agent, projectId, env);
   if (budget.limited && budget.remaining <= 0) throw new Error(`Presupuesto agotado (${budget.scope})`);
   mkdirSync(projectWorkdir({ workdir: AGENT_SANDBOX_DIR }), { recursive: true });
@@ -30,6 +32,8 @@ export async function callAgent({ db, runtime, agent, projectId = null, text, ru
     // llamada). Con conectores, además, las herramientas de los conectores permitidas.
     builtinTools: 'none',
     ...(mcp ? { mcp } : {}),
+    ...(onStream ? { onStream } : {}),
+    ...(signal ? { signal } : {}),
   });
   const result = typeof out === 'string' ? { text: out } : (out ?? {});
   record?.({

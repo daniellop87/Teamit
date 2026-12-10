@@ -371,7 +371,7 @@ test('validación de mensajes y conversaciones', async () => {
   assert.equal((await ana.call('POST', '/api/chat/actions/no-existe/apply')).status, 404);
 });
 
-test('no se puede escribir mientras el IT Manager responde, y hay un tope global de respuestas a la vez', async () => {
+test('lo que se escribe mientras el IT Manager responde va a la cola, y hay un tope global de respuestas a la vez', async () => {
   reset();
   let release; spy.gate = new Promise((r) => { release = r; });
   const ids = [];
@@ -379,13 +379,21 @@ test('no se puede escribir mientras el IT Manager responde, y hay un tope global
   const first = await ana.call('POST', `/api/chat/${ids[0]}/messages`, { body: 'Uno' });
   assert.equal(first.status, 202);
   assert.equal(first.data.conversation.status, 'thinking');
-  assert.equal((await ana.call('POST', `/api/chat/${ids[0]}/messages`, { body: 'Otra vez' })).status, 409);
+  const again = await ana.call('POST', `/api/chat/${ids[0]}/messages`, { body: 'Otra vez' });
+  assert.equal(again.status, 202, 'no hay dos respuestas a la vez: el mensaje espera en la cola');
+  assert.equal(again.data.queued.body, 'Otra vez');
+  assert.deepEqual(again.data.queue.map((q) => q.body), ['Otra vez']);
   assert.equal((await ana.call('DELETE', `/api/chat/${ids[0]}`)).status, 409, 'no se borra mientras responde');
   assert.equal((await ana.call('POST', `/api/chat/${ids[1]}/messages`, { body: 'Dos' })).status, 202);
   assert.equal((await ana.call('POST', `/api/chat/${ids[2]}/messages`, { body: 'Tres' })).status, 202);
   assert.equal((await ana.call('POST', `/api/chat/${ids[3]}/messages`, { body: 'Cuatro' })).status, 429);
   release();
   for (const id of ids.slice(0, 3)) await idle(ana, id);
+  // Al terminar, el de la cola se envió solo.
+  for (let i = 0; i < 200 && (await ana.call('GET', `/api/chat/${ids[0]}`)).data.messages.length < 4; i++) await new Promise((r) => setTimeout(r, 15));
+  const done = await idle(ana, ids[0]);
+  assert.deepEqual(done.messages.filter((m) => m.role === 'user').map((m) => m.body), ['Uno', 'Otra vez']);
+  assert.equal(done.queue.length, 0);
 });
 
 test('al reiniciar, la conversación que quedó a medias se cierra con un aviso', async () => {
