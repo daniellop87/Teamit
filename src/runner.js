@@ -108,7 +108,8 @@ export function killTree(child, { platform = process.platform } = {}) {
     } catch { direct(); }
     return;
   }
-  try { child.kill('SIGTERM'); } catch { /* ya había terminado */ }
+  // Fuera de Windows, Claude Code arranca en su propio grupo de procesos (detached): se cierra el grupo entero.
+  try { process.kill(-child.pid, 'SIGTERM'); } catch { try { child.kill('SIGTERM'); } catch { /* ya había terminado */ } }
 }
 
 /**
@@ -306,7 +307,7 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
       // windowsHide: en Windows no se abre una ventana de consola por cada llamada.
       // La señal de parada no se le pasa a Node: él solo mataría a Claude Code y dejaría vivos sus conectores (en Windows,
       // los hijos no mueren con su padre). Al parar se cierra el árbol entero (killTree).
-      const options = { timeout: timeoutMs, maxBuffer: CLAUDE_MAX_BUFFER, cwd: workdir, env, windowsHide: true };
+      const options = { timeout: timeoutMs, maxBuffer: CLAUDE_MAX_BUFFER, cwd: workdir, env, windowsHide: true, detached: process.platform !== 'win32' };
       const failure = (err) => (ctx.signal?.aborted ? abortError(ctx.signal) : claudeFailure(err, { timeoutMs, signal: ctx.signal, mcp, cwd: workdir }));
       let running;
       // Algunos fallos al arrancar el proceso (EINVAL, EPERM... en Windows) no llegan como promesa rechazada: se lanzan aquí.
