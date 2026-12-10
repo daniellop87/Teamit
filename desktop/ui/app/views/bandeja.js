@@ -264,6 +264,8 @@ TM.view('bandeja', {
             ui.btn('Descartar', { ghost: true, onclick: () => decide(i, 'dismiss') }));
         }
         if (b.link) acts.append(ui.btn(originLabel(b.source, b.link), { ghost: true, icon: 'out', onclick: () => openUrl(b.link) }));
+        const gref = b.source === 'gestion' && TM.suggestPeople ? TM.gestionRef(b.link, i.title, i.summary) : '';
+        if (gref) acts.append(ui.btn('Sugerir a quién', { ghost: true, icon: 'person', title: 'A qué persona del equipo darle la incidencia ' + gref, onclick: () => TM.suggestPeople({ kind: 'ticket', ref: gref }) }));
         quick.append(h('div', { class: 'gl-do' },
           h('div', { class: 'gl-q' }, icon('chev', 15, 2.2), h('span', null, question)),
           b.action ? h('div', { class: 'gl-a selectable' }, b.action, b.to ? h('span', { class: 'muted' }, ' → ' + b.to) : null) : null,

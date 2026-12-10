@@ -18,6 +18,7 @@ import { approvalsApi } from './api_approvals.js';
 import { inboxApi } from './inbox.js';
 import { timeApi } from './api_time.js';
 import { setTimeDeps } from './timeassist.js';
+import { peopleApi } from './api_people.js';
 import { autonomyFields } from './autonomy.js';
 import { recordUndo, undoApi } from './undo.js';
 import { vaultApi } from './api_vault.js';
@@ -345,11 +346,13 @@ export function createApp({
       if (await browserApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await voiceApi({ db, vault, req, res, url, user, parts, env: process.env, fetch: fetchImpl ?? globalThis.fetch, h: helpers })) return undefined;
       if (await watchApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
-      if (await chatApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      if (await chatApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access, caller: timeCaller })) return undefined;
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await inboxApi({ db, req, res, user, parts, h: helpers, access, worker: jobs, vault })) return undefined;
       // Mi tiempo: solo los datos de quien pregunta (ni siquiera un administrador ve los de otra persona).
       if (await timeApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, caller: timeCaller, clock: timeClock })) return undefined;
+      // Equipo humano: mismo llamador de conectores de la cuenta que «Mi tiempo» (simulado en las pruebas).
+      if (await peopleApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, caller: timeCaller })) return undefined;
       if (await undoApi({ db, req, res, user, parts, h: helpers, worker: jobs })) return undefined;
       if (await labApi({ db, vault, vms, labTests, worker: jobs, req, res, user, parts, h: helpers, access, ...lab })) return undefined;
       if (await vmsApi({ db, vault, vms, req, res, url, user, parts, h: helpers, access })) return undefined;

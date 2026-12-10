@@ -1,0 +1,51 @@
+/* personas: el equipo humano */
+.pp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; margin-top: 6px; }
+.pp-card { all: unset; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 14px; border-radius: var(--r2); background: var(--s1); border: 1px solid var(--line); cursor: pointer; transition: border-color .15s, background .15s; }
+.pp-card:hover { border-color: var(--line2); background: var(--s2); }
+.pp-card:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.pp-card.off { opacity: .55; }
+.pp-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.pp-name { font: 620 14px var(--display); color: var(--tx); }
+.pp-role { font-size: 12.5px; color: var(--tx3); }
+.pp-av { width: 32px; height: 32px; flex: none; border-radius: 50%; display: inline-grid; place-items: center; background: var(--s3); border: 1px solid var(--line2); color: var(--tx2); font: 650 12px var(--font); }
+.pp-av.sm { width: 24px; height: 24px; font-size: 10px; }
+.pp-av.lg { width: 44px; height: 44px; font-size: 15px; }
+
+.pp-skills { display: flex; gap: 6px; min-height: 24px; flex-wrap: wrap; max-height: 54px; overflow: hidden; align-content: flex-start; }
+.pp-skills.wrap { max-height: none; overflow: visible; }
+.pp-skill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 7px; background: var(--s2); border: 1px solid var(--line); color: var(--tx2); font-size: 12px; white-space: nowrap; min-width: 0; }
+.pp-skill .lv { color: var(--tx4); font-size: 11px; }
+.pp-skill.g { border-style: dashed; }
+.pp-add { all: unset; cursor: pointer; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; color: var(--tx3); }
+.pp-add:hover { background: var(--s3); color: var(--tx); }
+
+.pp-foot { display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--tx3); min-width: 0; }
+.pp-today { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.pp-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--tx4); flex: none; }
+.pp-today.available .pp-dot { background: var(--ok); }
+.pp-today.absent { color: var(--warn); }
+.pp-today.absent .pp-dot { background: var(--warn); }
+.pp-load { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.pp-hid { margin-left: auto; display: inline-grid; color: var(--tx4); }
+
+.pp-hero { display: flex; align-items: center; gap: 14px; }
+.pp-notes { white-space: pre-wrap; color: var(--tx2); font-size: 13px; }
+.pp-bar { display: grid; grid-template-columns: minmax(0, 1fr) 120px 28px; align-items: center; gap: 10px; font-size: 12.5px; color: var(--tx2); }
+.pp-cats .seg { flex-wrap: wrap; gap: 6px; max-height: 300px; overflow: auto; }
+
+.pp-sug { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; align-items: start; margin-top: 6px; }
+@media (max-width: 1100px) { .pp-sug { grid-template-columns: minmax(0, 1fr); } }
+.pp-ask { display: grid; grid-template-columns: 150px minmax(0, 1fr) auto; gap: 10px; align-items: end; }
+.pp-ask .field { margin: 0; min-width: 0; }
+.pp-ask-go { grid-column: -2 / -1; grid-row: 1; padding-bottom: 1px; }
+.pp-tk { padding: 10px 12px; border-radius: 9px; background: var(--s2); border: 1px solid var(--line); min-width: 0; }
+.pp-cand { padding: 12px; border-radius: 10px; background: var(--s1); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.pp-cand-h { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.pp-rank { width: 20px; color: var(--tx4); font: 650 12px var(--font); text-align: center; flex: none; }
+.pp-score { display: grid; grid-template-columns: minmax(60px, 160px) auto; align-items: center; gap: 8px; margin-top: 4px; }
+.pp-why { list-style: none; margin: 0; padding: 0 0 0 30px; display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; color: var(--tx2); }
+.pp-why li { display: flex; align-items: flex-start; gap: 6px; }
+.pp-why li > span { color: var(--ok); margin-top: 2px; }
+.pp-why.warn li { color: var(--tx3); }
+.pp-why.warn li > span { color: var(--warn); }
+.pp-modal { min-height: 120px; max-height: min(60vh, 560px); overflow: auto; }

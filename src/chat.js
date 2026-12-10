@@ -15,6 +15,8 @@ import { startTickets } from './dispatch.js';
 import { DEPARTMENTS, createAgent, validateAgent } from './agents.js';
 import { changeSentence, forWhom } from './change_glance.js';
 import { applyTimeAction, chatTimeTurn, discardTimeAction } from './timeassist.js';
+import { applyChatAssignment, parseAssignAction, peopleContextLines } from './people.js';
+import { connectorCaller } from './timetrack.js';
 
 export const MANAGER_ID = 'it-manager';
 export const MAX_MESSAGE = 8000;
@@ -409,6 +411,8 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     '',
     'Equipo disponible (usa estos id en assignee_id):',
     ...team,
+    // Equipo humano: resumen corto con tope de tamaño, más la ficha de quien se nombre (people.js).
+    ...peopleContextLines(db, { query: message, chat: true }),
     '',
     `Proyecto actual: ${project ? project.name : projectId}`,
     open.length ? 'Tickets abiertos en el proyecto (no los dupliques):' : 'No hay tickets abiertos en el proyecto.',
@@ -548,6 +552,10 @@ export function parseActions(db, output, catalog = [], { projectId = 'general' }
           payload: { connector_id: conn.id, connector_name: conn.name, tool: tool.name, arguments: args, ...(clean(raw.para, 60) ? { for_whom: clean(raw.para, 60) } : {}) },
         });
       }
+    } else if (raw.type === 'assign_person') {
+      // Asignar trabajo de Gestión a una persona del equipo humano: solo editar_* de Gestión, tras el «sí» (people.js).
+      const a = parseAssignAction(db, raw);
+      if (a) actions.push(a);
     } else if (raw.type === 'connector_access') {
       // Dar acceso al equipo a una integración: la integración debe verse desde este proyecto; las herramientas se
       // comprueban al aprobarla (puede que aún no estén listadas, p. ej. hasta usar una credencial nueva).
@@ -927,7 +935,7 @@ async function applyConnectorCall(db, vault, action, conv, payload, user, access
 }
 
 /** Ejecuta una acción propuesta con los permisos de quien la aprueba. Si falla antes de empezar, la acción sigue pendiente. */
-export async function applyAction(db, runtime, actionId, user, access, env = process.env, vault = null, { worker = null } = {}) {
+export async function applyAction(db, runtime, actionId, user, access, env = process.env, vault = null, { worker = null, caller = null } = {}) {
   const action = db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId);
   const conv = action && db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(action.conversation_id);
   if (!action || !canUseConversation(conv, user)) throw new ChatError('Acción no encontrada', 404);
@@ -939,6 +947,16 @@ export async function applyAction(db, runtime, actionId, user, access, env = pro
   // Imputar tiempo propuesto en el chat: solo lo de quien habla (sus borradores), con su clic como aprobación.
   if (action.kind === 'time_impute') {
     await applyTimeAction(db, action, user, { runtime, env, vault });
+    return publicAction(db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId));
+  }
+
+  if (action.kind === 'connector_call' && payload.assign) {
+    if (!(access.admin || access.isManager(conv.project_id ?? 'general'))) throw new ChatError('Asignar en Gestión lo aprueba un administrador o el responsable del proyecto', 403);
+    try {
+      await applyChatAssignment(db, action, payload, user, { caller: caller ?? connectorCaller({ db, vault, runtime, env }) });
+    } catch (err) {
+      throw new ChatError(err.message, err.status ?? 409);
+    }
     return publicAction(db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId));
   }
 

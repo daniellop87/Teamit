@@ -555,6 +555,8 @@ TM.view('tablero', {
           h('span', null, job.status === 'queued' ? 'En cola' + (t.queue_position ? ' (posición ' + t.queue_position + ')' : '') : 'Trabajando desde las ' + new Date(job.started_at || job.enqueued_at).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })))
           : h('div', { class: 'grow muted small' }, t.assignee_id ? 'Lo hará ' + aname(t.assignee_id) + '.' : 'Sin asignar: el IT Manager elegirá a quién.'),
         originBtn(t.origin, t.origin_link),
+        // Viene de una incidencia de Gestión: a qué persona del equipo humano dársela (people.js; asignar pide tu «sí»).
+        t.origin === 'gestion' && TM.suggestPeople && TM.gestionRef(t.origin_link, t.title) ? ui.btn('Sugerir a quién', { ghost: true, icon: 'person', onclick: () => TM.suggestPeople({ kind: 'ticket', ref: TM.gestionRef(t.origin_link, t.title) }) }) : null,
         job ? ui.btn('Cancelar', { icon: 'stop', danger: true, onclick: async () => { try { await api('tickets/' + t.id + '/cancel', { method: 'POST' }); TM.toast('Cancelado', { kind: 'ok' }); } catch (e) { bad(e); } refreshAll(); } })
           : ui.btn('Ejecutar', { primary: true, icon: 'play', onclick: async () => { try { await api('tickets/' + t.id + '/run?async=1', { method: 'POST' }); TM.toast('En marcha', { kind: 'ok' }); } catch (e) { bad(e); } refreshAll(); } })));
       const lf = t.last_failed_job;
