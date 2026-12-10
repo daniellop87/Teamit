@@ -4,7 +4,7 @@ import { RunError, slaHours } from './runner.js';
 import { parseBlock } from './protocol.js';
 import { callAgent } from './agentcall.js';
 import { createReview, runReview } from './review/engine.js';
-import { assertCallable, checkArgs, createMcpPool, mcpCatalog, noteToolHealth } from './mcp/registry.js';
+import { assertCallable, checkArgs, createMcpPool, credentialsNewer, grantAccess, isNative, isPinned, listMcp, mcpCatalog, mcpOf, noteToolHealth, toolsOf } from './mcp/registry.js';
 import { availableConnectors } from './connectors.js';
 import { logEvent } from './events.js';
 import { nativeMcp, nativePromptLines } from './mcp/native.js';
@@ -13,12 +13,14 @@ import { WORK_RULES, learnToolUse, saveLearned, taskMemoryLines, toolMemoryLines
 import { parsePolicy } from './vm-policy.js';
 import { startTickets } from './dispatch.js';
 import { DEPARTMENTS, createAgent, validateAgent } from './agents.js';
+import { changeSentence, forWhom } from './change_glance.js';
 
 export const MANAGER_ID = 'it-manager';
 export const MAX_MESSAGE = 8000;
 const HISTORY_MESSAGES = 20;
 const HISTORY_CHARS = 14_000;
 export const MAX_ACTIONS = 5;
+export const MAX_REDIRECT = 2000; // lo que se puede escribir en «Pedir otra cosa»
 export const MAX_TICKETS = 15;
 export const MAX_CONCURRENT_TURNS = 3;
 export const MAX_ROUNDS = 3; // veces que el IT Manager puede consultar conectores y seguir pensando en una respuesta
@@ -51,7 +53,10 @@ export const canUseConversation = (conv, user) => !!conv && conv.created_by === 
 export function publicAction(a) {
   const parse = (t) => { try { return JSON.parse(t); } catch { return {}; } };
   const { payload, result, ...rest } = a;
-  return { ...rest, payload: parse(payload), result: parse(result) };
+  const p = parse(payload);
+  // Un cambio en un sistema se explica en una frase (y para quién, si se sabe su nombre); lo técnico sigue en payload.
+  const glance = a.kind === 'connector_call' ? { sentence: changeSentence({ ...p, title: a.title }), for_whom: forWhom(p.arguments, p.for_whom) } : {};
+  return { ...rest, payload: p, result: parse(result), ...glance };
 }
 
 export function listConversations(db, username) {
@@ -82,7 +87,8 @@ const ACTION_EXAMPLE = `\`\`\`acciones
 [
   {"type": "create_tickets", "title": "Plan para <objetivo>", "tickets": [{"title": "...", "description": "...", "assignee_id": "<id del equipo>", "priority": "low|medium|high|urgent"}]},
   {"type": "create_agent", "key": "<id corto, p. ej. voip>", "name": "...", "title": "<puesto>", "department": "<departamento>", "manager_id": "<id de su responsable>", "role": "<qué sabe hacer y cómo trabaja>"},
-  {"type": "start_review", "title": "<nombre del diseño>", "content": "<diseño completo en texto o Markdown>", "budget_monthly": 800}
+  {"type": "start_review", "title": "<nombre del diseño>", "content": "<diseño completo en texto o Markdown>", "budget_monthly": 800},
+  {"type": "connector_access", "connector": "<nombre corto de la integración>", "tools": "todas"}
 ]
 \`\`\``;
 
@@ -90,7 +96,72 @@ const QUERY_EXAMPLE = `\`\`\`consultas
 [{"connector": "<id del conector>", "tool": "<herramienta>", "arguments": {"clave": "valor"}}]
 \`\`\``;
 
-const CALL_EXAMPLE = '{"type": "connector_call", "title": "<qué se va a hacer>", "connector": "<id del conector>", "tool": "<herramienta>", "arguments": {"clave": "valor"}}';
+const CALL_EXAMPLE = '{"type": "connector_call", "title": "<qué se va a hacer>", "connector": "<id del conector>", "tool": "<herramienta>", "arguments": {"clave": "valor"}, "para": "<nombre y apellido de la persona a la que se asigna trabajo; solo si se asigna a alguien>"}';
+
+/* ---------- Acceso del equipo a las integraciones ---------- */
+
+// «Dar acceso» viaja como una acción connector_call sobre esta integración propia de Teamit: así las dos pantallas la
+// muestran (sistema, herramienta, argumentos) y se aprueba con el mismo botón que cualquier cambio. Solo la aprueba un administrador.
+export const ACCESS_ID = 'teamit-integraciones';
+const ACCESS_NAME = 'Teamit · Integraciones';
+const ACCESS_TOOL = 'dar_acceso';
+
+/** Integración MCP que se ve desde un proyecto, por su nombre corto, id o nombre. */
+function accessTarget(db, key, projectId) {
+  if (typeof key !== 'string' || !key.trim()) return null;
+  const k = key.trim().toLowerCase();
+  return listMcp(db).filter((c) => c.scope === 'shared' || c.project_id === projectId)
+    .find((c) => c.id === key || String(mcpOf(c).slug).toLowerCase() === k || c.name.toLowerCase() === k) ?? null;
+}
+
+/** Lo que el IT Manager sabe del acceso a las integraciones, y las que el equipo no puede usar del todo ahora mismo. */
+function accessLines(db, projectId, vault = null) {
+  const bound = vault ? vault.list() : [];
+  const pending = [];
+  for (const c of listMcp(db).filter((x) => x.scope === 'shared' || x.project_id === projectId)) {
+    const tools = toolsOf(db, c.id);
+    const off = tools.filter((t) => t.policy === 'off').length;
+    const why = !c.enabled ? 'inactiva'
+      : !isNative(c) && !isPinned(c) ? 'su comando cambió: hay que volver a revisarla'
+        : credentialsNewer(c, bound) ? 'tiene una credencial nueva y hay que volver a listar sus herramientas'
+          : off ? `${off} de ${tools.length} herramientas en «No usar»` : '';
+    if (why) pending.push(`- ${c.name} [nombre corto ${mcpOf(c).slug}]: ${why}`);
+  }
+  return [
+    'Acceso del equipo a las integraciones:',
+    '- No hay permisos por agente: cada integración activa del proyecto la usan todos los agentes del equipo en sus tareas, y tú aquí. Una herramienta se usa si la integración está activa y la herramienta está en «Consulta»; las de «Cambio» piden aprobación; las de «No usar» no las usa nadie. Solo se limita a algunos agentes si una persona limitó sus credenciales en el Vault.',
+    '- Tú no cambias ese acceso directamente, pero sí puedes PROPONERLO con una acción connector_access (la aprueba un administrador). "tools": "todas" (todas las que estén en «No usar») o una lista de nombres de herramienta. Al aprobarla, Teamit activa la integración, vuelve a listar sus herramientas si hace falta y deja en uso las de consulta; las de cambio quedan con aprobación. Nunca quita acceso.',
+    ...(pending.length ? ['Integraciones que el equipo no puede usar del todo ahora mismo:', ...pending.slice(0, 40)] : []),
+  ];
+}
+
+/** Ejecuta un «dar acceso» aprobado. Solo administradores. Si falla antes de empezar, la acción sigue pendiente. */
+async function applyAccess(db, vault, action, conv, payload, user, access) {
+  if (!access.admin) throw new ChatError('Dar acceso a una integración lo aprueba un administrador', 403);
+  const args = payload.arguments ?? {};
+  const c = accessTarget(db, args.integracion, conv.project_id ?? 'general');
+  if (!c) throw new ChatError('Esa integración ya no existe o no está disponible en este proyecto', 409);
+  const tools = args.herramientas === 'todas' ? 'todas' : Array.isArray(args.herramientas) ? args.herramientas.filter((t) => typeof t === 'string') : null;
+  if (!tools) throw new ChatError('La propuesta no dice qué herramientas', 409);
+  const claim = db.prepare("UPDATE chat_actions SET status = 'running', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'proposed'").run(Date.now(), user.username, action.id);
+  if (Number(claim.changes) !== 1) throw new ChatError('Esta acción ya se está haciendo o ya se hizo', 409);
+  let status = 'applied', result = {}, error = '';
+  try {
+    const r = await grantAccess(db, vault, c.id, { tools, actor: `user:${user.username}` });
+    const output = [
+      `«${c.name}» activa: la usa todo el equipo.`,
+      `${r.allow} herramientas de consulta en uso, ${r.approve} de cambio con aprobación, ${r.off} en «No usar».`,
+      r.discovered ? 'Se volvieron a listar sus herramientas.' : '',
+      r.changed.length ? `Cambiadas ahora: ${r.changed.map((t) => `${t.name} (${t.policy === 'allow' ? 'consulta' : 'cambio'})`).join(', ')}.` : '',
+    ].filter(Boolean).join('\n');
+    result = { output, ...r };
+  } catch (err) {
+    status = 'failed';
+    error = String(err.message).slice(0, 300);
+  }
+  db.prepare('UPDATE chat_actions SET status = ?, result = ?, error = ?, decided_at = ? WHERE id = ?').run(status, JSON.stringify(result), error, Date.now(), action.id);
+  logEvent(db, { actor: `user:${user.username}`, type: 'chat_action_applied', entity_type: 'chat_action', entity_id: action.id, project_id: conv.project_id, detail: { kind: 'connector_access', connector: c.id, status } });
+}
 
 /** Si el proyecto tiene laboratorio (máquinas virtuales desechables), el IT Manager lo usa para comprobar las cosas en vez de suponerlas. */
 function labLines(project) {
@@ -103,7 +174,7 @@ function labLines(project) {
   ];
 }
 
-export function buildChatPrompt({ db, conv, history, message, catalog = [], results = '', canQuery = false, native = null }) {
+export function buildChatPrompt({ db, conv, history, message, catalog = [], results = '', canQuery = false, native = null, vault = null }) {
   const team = db
     .prepare("SELECT id, name, title, department FROM agents WHERE retired_at IS NULL AND kind != 'sub' ORDER BY department, name")
     .all()
@@ -142,7 +213,10 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     `- create_tickets: encarga trabajo a tu equipo. Crea tareas en el proyecto actual (máximo ${MAX_TICKETS} por acción), cada una para el agente más adecuado de la lista de abajo; en cuanto la persona lo aprueba, los agentes se ponen a trabajar en ellas. Describe cada tarea con todo el contexto que el agente necesita (no ve esta conversación).`,
     `- create_agent: propone dar de alta a un especialista PERMANENTE que falta en el equipo (p. ej. nadie sabe de telefonía). Úsalo solo si ningún agente de la lista puede hacer bien el trabajo; di en tu mensaje por qué hace falta. Departamento: uno de ${DEPARTMENTS.join(', ')}. Responsable (manager_id): un agente de la lista. En "role" describe su especialidad, responsabilidades y forma de trabajar. Lo aprueba un administrador. Puedes asignarle tareas en el mismo mensaje con assignee_id "nuevo:<key>": se le asignan cuando se apruebe su alta.`,
     '- start_review: manda un diseño a revisión de cinco especialistas (seguridad, coste, arquitectura, fiabilidad e infraestructura). Pon el diseño completo en "content" como texto o Markdown, sin bloques de código con tres comillas invertidas (rompen el formato) y con las comillas dobles escapadas.',
+    '- connector_access: propone que todo el equipo pueda usar una integración (o algunas de sus herramientas). Úsalo cuando la persona quiera que el equipo use un sistema que ahora no puede usar.',
     `- Máximo ${MAX_ACTIONS} acciones por mensaje.`,
+    '',
+    ...accessLines(db, projectId, vault),
     '',
     'Equipo disponible (usa estos id en assignee_id):',
     ...team,
@@ -231,10 +305,11 @@ export function parseQueries(output) {
  * Separa el texto visible de las acciones y valida cada acción. Lo que el modelo escribe no es de fiar:
  * se descarta todo lo que no cumpla el formato, se limitan tamaños y el agente o la herramienta deben existir.
  */
-export function parseActions(db, output, catalog = []) {
+export function parseActions(db, output, catalog = [], { projectId = 'general' } = {}) {
   const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```memoria[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
   const valid = new Set(db.prepare('SELECT id FROM agents WHERE retired_at IS NULL').all().map((a) => a.id));
   const actions = [];
+  const seenAccess = new Set();
   // Especialistas propuestos en este mismo mensaje: sus tareas se les asignan con «nuevo:<key>» y quedan a la espera de su alta.
   const proposed = new Map();
   for (const raw of parseBlock(output, 'acciones').slice(0, MAX_ACTIONS * 3)) {
@@ -281,9 +356,22 @@ export function parseActions(db, output, catalog = []) {
         actions.push({
           kind: 'connector_call',
           title: clean(raw.title, 120) || `Usar «${tool.name}» en ${conn.name}`,
-          payload: { connector_id: conn.id, connector_name: conn.name, tool: tool.name, arguments: args },
+          payload: { connector_id: conn.id, connector_name: conn.name, tool: tool.name, arguments: args, ...(clean(raw.para, 60) ? { for_whom: clean(raw.para, 60) } : {}) },
         });
       }
+    } else if (raw.type === 'connector_access') {
+      // Dar acceso al equipo a una integración: la integración debe verse desde este proyecto; las herramientas se
+      // comprueban al aprobarla (puede que aún no estén listadas, p. ej. hasta usar una credencial nueva).
+      const conn = accessTarget(db, raw.connector, projectId);
+      const tools = raw.tools === undefined || raw.tools === 'todas' ? 'todas'
+        : Array.isArray(raw.tools) ? [...new Set(raw.tools.filter((t) => typeof t === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(t)))].slice(0, 100) : null;
+      if (!conn || !tools || (Array.isArray(tools) && !tools.length) || seenAccess.has(conn.id)) continue;
+      seenAccess.add(conn.id);
+      actions.push({
+        kind: 'connector_call',
+        title: clean(raw.title, 120) || `Dar acceso al equipo a «${conn.name}»`,
+        payload: { connector_id: ACCESS_ID, connector_name: ACCESS_NAME, tool: ACCESS_TOOL, arguments: { integracion: mcpOf(conn).slug, nombre: conn.name, herramientas: tools } },
+      });
     }
   }
   return { visible, actions };
@@ -291,7 +379,11 @@ export function parseActions(db, output, catalog = []) {
 
 /* ---------- Un turno de conversación ---------- */
 
-export function sendMessage(db, runtime, conversationId, body, env = process.env, vault = null) {
+/**
+ * Un mensaje de la persona. opts.context va delante del mensaje solo en el prompt de este turno (no se guarda ni se ve);
+ * opts.proposeOnly: en este turno el IT Manager solo consulta y propone (sin escrituras directas aunque el interruptor esté encendido).
+ */
+export function sendMessage(db, runtime, conversationId, body, env = process.env, vault = null, opts = {}) {
   const text = typeof body === 'string' ? body.trim() : '';
   if (!text) throw new ChatError('Escribe un mensaje', 400);
   if (text.length > MAX_MESSAGE) throw new ChatError(`El mensaje supera ${MAX_MESSAGE} caracteres`, 400);
@@ -308,7 +400,7 @@ export function sendMessage(db, runtime, conversationId, body, env = process.env
   const title = conv.title === DEFAULT_TITLE ? (text.length > 60 ? `${text.slice(0, 57)}…` : text) : conv.title;
   db.prepare("UPDATE chat_conversations SET status = 'thinking', title = ?, updated_at = ? WHERE id = ?").run(title, now, conversationId);
   activeTurns.add(conversationId);
-  runTurn(db, runtime, conversationId, text, env, vault)
+  runTurn(db, runtime, conversationId, opts.context ? `${opts.context}\n\n${text}` : text, env, vault, { proposeOnly: !!opts.proposeOnly })
     .catch((err) => console.error(err))
     .finally(() => activeTurns.delete(conversationId));
 }
@@ -343,7 +435,7 @@ async function runQuery({ db, pool, catalog, conversationId, turnId, round, q, n
   return `[${n}] ${conn?.name ?? q.connector} › ${q.tool}(${JSON.stringify(q.arguments).slice(0, 300)})\n${status === 'ok' ? text : `NO SE PUDO: ${error}`}`;
 }
 
-async function runTurn(db, runtime, conversationId, message, env, vault) {
+async function runTurn(db, runtime, conversationId, message, env, vault, { proposeOnly = false } = {}) {
   const conv = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(conversationId);
   const turnId = randomUUID();
   const projectId = conv.project_id ?? 'general';
@@ -375,7 +467,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault) {
     const catalog = mcpCatalog(db, projectId);
     // Con Claude Code de verdad, el IT Manager usa los conectores directamente (incluidos los de la cuenta de Claude Code).
     // Con otros runtimes (demostración, pruebas) se mantiene el protocolo de consultas que ejecuta Teamit.
-    native = runtime.nativeMcp?.() ? await nativeMcp({ db, vault, projectId, runId: `chat-${turnId}` }) : null;
+    native = runtime.nativeMcp?.() ? await nativeMcp({ db, vault, projectId, runId: `chat-${turnId}`, write: !proposeOnly }) : null;
     if (!native && catalog.length) pool = createMcpPool({ db, vault, projectId, mode: 'plan' });
 
     let results = '';
@@ -384,7 +476,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault) {
       const canQuery = !!pool && round <= MAX_ROUNDS && calls < MAX_CALLS_PER_TURN;
       const output = await callAgent({
         db, runtime, env, agent: manager, projectId: conv.project_id,
-        text: buildChatPrompt({ db, conv, history, message, catalog, results, canQuery, native }),
+        text: buildChatPrompt({ db, conv, history, message, catalog, results, canQuery, native, vault }),
         runId: `chat-${conversationId}-${Date.now()}`,
         // Solo con pago por uso (con suscripción no hay topes en dólares). Es un freno de emergencia, no un presupuesto.
         maxUsd: Number(env.TEAMIT_CHAT_CALL_MAX_USD ?? 3),
@@ -410,7 +502,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault) {
       const queries = canQuery ? parseQueries(output) : [];
       if (!queries.length) {
         try { saveLearned(db, { output, projectId, author: MANAGER_ID }); } catch { /* aprender es un extra */ }
-        const { visible, actions } = parseActions(db, output, catalog);
+        const { visible, actions } = parseActions(db, output, catalog, { projectId });
         if (!visible && !actions.length) throw new Error('El IT Manager devolvió una respuesta vacía');
         // Los conectores se cierran antes de dar la respuesta por terminada: "libre" significa que no queda nada vivo.
         await pool?.closeAll();
@@ -549,7 +641,8 @@ export async function applyAction(db, runtime, actionId, user, access, env = pro
   const payload = JSON.parse(action.payload);
 
   if (action.kind === 'connector_call') {
-    await applyConnectorCall(db, vault, action, conv, payload, user, access);
+    if (payload.connector_id === ACCESS_ID) await applyAccess(db, vault, action, conv, payload, user, access);
+    else await applyConnectorCall(db, vault, action, conv, payload, user, access);
     return publicAction(db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId));
   }
 
@@ -587,5 +680,43 @@ export function dismissAction(db, actionId, user) {
   if (action.status !== 'proposed') throw new ChatError('Esta acción ya está decidida', 409);
   db.prepare("UPDATE chat_actions SET status = 'dismissed', decided_at = ?, decided_by = ? WHERE id = ?").run(Date.now(), user.username, actionId);
   recordUndo(db, { user, kind: 'chat_dismiss', entityId: actionId, title: action.title, projectId: conv.project_id ?? null });
+  return publicAction(db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId));
+}
+
+/**
+ * «Pedir otra cosa» sobre un cambio que propuso el IT Manager (connector_call): no se hace, queda como «Cambiado por ti» con
+ * lo que pide la persona, y la conversación sigue con su indicación (con el cambio propuesto delante, para que sepa a qué se
+ * refiere). En ese turno el IT Manager solo consulta y propone. Solo quien podría aprobar el cambio puede pedir otra cosa.
+ * No se puede deshacer: el IT Manager se pone a responder en ese momento.
+ */
+export function redirectAction(db, runtime, actionId, user, access, rawText, env = process.env, vault = null) {
+  const action = db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId);
+  const conv = action && db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(action.conversation_id);
+  if (!action || !canUseConversation(conv, user)) throw new ChatError('Acción no encontrada', 404);
+  if (action.kind !== 'connector_call') throw new ChatError('Para esto, escríbele directamente en la conversación', 400);
+  const projectId = conv.project_id ?? 'general';
+  if (!(access.admin || access.isManager(projectId))) throw new ChatError('Solo un administrador o el responsable del proyecto puede decidir sobre este cambio', 403);
+  const text = typeof rawText === 'string' ? rawText.replace(/\r\n/g, '\n').trim() : '';
+  if (!text) throw new ChatError('Escribe qué quieres que haga en su lugar', 400);
+  if (text.length > MAX_REDIRECT) throw new ChatError(`Como mucho ${MAX_REDIRECT} caracteres`, 400);
+  if (action.status !== 'proposed') throw new ChatError('Esta acción ya está decidida', 409);
+  const p = JSON.parse(action.payload);
+  const claim = db.prepare("UPDATE chat_actions SET status = 'redirected', note = ?, decided_at = ?, decided_by = ? WHERE id = ? AND status = 'proposed'").run(text, Date.now(), user.username, actionId);
+  if (Number(claim.changes) !== 1) throw new ChatError('Esta acción ya está decidida', 409);
+  const context = [
+    `[La persona NO acepta el cambio que propusiste: «${action.title}» (${p.connector_name ?? ''} › ${p.tool ?? ''}, argumentos: ${JSON.stringify(p.arguments ?? {}).slice(0, 3000)}).`,
+    'Te dice qué quiere en su lugar. Estúdialo de nuevo y no hagas cambios por tu cuenta: si hace falta uno, propónlo como acción para que lo apruebe; si no hace falta, responde.]',
+  ].join('\n');
+  try {
+    sendMessage(db, runtime, conv.id, `En lugar de «${action.title}», quiero esto: ${text}`, env, vault, { context, proposeOnly: true });
+  } catch (err) {
+    // El IT Manager no puede responder ahora (está contestando otra cosa): la propuesta vuelve a quedar pendiente.
+    db.prepare("UPDATE chat_actions SET status = 'proposed', note = '', decided_at = NULL, decided_by = NULL WHERE id = ? AND status = 'redirected'").run(actionId);
+    throw err;
+  }
+  logEvent(db, {
+    actor: `user:${user.username}`, type: 'approval_redirected', entity_type: 'chat_action', entity_id: actionId, project_id: conv.project_id,
+    detail: { source: 'chat', tool: p.tool ?? '', chars: text.length },
+  });
   return publicAction(db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId));
 }

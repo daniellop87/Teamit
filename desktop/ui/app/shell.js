@@ -23,10 +23,13 @@
       h('div', { class: 'grow' }, h('div', { class: 'ellipsis', style: 'font-weight:600' }, me.username || 'Teamit'), h('div', { class: 'muted small' }, me.role === 'admin' ? 'Administración' : 'Miembro')),
       ui.iconBtn('more', { title: 'Más', onclick: (e) => ui.menu(e.currentTarget, [
         { label: 'Cambiar mi contraseña', icon: 'lock', run: changePassword },
-        { label: 'Abrir la versión web', icon: 'out', run: () => inv('open_web', { path: '/' }) },
+        { label: 'Voz y micrófono', icon: 'mic', run: () => voiceSettings() },
         '-',
-        { label: 'Barra flotante', icon: 'chat', hint: 'Ctrl+Espacio', run: () => inv('show_surface', { name: 'hud' }) },
-        { label: 'Misiones', icon: 'inbox', hint: 'Ctrl+Mayús+Espacio', run: () => inv('show_surface', { name: 'panel' }) },
+        // En el navegador no hay ventanas propias del escritorio (barra flotante, misiones), pero sí sesión que cerrar.
+        ...(TM.web ? [{ label: 'Cerrar sesión', icon: 'out', run: () => window.TeamitWeb.logout() }] : [
+          { label: 'Barra flotante', icon: 'chat', hint: 'Ctrl+Espacio', run: () => inv('show_surface', { name: 'hud' }) },
+          { label: 'Misiones', icon: 'inbox', hint: 'Ctrl+Mayús+Espacio', run: () => inv('show_surface', { name: 'panel' }) },
+        ]),
       ]) }),
     ));
     const { name } = TM.parse();
@@ -73,6 +76,7 @@
       const acts = [
         { group: 'Hacer', label: 'Nueva tarea', icon: 'plus', run: () => TM.go('tablero', 'nueva') },
         { group: 'Hacer', label: 'Hablar', icon: 'mic', hint: 'Ctrl+Alt+Espacio', run: () => listen() },
+        { group: 'Hacer', label: 'Voz y micrófono', icon: 'gear', run: () => voiceSettings() },
         { group: 'Hacer', label: 'Nueva conversación con el IT Manager', icon: 'chat', run: () => TM.go('conversacion', 'nueva') },
         { group: 'Hacer', label: 'Nueva vigilancia', icon: 'eye', run: () => TM.go('bandeja', 'vigilancias') },
         ...state.projects.filter((p) => p.id !== state.project).map((p) => ({ group: 'Proyecto', label: 'Cambiar a ' + p.name, icon: 'flag', run: () => TM.setProject(p.id) })),
@@ -113,22 +117,116 @@
   $('#search').onclick = () => openPalette();
 
   /* ---------- voz ---------- */
+  const V = window.TeamitVoice;
   let listening = false;
+  /** Medidor de nivel pequeño (barra horizontal). Devuelve { el, set(0..1) }. */
+  function levelBar(width = 120) {
+    const fill = h('span', { style: 'display:block;height:100%;width:0;background:var(--ac, #3B82F6);border-radius:3px;transition:width .06s linear' });
+    const el = h('span', { class: 'voice-level', style: `display:inline-block;vertical-align:middle;width:${width}px;height:6px;border-radius:3px;background:rgba(127,127,127,.25);overflow:hidden` }, fill);
+    return { el, set: (l) => { fill.style.width = Math.round(Math.min(1, l) * 100) + '%'; } };
+  }
   // Con «onText», lo dictado va a quien lo pide (el compositor de la conversación abierta) en vez de a una conversación nueva.
-  async function listen(onText) {
-    if (listening) return;
+  // Si ya está escuchando, otra pulsación termina (con ElevenLabs).
+  async function listen(onText, o = {}) {
+    if (listening) { V.stop(); return null; }
     if (typeof onText !== 'function') onText = null;
     listening = true;
     const b = $('#voice'); b.classList.add('rec');
-    const t = TM.toast('Te escucho…', { ms: 15000 });
-    let r = {};
-    try { r = (await inv('voice_listen')) || {}; } catch (e) { r = { error: String(e) }; }
-    listening = false; b.classList.remove('rec'); t.remove();
-    if (r.text) (onText || askManager)(r.text); else TM.toast(r.error || 'No te he oído', { kind: 'bad' });
+    if (o.button) o.button.classList.add('rec');
+    const meter = levelBar();
+    const label = h('span', null, 'Te escucho… ');
+    let t = null, r;
+    try {
+      const eng = await V.engine();
+      t = TM.toast(h('span', null, label, eng === 'elevenlabs' ? meter.el : null, eng === 'elevenlabs' ? h('span', { class: 'muted small' }, ' Calla un momento o vuelve a pulsar para terminar.') : null), { ms: 35000 });
+      r = await V.listen({ onLevel: meter.set, onState: (st) => { if (st === 'transcribing') label.textContent = 'Pasando a texto… '; } });
+    } catch (e) {
+      r = { error: (e && e.message) || 'No he podido escuchar' };
+    } finally {
+      listening = false; b.classList.remove('rec'); if (o.button) o.button.classList.remove('rec'); if (t) t.remove();
+    }
+    if (r.text) { (onText || askManager)(r.text); return r; }
+    TM.toast(r.hint ? h('div', null, h('div', null, r.error || 'No te he oído'), h('div', { class: 'small', style: 'margin-top:4px;opacity:.85' }, r.hint), h('a', { href: '#', style: 'color:inherit;text-decoration:underline', onclick: (e) => { e.preventDefault(); voiceSettings(); } }, 'Abrir los ajustes de voz')) : (r.error || 'No te he oído'), { kind: 'bad', ms: r.hint ? 15000 : 7000 });
+    return r;
   }
   TM.listen = listen;
+  TM.levelBar = levelBar;
   $('#voice').append(icon('mic', 15, 2.1));
-  $('#voice').onclick = listen;
+  $('#voice').onclick = () => listen();
+
+  /* ---------- ajustes de voz (cada persona, en su equipo) ---------- */
+  async function voiceSettings() {
+    const c = await V.config(true);
+    const eng = V.engineOf(c);
+    const engineBox = h('div');
+    const paintEngine = () => engineBox.replaceChildren(eng === 'elevenlabs'
+      ? ui.notice(h('div', null, h('b', null, 'Se usa ElevenLabs. '), 'Graba Teamit con el micrófono que elijas aquí y ElevenLabs lo pasa a texto.' + (c.tts_on ? ' Las respuestas muy cortas (hasta ' + c.max_chars + ' caracteres) se pueden leer en voz alta.' : '')), 'ok', { icon: 'check' })
+      : ui.notice(h('div', null, h('b', null, TM.web ? 'La voz no está disponible aquí. ' : 'Se usa el dictado de Windows. '), V.WINDOWS_HINT), 'warn', { icon: 'mic' }));
+    paintEngine();
+
+    // Micrófono
+    const sel = ui.select([['', 'Predeterminado de Windows']], V.micId());
+    const meter = levelBar(220);
+    const levelNote = h('span', { class: 'muted small' }, '');
+    let stopTest = null;
+    const stopMeter = () => { if (stopTest) { stopTest(); stopTest = null; } meter.set(0); };
+    const startMeter = async () => {
+      stopMeter();
+      if (!navigator.mediaDevices) { levelNote.textContent = 'Esta ventana no puede usar el micrófono.'; return; }
+      try {
+        const stream = await V.openMic();
+        let peak = 0;
+        const stopLevel = V.meter(stream, (l) => { meter.set(l); peak = Math.max(peak * 0.97, l); levelNote.textContent = peak > 0.12 ? 'Te oigo bien.' : peak > 0.03 ? 'Te oigo flojo: acércate o sube el volumen de entrada en Windows.' : 'No llega sonido: habla para comprobarlo.'; });
+        stopTest = () => { stopLevel(); stream.getTracks().forEach((tr) => tr.stop()); };
+      } catch (e) { levelNote.textContent = V.micError(e); }
+    };
+    const fill = async () => {
+      try {
+        const list = await V.mics();
+        sel.replaceChildren(h('option', { value: '' }, 'Predeterminado de Windows'), ...list.filter((m) => !m.isDefault && m.id !== 'communications').map((m) => h('option', { value: m.id }, m.label)));
+        sel.value = list.some((m) => m.id === V.micId()) ? V.micId() : '';
+      } catch (e) { levelNote.textContent = V.micError(e); }
+    };
+    sel.addEventListener('change', () => { V.setMic(sel.value); if (eng === 'elevenlabs') startMeter(); });
+
+    // Probar: graba 3 s y enseña lo que ha entendido.
+    const out = h('div', { class: 'muted small' });
+    const probe = ui.btn('Probar (3 s)', { icon: 'mic', onclick: async () => {
+      stopMeter();
+      out.textContent = 'Habla ahora…';
+      try {
+        if (eng === 'elevenlabs') {
+          const rec = await V.record({ ms: 3000, onLevel: meter.set });
+          meter.set(0);
+          if (!rec.heard) { out.textContent = 'No he oído nada en esos 3 segundos: revisa el micrófono elegido y el volumen de entrada de Windows.'; return; }
+          out.textContent = 'Pasando a texto…';
+          const text = await V.transcribe(rec);
+          out.replaceChildren(text ? h('span', null, 'He entendido: ', h('b', null, '«' + text + '»')) : 'No he entendido nada. Prueba otra vez, un poco más cerca.');
+        } else {
+          const r = (await inv('voice_listen')) || {};
+          out.replaceChildren(r.text ? h('span', null, 'He entendido: ', h('b', null, '«' + r.text + '»')) : h('span', null, (r.error || 'No te he oído.') + ' ', h('span', null, V.WINDOWS_HINT)));
+        }
+      } catch (e) { out.textContent = e.message; }
+      finally { if (eng === 'elevenlabs' && sel.isConnected) startMeter(); }
+    } });
+
+    // Altavoz
+    const speak = ui.toggle(V.speakOn(), (v) => V.setSpeakOn(v));
+    const micBox = eng === 'elevenlabs'
+      ? h('div', { class: 'col' }, ui.field('Micrófono', sel, 'Se guarda en este equipo y vale para la barra flotante y la aplicación.'), h('div', { class: 'row', style: 'gap:10px;align-items:center' }, meter.el, levelNote))
+      : TM.web ? null : h('div', { class: 'muted small' }, 'El dictado de Windows no deja elegir micrófono desde Teamit: usa el predeterminado de Windows (Configuración > Sistema > Sonido > Entrada).');
+    const body = h('div', { class: 'col', style: 'gap:14px;min-width:min(520px,80vw)' },
+      engineBox,
+      micBox,
+      TM.web && eng !== 'elevenlabs' ? null : h('div', { class: 'row wrap', style: 'gap:10px;align-items:center' }, probe, out),
+      TM.web && !c.tts_on ? null : h('div', { class: 'row', style: 'gap:10px;align-items:center' }, h('div', { class: 'grow' }, h('div', { style: 'font-weight:600' }, 'Leer en voz alta las respuestas'), h('div', { class: 'muted small' }, c.tts_on ? 'Solo las respuestas muy cortas a lo que preguntas hablando (hasta ' + c.max_chars + ' caracteres), con ElevenLabs.' : 'A lo que preguntas hablando en la barra flotante, con las voces de Windows.')), speak),
+      TM.isAdmin() ? h('div', { class: 'muted small' }, 'ElevenLabs (clave, voz y límites) se configura en ', h('a', { href: '#/entorno', onclick: () => { stopMeter(); document.querySelector('.modal-wrap')?.remove(); } }, 'Entorno'), '.') : null,
+    );
+    if (eng === 'elevenlabs') { fill().then(startMeter); }
+    await TM.modal({ title: 'Voz', sub: 'Micrófono, cómo se pasa a texto lo que dices y si se leen las respuestas.', body, cancel: false, actions: [{ label: 'Hecho', primary: true, run: () => true }] });
+    stopMeter();
+  }
+  TM.voiceSettings = voiceSettings;
 
   /* ---------- ventana ---------- */
   $('#wmin').onclick = () => inv('win_ctl', { action: 'min' });
@@ -166,6 +264,8 @@
 
   /* ---------- arranque ---------- */
   async function boot() {
+    // En el navegador, primero la sesión (sin ella, web.js enseña la entrada y esto no sigue).
+    if (TM.web) await window.TeamitWeb.ready;
     try { await TM.loadBase(); }
     catch (e) {
       $('#view').replaceChildren(ui.empty('No hay conexión con Teamit', e.message, { icon: 'plug', action: ui.btn('Reintentar', { primary: true, icon: 'refresh', onclick: () => location.reload() }) }));

@@ -2,6 +2,7 @@ import { listItems } from './watch.js';
 import { listActions } from './connector_actions.js';
 import { answerQuestion } from './messaging.js';
 import { recordUndo } from './undo.js';
+import { changeSentence, forWhom } from './change_glance.js';
 
 /**
  * Bandeja de lo que espera a una persona, en un solo sitio: preguntas de los agentes, decisiones (planes, cambios,
@@ -11,6 +12,12 @@ import { recordUndo } from './undo.js';
  *
  * { key, kind, id, severity: urgent|normal|info, who: {id, name, title}, from, title, body, ask, proposal, link, source,
  *   options[], project_id, ticket_id, created_at, actions: [{ id, label, method, path, body?, primary?, reply? }] }
+ * Los avisos traen además lo de un vistazo: { tldr, facts: [{label, value, kind}], due: 'AAAA-MM-DD', decide, research } y,
+ * si se sabe, de quién es: { owner: 'Andrés Fierro', mine: true|false, owner_kind: 'user'|'other'|'none' } (si no se sabe, no vienen).
+ * Los cambios propuestos (change, y proposal cuando es un cambio en un sistema) traen además: sentence (qué va a pasar, en
+ * castellano llano), for_whom (a quién asigna trabajo, por su nombre), origin ({ task, root, alert, source: {label, link},
+ * client, project, chat }), connector_name, tool y arguments (para «Detalles»), group (la tarea de la que salen) y la acción
+ * «Pedir otra cosa» ({ id: 'redirect', redirect: true }: se envía con { text }).
  */
 
 const RECENT_MS = 14 * 86400e3;
@@ -20,9 +27,21 @@ const KIND_RANK = { question: 0, meeting: 0, approval: 1, change: 1, vm: 1, prop
 export const MEETING_SOON_MS = 15 * 60_000;
 export const MEETING_GONE_MS = 30 * 60_000;
 
+/** De quién es un cambio: lo que sabe su origen (el aviso que lo empezó). */
+const ownerOf = (o = {}) => ({
+  ...(o.owner ? { owner: o.owner } : {}), ...(typeof o.mine === 'boolean' ? { mine: o.mine } : {}), ...(o.owner_kind ? { owner_kind: o.owner_kind } : {}),
+});
 const json = (s, fallback) => { try { return s ? JSON.parse(s) : fallback; } catch { return fallback; } };
 const clip = (s, n) => (s == null ? '' : String(s).replace(/\s+\n/g, '\n').trim().slice(0, n));
 const act = (id, label, method, path, extra = {}) => ({ id, label, method, path, ...extra });
+/** Lo de un vistazo de un aviso (tldr, datos clave, fecha límite, decisión), tal como lo validó watch.js. */
+const glance = (b, i) => ({
+  tldr: clip(b.tldr, 120), facts: Array.isArray(b.facts) ? b.facts.slice(0, 4) : [], due: typeof b.due === 'string' ? b.due : '',
+  decide: clip(b.decide, 80), research: clip(i.research, 500),
+  ...(typeof b.owner === 'string' && b.owner.trim() ? { owner: clip(b.owner, 60) } : {}),
+  ...(typeof b.mine === 'boolean' ? { mine: b.mine } : {}),
+  ...(['user', 'other', 'none'].includes(b.owner_kind) ? { owner_kind: b.owner_kind } : {}),
+});
 
 export function buildInbox(db, user, access, now = Date.now()) {
   const agents = new Map(db.prepare('SELECT id, name, title FROM agents').all().map((a) => [a.id, a]));
@@ -82,9 +101,12 @@ export function buildInbox(db, user, access, now = Date.now()) {
       key: `change:${c.id}`, kind: 'change', id: c.id, severity: 'normal', who: who(c.agent_id),
       title: c.title, ask: `Quiere cambiar algo en ${c.connector_name || 'un sistema externo'}`, body: clip(c.reason, 500),
       proposal: `${c.connector_name ?? ''} › ${c.tool}`.trim(), context: c.ticket_title,
-      project_id: c.project_id, ticket_id: c.source_type === 'ticket' ? c.source_id : null, created_at: c.created_at, link: '#/avisos',
+      tldr: c.sentence, sentence: c.sentence, for_whom: c.for_whom, origin: c.origin, ...ownerOf(c.origin),
+      connector_name: c.connector_name, tool: c.tool, arguments: c.arguments, group: c.source_type === 'ticket' ? c.source_id : null,
+      project_id: c.project_id, ticket_id: c.source_type === 'ticket' ? c.source_id : null, created_at: c.created_at, link: '#/aprobaciones',
       actions: [
         act('apply', 'Aplicar', 'POST', `/api/changes/${c.id}/apply`, { primary: true, body: {} }),
+        ...(c.source_type === 'ticket' ? [act('redirect', 'Pedir otra cosa', 'POST', `/api/changes/${c.id}/redirect`, { body: {}, redirect: true })] : []),
         act('dismiss', 'Descartar', 'POST', `/api/changes/${c.id}/dismiss`, { body: {} }),
       ],
     });
@@ -102,7 +124,7 @@ export function buildInbox(db, user, access, now = Date.now()) {
         key: `meeting:${i.id}${soon ? ':soon' : ''}`, kind: 'meeting', id: i.id, severity: soon ? (i.severity === 'urgent' ? 'urgent' : 'normal') : 'info',
         who: who('it-manager'), from: clip(b.who, 120), title: i.title, ask: clip(b.ask, 300), body: clip(i.summary, 600),
         proposal: clip(b.action || i.proposal, 300), source: b.source || 'calendario', link: b.link || '#/avisos', starts_at: b.starts_at, soon,
-        created_at: i.created_at,
+        created_at: i.created_at, ...glance(b, i),
         actions: [
           ...(b.link ? [act('open', 'Entrar', 'OPEN', b.link, { primary: true })] : []),
           act('dismiss', 'Listo', 'POST', `/api/watch/items/${i.id}/dismiss`, { body: {}, primary: !b.link }),
@@ -114,7 +136,7 @@ export function buildInbox(db, user, access, now = Date.now()) {
       key: `notice:${i.id}`, kind: 'notice', id: i.id, severity: i.severity === 'urgent' ? 'urgent' : i.severity === 'info' ? 'info' : 'normal',
       who: who('it-manager'), from: clip(b.who, 120), title: i.title, ask: clip(b.ask, 300), body: clip(i.summary, 600),
       proposal: clip(b.action || i.proposal, 300), source: b.source || '', link: b.link || '#/avisos', reminder: Boolean(i.reminded_at),
-      created_at: i.reminded_at || i.created_at,
+      created_at: i.reminded_at || i.created_at, ...glance(b, i),
       actions: [
         ...(Array.isArray(i.tickets) && i.tickets.length
           ? [act('accept', 'Encargar', 'POST', `/api/watch/items/${i.id}/accept`, { primary: true, body: {} })]
@@ -128,18 +150,27 @@ export function buildInbox(db, user, access, now = Date.now()) {
   // Lo que el IT Manager te propuso en una conversación y sigue sin respuesta.
   {
     const rows = db.prepare(
-      `SELECT a.* FROM chat_actions a JOIN chat_conversations c ON c.id = a.conversation_id
+      `SELECT a.*, c.project_id AS conv_project_id, c.title AS conv_title FROM chat_actions a JOIN chat_conversations c ON c.id = a.conversation_id
        WHERE c.created_by = ? AND a.status = 'proposed' ORDER BY a.created_at DESC LIMIT 20`,
     ).all(user.username);
     for (const a of rows) {
       const p = json(a.payload, {});
       const list = Array.isArray(p.tickets) ? p.tickets.map((t) => t?.title).filter(Boolean) : [];
+      // Un cambio en un sistema propuesto en el chat: se cuenta igual que los de las tareas, y se puede pedir otra cosa.
+      const call = a.kind === 'connector_call';
+      const canRedirect = call && manager(a.conv_project_id ?? 'general');
+      const sentence = call ? changeSentence({ ...p, title: a.title }) : '';
       items.push({
         key: `proposal:${a.id}`, kind: 'proposal', id: a.id, severity: 'info', who: who('it-manager'),
         title: a.title, ask: 'Te lo propuso en una conversación', body: list.slice(0, 5).map((t) => '· ' + t).join('\n'),
-        created_at: a.created_at, link: '#/inicio',
+        created_at: a.created_at, link: '#/conversacion/' + a.conversation_id,
+        ...(call ? {
+          tldr: sentence, sentence, for_whom: forWhom(p.arguments, p.for_whom), connector_name: p.connector_name, tool: p.tool, arguments: p.arguments ?? {},
+          origin: { chat: true, conversation: { id: a.conversation_id, title: clip(a.conv_title, 120) } }, mine: true, owner_kind: 'user',
+        } : {}),
         actions: [
-          act('apply', 'Adelante', 'POST', `/api/chat/actions/${a.id}/apply`, { primary: true, body: {} }),
+          act('apply', call ? 'Aplicar' : 'Adelante', 'POST', `/api/chat/actions/${a.id}/apply`, { primary: true, body: {} }),
+          ...(canRedirect ? [act('redirect', 'Pedir otra cosa', 'POST', `/api/chat/actions/${a.id}/redirect`, { body: {}, redirect: true })] : []),
           act('dismiss', 'Descartar', 'POST', `/api/chat/actions/${a.id}/dismiss`, { body: {} }),
         ],
       });

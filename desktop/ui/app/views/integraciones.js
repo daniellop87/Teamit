@@ -8,9 +8,46 @@ TM.view('integraciones', {
     const admin = TM.isAdmin();
     const p = TM.project();
     // La misma regla que aplica el servidor al clasificar en masa: verbo de consulta y ninguno de cambio. Ante la duda, cambio.
-    const LOOKS_READ = /(^|[_-])(search|list|get|read|find|fetch|query|view|show|lookup|describe|count|check|availability|status|whoami)([_-]|$)/i;
-    const LOOKS_WRITE = /(^|[_-])(create|update|delete|remove|send|write|set|add|modify|move|copy|rename|trash|untrash|post|reply|forward|upload|respond|batch|edit|patch|put|insert|drop|run|execute|exec|start|stop|restart|approve|reject|assign|close|open|archive|merge|share|unshare|certify|uncertify|generate|import|export|sync|reset|enable|disable|invite|kick|ban|pay|buy|order|cancel|schedule)([_-]|$)/i;
+    const LOOKS_READ = /(^|[_-])(search|list|get|read|find|fetch|query|view|show|lookup|describe|count|check|availability|status|whoami|buscar|listar|ver|leer|consultar|obtener|mostrar|describir|contar|comprobar|estado|quien)([_-]|$)/i;
+    const LOOKS_WRITE = /(^|[_-])(create|update|delete|remove|send|write|set|add|modify|move|copy|rename|trash|untrash|post|reply|forward|upload|respond|batch|edit|patch|put|insert|drop|run|execute|exec|start|stop|restart|approve|reject|assign|close|open|archive|merge|share|unshare|certify|uncertify|generate|import|export|sync|reset|enable|disable|invite|kick|ban|pay|buy|order|cancel|schedule|crear|editar|borrar|eliminar|actualizar|modificar|escribir|enviar|mandar|responder|asignar|mover|copiar|renombrar|cambiar|fijar|anadir|quitar|importar|exportar|generar|aplicar|cancelar|resolver|solicitar|pedir|comentar|marcar|fusionar|reabrir|convertir|guardar|subir|dar|revocar|activar|desactivar|vincular|desvincular|enlazar|proponer|recoger|sustituir|ejecutar|cerrar|abrir|archivar|compartir|programar|pagar|comprar|invitar|ordenar|registrar|alta|baja|restaurar|valorar|etiquetar|corregir|sincronizar|aprobar|rechazar)([_-]|$)/i;
     const looksRead = (t) => !t.destructive && (t.read_only || (LOOKS_READ.test(t.name) && !LOOKS_WRITE.test(t.name)));
+    // Quién usa una integración: no hay permisos por agente. Activa = la usan todos los agentes en sus tareas y el IT Manager
+    // en el chat; solo la acota que una persona limite sus credenciales a ciertos agentes.
+    const team = () => TM.state.agents.filter((a) => !a.retired_at && a.kind !== 'sub' && a.id !== 'it-manager');
+    function whoUses(c) {
+      const a = c.access || {};
+      if (!a.usable) return { kind: 'none', text: 'Nadie la usa: ' + String(a.reason || 'no está lista').replace(/^./, (x) => x.toLowerCase()) + '.' };
+      const where = a.project_id ? ' (solo en ' + TM.projectName(a.project_id) + ')' : '';
+      const what = plural(a.consult, 'consulta', 'consultas') + ' por su cuenta' + (a.change ? ' · ' + plural(a.change, 'cambio', 'cambios') + (auto() ? ' sin pedir aprobación' : ' con tu aprobación') : '');
+      if (a.who === 'some') {
+        const names = (a.limited_to || []).map((id) => (TM.agent(id) || {}).name || id);
+        return { kind: 'some', text: 'Solo ' + (names.length ? names.join(', ') : 'nadie') + where + ': sus credenciales están limitadas a esos agentes. ' + what + '.' };
+      }
+      const n = team().length;
+      return { kind: 'all', text: 'La usa todo el equipo' + where + ': ' + plural(n, 'agente', 'agentes') + ' y el IT Manager. ' + what + '.' };
+    }
+    // Lo que pasará al activarla: las herramientas que nadie ha clasificado y siguen en «No usar» pasan a lo recomendado.
+    async function enable(c, next) {
+      if (next) {
+        const pending = c.tools.filter((t) => t.policy === 'off' && !t.decided);
+        const reads = pending.filter(looksRead), guessed = reads.filter((t) => !t.read_only);
+        const kept = c.tools.filter((t) => t.policy === 'off' && t.decided).length;
+        const used = c.tools.filter((t) => t.policy !== 'off').length;
+        const lines = ['La usará todo el equipo: ' + plural(team().length, 'agente', 'agentes') + ' en sus tareas y el IT Manager en el chat.'];
+        if (pending.length) {
+          lines.push('· ' + plural(reads.length, 'herramienta', 'herramientas') + ' de consulta: las usan solos.',
+            '· ' + plural(pending.length - reads.length, 'herramienta', 'herramientas') + ' de cambio: ' + (auto() ? 'ahora mismo las hacen solos (tienes encendidos los cambios sin aprobación).' : 'piden tu aprobación antes de hacer nada.'));
+        }
+        if (used) lines.push('· ' + plural(used, 'herramienta ya clasificada se', 'herramientas ya clasificadas se') + ' queda' + (used === 1 ? '' : 'n') + ' como está' + (used === 1 ? '' : 'n') + '.');
+        if (kept) lines.push('· ' + plural(kept, 'herramienta', 'herramientas') + ' que pusiste en «No usar» siguen sin usarse.');
+        if (guessed.length) lines.push(plural(guessed.length, 'consulta no declara', 'consultas no declaran') + ' ser de solo lectura; se deduce de su nombre:', toolNames(guessed.map((t) => t.name)));
+        if (!(await confirmList('¿Activar «' + c.name + '»?', lines, { ok: 'Activar', wide: guessed.length > 0 }))) { await reload(true); return; }
+      }
+      const r = await api('mcp/' + c.id + '/enable', { method: 'POST', body: { enabled: next } });
+      const a = r.access || {};
+      TM.toast(c.name + (next ? (a.usable ? ' activada: la usa todo el equipo (' + plural(a.consult, 'consulta', 'consultas') + ', ' + plural(a.change, 'cambio', 'cambios') + ')' : ' activada, pero ' + String(a.reason || '').toLowerCase()) : ' desactivada'), { kind: next && !a.usable ? 'bad' : 'ok', ms: 7000 });
+      await reload(true);
+    }
     const TAB_IN = { credenciales: 'secrets', herramientas: 'tools', detalles: 'details' };
     const TAB_OUT = { secrets: 'credenciales', tools: 'herramientas', details: 'detalles' };
     const IMP = { open: 'Abierta', accepted: 'Aceptada', rejected: 'Rechazada', done: 'Hecha' };
@@ -55,6 +92,7 @@ TM.view('integraciones', {
       if (c.auth_error) return { label: 'Credencial rechazada', kind: 'bad', next: 'Su sistema rechazó la credencial al usar «' + c.auth_error.tool + '»' + (c.auth_error.detail ? ': ' + c.auth_error.detail : '') + '. Pega una nueva.', act: 'secrets' };
       if (missing.length) return { label: 'Falta credencial', kind: 'warn', next: 'Falta ' + missing.map((n) => n.label).join(', ') + '.', act: 'secrets' };
       if (failed) return { label: 'No arranca', kind: 'bad', next: 'No arrancó: ' + c.last_discovery.error, act: 'details' };
+      if (c.stale_tools) return { label: 'Revisar herramientas', kind: 'warn', next: 'Guardaste una credencial después de listar sus herramientas: con ella puede ofrecer otras. Vuelve a listarlas.', act: 'discover' };
       if (!c.native && !c.pinned) return { label: 'Sin revisar', kind: 'warn', next: 'Lista sus herramientas para revisarla.', act: 'discover' };
       if (!c.enabled) return { label: 'Inactiva', kind: '', next: c.tools.length ? '' : 'Lista sus herramientas para revisarla.', act: null };
       if (!used) return { label: 'Activa', kind: 'warn', next: 'No usa ninguna herramienta: elige cuáles puede usar el equipo.', act: 'tools' };
@@ -214,11 +252,8 @@ TM.view('integraciones', {
       const pick = h('input', { type: 'checkbox', class: 'mcp-pick', 'aria-label': 'Seleccionar ' + c.name, onclick: stop });
       pick.checked = picked.has(c.id);
       pick.onchange = () => { if (pick.checked) picked.add(c.id); else picked.delete(c.id); paintBulk(); };
-      const sw = ui.toggle(c.enabled, async (next) => {
-        await api('mcp/' + c.id + '/enable', { method: 'POST', body: { enabled: next } });
-        TM.toast(c.name + (next ? ' activada' : ' desactivada'), { kind: 'ok' });
-        await reload();
-      }, { title: !c.enabled && !c.pinned ? 'Primero lista sus herramientas para revisarla' : c.enabled ? 'Desactivar' : 'Activar', disabled: !c.enabled && !c.pinned });
+      const sw = ui.toggle(c.enabled, (next) => enable(c, next), { title: !c.enabled && !c.pinned ? 'Primero lista sus herramientas para revisarla' : c.enabled ? 'Desactivar' : 'Activar: la usará todo el equipo', disabled: !c.enabled && !c.pinned });
+      const who = whoUses(c);
       const next = st.next ? h('div', { class: 'mcp-next ' + st.kind }, h('span', { class: 'ellipsis' }, st.next),
         st.act ? ui.btn(NEXT_BTN[st.act], { small: true, ghost: true, onclick: (e) => { stop(e); return st.act === 'discover' ? discover(c, true) : openIntegration(c.id, st.act); } }) : null) : null;
       return h('div', { class: 'card mcp-row' + (c.enabled ? '' : ' off'), role: 'button', tabindex: '0', title: 'Abrir ' + c.name,
@@ -230,6 +265,7 @@ TM.view('integraciones', {
           h('div', { class: 'row', style: 'gap:8px' }, h('b', { class: 'ellipsis' }, c.name), ui.badge(st.label, st.kind, { dot: true }),
             c.native ? ui.badge('Cuenta de Claude', 'vio') : null, c.scope !== 'shared' ? ui.badge('Solo un proyecto') : null),
           h('div', { class: 'muted small ellipsis' }, c.native ? 'La usa Claude Code con tu cuenta' : c.description || c.slug),
+          c.enabled ? h('div', { class: 'small ellipsis mcp-who ' + who.kind, title: who.text, style: 'margin-top:3px;color:' + (who.kind === 'none' ? 'var(--warn)' : who.kind === 'some' ? 'var(--tx2)' : 'var(--ok)') }, icon(who.kind === 'none' ? 'x' : 'users', 13), ' ', who.text) : null,
           next),
         h('div', { class: 'mcp-meter', title: used + ' de ' + n + ' herramientas en uso' },
           h('div', { class: 'small muted' }, n ? used + ' de ' + n + ' en uso' : 'Sin herramientas'), ui.bar(n ? used / n : 0, st.kind === 'ok' ? 'var(--ok)' : null)),
@@ -263,7 +299,7 @@ TM.view('integraciones', {
           '· ' + plural(reads.length, 'herramienta', 'herramientas') + ' como «Consulta»: los agentes las usan solos.',
           '· ' + plural(pending.length - reads.length, 'herramienta', 'herramientas') + ' como «Cambio»: piden tu aprobación antes de hacer nada' + (auto() ? ' (ahora mismo no la piden: tienes encendidos los cambios sin aprobación)' : '') + '.',
         ];
-        if (action === 'activate') lines.push('· Lo que ya habías clasificado a mano se respeta.');
+        if (action === 'activate') lines.push('· Lo que ya habías clasificado a mano se respeta.', 'Las usará todo el equipo: ' + plural(team().length, 'agente', 'agentes') + ' en sus tareas y el IT Manager en el chat.');
         if (unlisted) lines.push('· ' + plural(unlisted, 'sin revisar: se arrancará', 'sin revisar: se arrancarán') + ' en este equipo para ver qué herramientas ofrecen.');
         if (guessed.length) lines.push(plural(guessed.length, 'consulta no declara', 'consultas no declaran') + ' ser de solo lectura; se deduce de su nombre:', toolNames(guessed.map((x) => x.t.name)));
         ok = await confirmList(action === 'activate' ? '¿Activar ' + names + '?' : '¿Aplicar lo recomendado?', lines, { ok: action === 'activate' ? 'Activar' : 'Aplicar', wide: guessed.length > 0 });
@@ -379,14 +415,14 @@ TM.view('integraciones', {
       if (!c) { b.replaceChildren(ui.empty('Esta integración ya no existe', null, { icon: 'plug' })); return; }
       const st = stateOf(c);
       const missing = c.needs.filter((n) => !n.stored).length;
-      const sw = ui.toggle(c.enabled, async (next) => {
-        await api('mcp/' + c.id + '/enable', { method: 'POST', body: { enabled: next } });
-        TM.toast(c.name + (next ? ' activada' : ' desactivada'), { kind: 'ok' });
-        await reload(true);
-      }, { disabled: !c.enabled && !c.pinned, title: !c.enabled && !c.pinned ? 'Primero lista sus herramientas para revisarla' : null });
+      const sw = ui.toggle(c.enabled, (next) => enable(c, next), { disabled: !c.enabled && !c.pinned, title: !c.enabled && !c.pinned ? 'Primero lista sus herramientas para revisarla' : 'Activa: la usa todo el equipo' });
+      const who = whoUses(c);
       const summary = h('div', { class: 'card mcp-sum' },
         h('div', { class: 'row' }, ui.badge(st.label, st.kind, { dot: true }), c.scope !== 'shared' ? ui.badge('Solo un proyecto') : null, h('span', { class: 'grow' }),
           h('span', { class: 'muted small' }, c.enabled ? 'Activa' : 'Inactiva'), sw),
+        h('div', { class: 'row small', style: 'gap:6px;align-items:flex-start;color:' + (who.kind === 'none' ? 'var(--warn)' : who.kind === 'some' ? 'var(--tx2)' : 'var(--ok)') },
+          icon(who.kind === 'none' ? 'x' : 'users', 14),
+          h('span', null, c.enabled ? who.text : 'Al activarla la usará todo el equipo (los agentes en sus tareas y el IT Manager en el chat): las herramientas de consulta, solas; las de cambio, con tu aprobación.')),
         st.next ? h('div', { class: 'mcp-next ' + st.kind }, h('span', null, st.next),
           st.act && st.act !== dr.tab ? ui.btn(NEXT_BTN[st.act], { small: true, ghost: true, onclick: () => (st.act === 'discover' ? discover(c) : setTab(st.act)) }) : null) : null);
       const content = h('div', { class: 'col', style: 'gap:14px' });
@@ -440,7 +476,7 @@ TM.view('integraciones', {
           ui.btn('Lo recomendado', { small: true, title: 'Las de consulta las usan solos; el resto pide aprobación', onclick: () => preset('recommended') }),
           ui.btn('Todo con aprobación', { small: true, onclick: () => preset('approve') }),
           ui.btn('Ninguna', { small: true, ghost: true, onclick: () => preset('off') })),
-        h('div', { class: 'muted small' }, '«Consulta»: solo leen y los agentes las usan solos. «Cambio»: modifican algo y ' + (auto() ? 'ahora mismo las hacen solos (está encendido «cambios sin aprobación»).' : 'piden tu aprobación.') + ' Las que borran o destruyen siempre piden aprobación.'),
+        h('div', { class: 'muted small' }, '«Consulta»: solo leen y los agentes las usan solos. «Cambio»: modifican algo y ' + (auto() ? 'ahora mismo las hacen solos (está encendido «cambios sin aprobación»).' : 'piden tu aprobación.') + ' Las que borran o destruyen siempre piden aprobación. Lo que elijas aquí vale para todo el equipo (todos los agentes y el IT Manager). Al activar la integración, las que nadie ha clasificado pasan a lo recomendado; las que pongas en «No usar» se respetan.'),
         listBox);
       paintList2();
     }
@@ -483,9 +519,12 @@ TM.view('integraciones', {
         const save = ui.btn(n.stored ? 'Sustituir' : 'Guardar', { primary: !n.stored, disabled: !mcp.vault, onclick: async () => {
           if (!input.value) { input.focus(); return; }
           if (input.value.length < 6) throw new Error('Tiene que tener al menos 6 caracteres');
-          await api('mcp/' + c.id + '/secrets', { method: 'POST', body: { env: n.env, value: input.value } });
+          const r = await api('mcp/' + c.id + '/secrets', { method: 'POST', body: { env: n.env, value: input.value } });
           input.value = '';
-          TM.toast(n.stored ? 'Credencial sustituida' : 'Credencial guardada cifrada', { kind: 'ok' });
+          // Con la credencial nueva se vuelven a listar sus herramientas (algunas solo aparecen con ella).
+          const d = r && r.discovery;
+          TM.toast((n.stored ? 'Credencial sustituida' : 'Credencial guardada cifrada')
+            + (d ? (d.ok ? '. Herramientas actualizadas: ' + plural(d.tools, 'herramienta', 'herramientas') : '. No se pudieron volver a listar sus herramientas: ' + d.error) : ''), { kind: d && !d.ok ? 'bad' : 'ok', ms: d ? 8000 : undefined });
           await reload(true);
         } });
         input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save.click(); } });

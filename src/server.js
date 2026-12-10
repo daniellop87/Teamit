@@ -5,8 +5,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { dirname, join, normalize, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { contentType, webFile } from './webui.js';
 import { RunError, runTicket } from './runner.js';
 import {
   AuthError, ROLES, createLimiter, createSession, createUser, currentUser, destroySession, destroyUserSessions,
@@ -35,6 +35,7 @@ import { reviewsApi } from './api_reviews.js';
 import { chatApi } from './api_chat.js';
 import { mcpApi } from './api_mcp.js';
 import { browserApi } from './api_browser.js';
+import { voiceApi } from './api_voice.js';
 import { watchApi } from './api_watch.js';
 import { backupName, backupTo } from './backups.js';
 import { logEvent } from './events.js';
@@ -51,13 +52,8 @@ import {
 } from './improvements.js';
 import { ConnectorError, availableConnectors, publicConnector, validateConnector } from './connectors.js';
 
-const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const STATUSES = ['backlog', 'todo', 'in_progress', 'review', 'done', 'blocked'];
 const PRIORITIES = ['low', 'medium', 'high', 'urgent'];
-const MIME = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png',
-  '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json',
-};
 const VERSION = appVersion();
 
 class HttpError extends Error {
@@ -74,7 +70,7 @@ const SECURITY_HEADERS = {
   'x-frame-options': 'DENY',
   'referrer-policy': 'no-referrer',
   'content-security-policy':
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data: blob: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 };
 
 function send(res, status, body, headers = {}) {
@@ -195,6 +191,8 @@ export function createApp({
       if (t) destroySession(db, t);
       return send(res, 200, { ok: true }, { 'set-cookie': cookieHeader('', { secure: secureCookie, clear: true }) });
     }
+    // Para la pantalla del navegador: ¿hay sesión? Sin 401, así la pantalla de entrada no deja un error en la consola.
+    if (sub === 'session' && req.method === 'GET') return send(res, 200, { user: user ? publicUser(user) : null });
     if (sub === 'me' && req.method === 'GET') {
       if (!user) throw new HttpError(401, 'No has iniciado sesión');
       const acc = makeAccess(db, user);
@@ -331,6 +329,7 @@ export function createApp({
       if (await reviewsApi({ db, runtime, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await mcpApi({ db, vault, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await browserApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      if (await voiceApi({ db, vault, req, res, url, user, parts, env: process.env, fetch: fetchImpl ?? globalThis.fetch, h: helpers })) return undefined;
       if (await watchApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await chatApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
@@ -825,15 +824,14 @@ export function createApp({
   }
 
   async function staticFile(req, res, url) {
-    const rel = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
-    const file = normalize(join(PUBLIC_DIR, rel));
-    if (file !== PUBLIC_DIR && !file.startsWith(PUBLIC_DIR + sep)) throw new HttpError(403, 'Prohibido');
+    // La aplicación (desktop/ui) y los iconos: ver webui.js.
+    const file = webFile(url.pathname);
+    if (!file) throw new HttpError(404, 'No encontrado');
     try {
       const data = await readFile(file);
-      const ext = file.slice(file.lastIndexOf('.'));
       // no-cache: el navegador puede guardarla, pero pregunta antes de usarla. Sin esto, la ventana de Teamit seguía
       // enseñando la pantalla de la versión anterior después de actualizar.
-      res.writeHead(200, { 'content-type': MIME[ext] ?? 'application/octet-stream', 'cache-control': 'no-cache', ...SECURITY_HEADERS });
+      res.writeHead(200, { 'content-type': contentType(file), 'cache-control': 'no-cache', ...SECURITY_HEADERS });
       res.end(data);
     } catch {
       throw new HttpError(404, 'No encontrado');
@@ -868,7 +866,8 @@ export function createApp({
         const out = await api(req, res, url, user);
         // Auditoria generica de todo cambio hecho por una persona (sin cuerpos: nunca contrasenas ni secretos).
         const [resource, rid] = url.pathname.split('/').filter(Boolean).slice(1);
-        if (user && req.method !== 'GET' && resource !== 'auth' && res.statusCode < 400) {
+        // La voz lleva su propio registro (con duración y tamaño, sin audio ni texto): no se repite aquí ni avisa a los paneles.
+        if (user && req.method !== 'GET' && resource !== 'auth' && resource !== 'voice' && res.statusCode < 400) {
           logEvent(db, { actor: `user:${user.username}`, type: `${resource}.${req.method.toLowerCase()}`, entity_type: resource, entity_id: rid ?? res.auditEntity ?? null });
           events.emit('event', { type: 'changed', resource, id: rid ?? res.auditEntity ?? null });
         }

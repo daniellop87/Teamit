@@ -1,7 +1,7 @@
 import {
   WATCH_TEMPLATES, WatchError, acceptItem, backfillBriefs, countNew, createWatch, deleteWatch, dismissItem, listItems, listWatches, recentReminders, runWatchNow, snoozeItem, updateWatch,
 } from './watch.js';
-import { ActionError, applyAction, dismissAction, listActions } from './connector_actions.js';
+import { ActionError, applyAction, dismissAction, listActions, redirectAction } from './connector_actions.js';
 import { usableConnectors } from './mcp/registry.js';
 
 /**
@@ -22,6 +22,12 @@ export async function watchApi({ db, runtime, vault, settings, worker = null, re
       }
       if (id && req.method === 'POST' && (sub === 'apply' || sub === 'dismiss')) {
         send(200, sub === 'apply' ? await applyAction(db, vault, id, user, access) : dismissAction(db, id, user, access));
+        return true;
+      }
+      // «Pedir otra cosa»: { text } con lo que la persona quiere en su lugar. Vuelve al agente que lo propuso.
+      if (id && req.method === 'POST' && sub === 'redirect') {
+        const body = await h.readJson(req);
+        send(200, redirectAction(db, id, user, access, body.text, { worker }));
         return true;
       }
       return false;

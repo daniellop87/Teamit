@@ -1,7 +1,7 @@
 // Hoy: de un vistazo, lo que te espera, lo que está en marcha, las próximas reuniones y el estado del proyecto.
 // Es la pantalla de referencia del estilo: cabecera, una barra para pedir, dos columnas y tarjetas sobrias.
 TM.view('hoy', {
-  title: 'Hoy', icon: 'home', order: 1,
+  title: 'Hoy', icon: 'home', order: 1, wide: true,
   async render(root, _param, ctx) {
     const { h, ui, api, state, icon } = TM;
     const p = TM.project();
@@ -33,10 +33,12 @@ TM.view('hoy', {
     const waiting = items.filter((i) => i.kind !== 'meeting' && i.severity !== 'info');
     const review = items.filter((i) => i.kind !== 'meeting' && i.severity === 'info');
 
-    const waitCol = h('div', { class: 'ix' });
+    const waitCol = h('div', { class: 'ix ix-grid' });
     if (!waiting.length) waitCol.append(ui.card({ body: ui.empty('Nada te espera', 'Cuando el equipo necesite algo de ti, aparecerá aquí y te levantará la mano.', { icon: 'check' }) }));
-    for (const it of waiting.slice(0, 6)) waitCol.append(h('div', { class: 'card item-card' }, Inbox.render(it, { view: () => TM.go('bandeja'), onDone: (label) => TM.done(label || 'Hecho') })));
-    if (waiting.length > 6) waitCol.append(ui.btn('Ver las ' + waiting.length, { ghost: true, onclick: () => TM.go('bandeja') }));
+    // El título abre el detalle: el aviso en la Bandeja o la tarea en el tablero.
+    const openOf = (it) => (it.kind === 'notice' || it.kind === 'meeting' ? () => TM.go('bandeja', it.id) : it.ticket_id ? () => TM.go('tablero', it.ticket_id) : null);
+    for (const it of waiting.slice(0, 8)) waitCol.append(h('div', { class: 'card item-card' + (it.severity === 'urgent' ? ' inbox-v-urgent' : '') }, Inbox.render(it, { compact: true, view: () => TM.go('bandeja'), open: openOf(it), onDone: (label) => TM.done(label || 'Hecho') })));
+    if (waiting.length > 8) waitCol.append(ui.btn('Ver las ' + waiting.length, { ghost: true, onclick: () => TM.go('bandeja') }));
 
     const right = h('div', { class: 'col', style: 'gap:14px' });
     if (meetings.length) {

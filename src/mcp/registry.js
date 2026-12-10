@@ -126,7 +126,7 @@ export function getMcp(db, id) {
 
 export const toolsOf = (db, connectorId) =>
   db.prepare('SELECT * FROM mcp_tools WHERE connector_id = ? ORDER BY name').all(connectorId)
-    .map((t) => ({ ...t, read_only: !!t.read_only, destructive: !!t.destructive, input_schema: JSON.parse(t.input_schema) }));
+    .map((t) => ({ ...t, read_only: !!t.read_only, destructive: !!t.destructive, decided: !!t.decided, input_schema: JSON.parse(t.input_schema) }));
 
 /** ¿Lo que hay guardado es lo mismo que se revisó? Sin revisión previa, tampoco. */
 export function isPinned(connector) {
@@ -231,10 +231,10 @@ export async function discoverTools(db, vault, connectorId, { timeoutMs = 30_000
   const before = new Map(toolsOf(db, connectorId).map((t) => [t.name, t]));
   const changed = [];
   const upsert = db.prepare(
-    `INSERT INTO mcp_tools (connector_id, name, description, read_only, destructive, input_schema, policy, discovered_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO mcp_tools (connector_id, name, description, read_only, destructive, input_schema, policy, decided, discovered_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (connector_id, name) DO UPDATE SET description = excluded.description, read_only = excluded.read_only,
-       destructive = excluded.destructive, input_schema = excluded.input_schema, policy = excluded.policy, discovered_at = excluded.discovered_at`,
+       destructive = excluded.destructive, input_schema = excluded.input_schema, policy = excluded.policy, decided = excluded.decided, discovered_at = excluded.discovered_at`,
   );
   const now = Date.now();
   db.exec('BEGIN');
@@ -251,13 +251,15 @@ export async function discoverTools(db, vault, connectorId, { timeoutMs = 30_000
       const schema = JSON.stringify(t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : {}).slice(0, 20_000);
       const old = before.get(name);
       let policy = old ? old.policy : (readOnly ? 'allow' : 'off');
+      let decided = old ? (old.decided ? 1 : 0) : 0;
       if (old && policy !== 'off') {
-        // Una herramienta que cambia de descripción, de parámetros o de naturaleza vuelve a revisarse (nunca se hereda la confianza).
+        // Una herramienta que cambia de descripción, de parámetros o de naturaleza vuelve a revisarse (nunca se hereda la confianza):
+        // queda en «No usar» como decisión tomada, para que activar el conector no la vuelva a poner en uso sin que nadie la mire.
         const same = old.description === description && JSON.stringify(old.input_schema) === schema && old.read_only === !!readOnly && old.destructive === !!destructive;
-        if (!same) { policy = 'off'; changed.push(name); }
-        if (policy === 'allow' && destructive) policy = 'off';
+        if (!same) { policy = 'off'; decided = 1; changed.push(name); }
+        if (policy === 'allow' && destructive) { policy = 'off'; decided = 1; }
       }
-      upsert.run(connectorId, name, description, readOnly, destructive, schema, policy, now);
+      upsert.run(connectorId, name, description, readOnly, destructive, schema, policy, decided, now);
     }
     db.prepare(`DELETE FROM mcp_tools WHERE connector_id = ? AND name NOT IN (${[...names].map(() => '?').join(',') || "''"})`).run(connectorId, ...names);
     patchMcp(db, connectorId, (m) => ({
@@ -269,7 +271,9 @@ export async function discoverTools(db, vault, connectorId, { timeoutMs = 30_000
     throw err;
   }
   logEvent(db, { actor, type: 'mcp_discovered', entity_type: 'connector', entity_id: connectorId, project_id: connector.project_id, detail: { tools: found.length, changed } });
-  return { tools: toolsOf(db, connectorId), changed };
+  // Si ya está activo, las herramientas nuevas entran con lo recomendado: activar un conector es darle acceso a todo el equipo.
+  const defaults = getMcp(db, connectorId).enabled ? applyDefaults(db, connectorId, { actor }) : null;
+  return { tools: toolsOf(db, connectorId), changed, ...(defaults ? { defaults } : {}) };
 }
 
 export function setToolPolicy(db, connectorId, toolName, policy, { confirm = false, actor = 'system' } = {}) {
@@ -281,7 +285,7 @@ export function setToolPolicy(db, connectorId, toolName, policy, { confirm = fal
   if (policy === 'allow' && !tool.read_only && !confirm) {
     throw new McpConfigError('Esta herramienta no declara ser de solo lectura. Si estás seguro de que solo consulta, confírmalo (confirm: true).', 409);
   }
-  db.prepare('UPDATE mcp_tools SET policy = ? WHERE connector_id = ? AND name = ?').run(policy, connectorId, toolName);
+  db.prepare('UPDATE mcp_tools SET policy = ?, decided = 1 WHERE connector_id = ? AND name = ?').run(policy, connectorId, toolName);
   logEvent(db, { actor, type: 'mcp_policy', entity_type: 'connector', entity_id: connectorId, project_id: connector.project_id, detail: { tool: toolName, policy } });
   return toolsOf(db, connectorId).find((t) => t.name === toolName);
 }
@@ -294,6 +298,8 @@ export function setMcpEnabled(db, connectorId, enabled, actor = 'system') {
   }
   db.prepare('UPDATE connectors SET enabled = ? WHERE id = ?').run(enabled ? 1 : 0, connectorId);
   logEvent(db, { actor, type: enabled ? 'mcp_enabled' : 'mcp_disabled', entity_type: 'connector', entity_id: connectorId, project_id: connector.project_id });
+  // Activar = que todo el equipo la use: lo que nadie ha clasificado y sigue en «No usar» pasa a lo recomendado.
+  if (enabled) applyDefaults(db, connectorId, { actor });
   return getMcp(db, connectorId);
 }
 
@@ -301,8 +307,9 @@ export function setMcpEnabled(db, connectorId, enabled, actor = 'system') {
 
 // Verbos que, en el nombre de una herramienta, indican que solo consulta o que cambia algo. Solo sirve para proponer una
 // clasificación de partida a quien administra: ante la duda (ningún verbo, o los dos), la herramienta se trata como cambio.
-const READ_VERB = /(^|[_-])(search|list|get|read|find|fetch|query|view|show|lookup|describe|count|check|availability|status|whoami)([_-]|$)/i;
-const WRITE_VERB = /(^|[_-])(create|update|delete|remove|send|write|set|add|modify|move|copy|rename|trash|untrash|post|reply|forward|upload|respond|batch|edit|patch|put|insert|drop|run|execute|exec|start|stop|restart|approve|reject|assign|close|open|archive|merge|share|unshare|certify|uncertify|generate|import|export|sync|reset|enable|disable|invite|kick|ban|pay|buy|order|cancel|schedule)([_-]|$)/i;
+// También en español: muchos conectores propios (Gestión, el Diseñador…) nombran así sus herramientas (listar_, ver_, leer_…).
+const READ_VERB = /(^|[_-])(search|list|get|read|find|fetch|query|view|show|lookup|describe|count|check|availability|status|whoami|buscar|listar|ver|leer|consultar|obtener|mostrar|describir|contar|comprobar|estado|quien)([_-]|$)/i;
+const WRITE_VERB = /(^|[_-])(create|update|delete|remove|send|write|set|add|modify|move|copy|rename|trash|untrash|post|reply|forward|upload|respond|batch|edit|patch|put|insert|drop|run|execute|exec|start|stop|restart|approve|reject|assign|close|open|archive|merge|share|unshare|certify|uncertify|generate|import|export|sync|reset|enable|disable|invite|kick|ban|pay|buy|order|cancel|schedule|crear|editar|borrar|eliminar|actualizar|modificar|escribir|enviar|mandar|responder|asignar|mover|copiar|renombrar|cambiar|fijar|anadir|quitar|importar|exportar|generar|aplicar|cancelar|resolver|solicitar|pedir|comentar|marcar|fusionar|reabrir|convertir|guardar|subir|dar|revocar|activar|desactivar|vincular|desvincular|enlazar|proponer|recoger|sustituir|ejecutar|cerrar|abrir|archivar|compartir|programar|pagar|comprar|invitar|ordenar|registrar|alta|baja|restaurar|valorar|etiquetar|corregir|sincronizar|aprobar|rechazar)([_-]|$)/i;
 
 /** ¿Se puede dejar esta herramienta como «consulta» sin preguntar más? Lo que declara el conector manda sobre el nombre. */
 export function looksReadOnly(tool) {
@@ -321,14 +328,126 @@ export function setAllToolPolicies(db, connectorId, preset, { onlyOff = false, a
   const connector = getMcp(db, connectorId);
   if (!PRESETS.includes(preset)) throw new McpConfigError('preset debe ser recommended, approve u off', 400);
   const out = { allow: 0, approve: 0, off: 0, changed: 0 };
-  const update = db.prepare('UPDATE mcp_tools SET policy = ? WHERE connector_id = ? AND name = ?');
+  const update = db.prepare('UPDATE mcp_tools SET policy = ?, decided = 1 WHERE connector_id = ? AND name = ?');
   for (const t of toolsOf(db, connectorId)) {
     const policy = onlyOff && t.policy !== 'off' ? t.policy : preset === 'recommended' ? recommendedPolicy(t) : preset;
-    if (policy !== t.policy) { update.run(policy, connectorId, t.name); out.changed += 1; }
+    if (policy !== t.policy) out.changed += 1;
+    // Lo aplica una persona: queda como decidido (también un «No usar» que ya estaba, si lo elige ahora a propósito).
+    if (policy !== t.policy || !t.decided) update.run(policy, connectorId, t.name);
     out[policy] += 1;
   }
   if (out.changed) logEvent(db, { actor, type: 'mcp_policy_bulk', entity_type: 'connector', entity_id: connectorId, project_id: connector.project_id, detail: { preset, only_off: onlyOff, ...out } });
   return out;
+}
+
+/**
+ * Lo que vale por defecto al activar un conector: TODO el equipo (cada agente y el IT Manager) usa sus herramientas con lo
+ * recomendado. Solo toca las que siguen en «No usar» y nadie ha clasificado (decided = 0): lo que una persona eligió, o lo que
+ * Teamit apagó para que se vuelva a revisar, se respeta. Las de cambio quedan «con aprobación»; nunca se usan solas.
+ * `skip`: nombres que no se tocan. Devuelve { allow, approve, names }.
+ */
+export function applyDefaults(db, connectorId, { actor = 'system', skip = [] } = {}) {
+  const connector = getMcp(db, connectorId);
+  const out = { allow: 0, approve: 0, names: [] };
+  const update = db.prepare("UPDATE mcp_tools SET policy = ? WHERE connector_id = ? AND name = ? AND policy = 'off' AND decided = 0");
+  for (const t of toolsOf(db, connectorId)) {
+    if (t.policy !== 'off' || t.decided || skip.includes(t.name)) continue;
+    const policy = recommendedPolicy(t);
+    update.run(policy, connectorId, t.name);
+    out[policy] += 1;
+    out.names.push(t.name);
+  }
+  if (out.names.length) {
+    logEvent(db, { actor, type: 'mcp_policy_default', entity_type: 'connector', entity_id: connectorId, project_id: connector.project_id, detail: { allow: out.allow, approve: out.approve, tools: out.names.slice(0, 50) } });
+  }
+  return out;
+}
+
+/**
+ * Al arrancar (corrección de una vez, idempotente): los conectores que ya estaban activos reciben lo que vale por defecto en
+ * las herramientas que nadie ha clasificado. Antes, activar un conector no las tocaba y se quedaban todas en «No usar», así
+ * que ningún agente podía usarlo. Las que Teamit apagó en la última revisión por haber cambiado no se tocan.
+ */
+export function fillDefaults(db, actor = 'system:arranque') {
+  const out = [];
+  for (const c of listMcp(db)) {
+    if (!c.enabled || !(isNative(c) || isPinned(c))) continue;
+    const changed = Array.isArray(mcpOf(c).last_discovery?.changed) ? mcpOf(c).last_discovery.changed : [];
+    const r = applyDefaults(db, c.id, { actor, skip: changed });
+    if (r.names.length) out.push({ id: c.id, name: c.name, allow: r.allow, approve: r.approve });
+  }
+  return out;
+}
+
+/** ¿Se guardó alguna credencial del conector después de listar sus herramientas? (Con otra credencial puede ofrecer otras.) */
+export function credentialsNewer(connector, bound = []) {
+  if (isNative(connector)) return false;
+  const ld = mcpOf(connector).last_discovery;
+  if (!ld?.ok || !ld.at) return false;
+  return bound.some((s) => s.connector_id === connector.id && s.enabled !== false && Number(s.updated_at ?? s.created_at ?? 0) > ld.at);
+}
+
+/**
+ * Al arrancar, en segundo plano: los conectores activos cuya credencial se guardó después de listar sus herramientas se
+ * vuelven a listar. Algunos (p. ej. el Diseñador de Migración IT) sin credencial solo ofrecen una herramienta de estado, y
+ * el equipo se quedaba sin las demás. Solo los ya revisados y con el mismo comando (la huella): no se ejecuta nada nuevo.
+ */
+export async function refreshStale(db, vault, { discover = discoverTools, actor = 'system:arranque' } = {}) {
+  if (!vault || !mcpEnabled()) return [];
+  const bound = vault.list();
+  const out = [];
+  for (const c of listMcp(db)) {
+    if (!c.enabled || isNative(c) || !isPinned(c) || !credentialsNewer(c, bound)) continue;
+    try {
+      const r = await discover(db, vault, c.id, { actor });
+      out.push({ id: c.id, name: c.name, ok: true, tools: r.tools.length });
+    } catch (err) {
+      out.push({ id: c.id, name: c.name, ok: false, error: String(err.message).slice(0, 200) });
+    }
+  }
+  return out;
+}
+
+const RANK = { off: 0, approve: 1, allow: 2 };
+
+/**
+ * Dar acceso al equipo a un conector (lo propone el IT Manager y lo aprueba un administrador). Nunca quita acceso:
+ *  - si no está revisado, o se guardó una credencial después de revisarlo, vuelve a listar sus herramientas;
+ *  - `tools` = 'todas': todas las que estén en «No usar» pasan a lo recomendado (también las que alguien apagó);
+ *    una lista: solo esas, y como mínimo a lo recomendado (una de cambio sigue pidiendo aprobación);
+ *  - lo activa (y con ello lo que nadie clasificó pasa a lo recomendado).
+ * Las destructivas nunca quedan como consulta. Devuelve { enabled, allow, approve, changed, discovered }.
+ */
+export async function grantAccess(db, vault, connectorId, { tools = 'todas', actor = 'system', discover = discoverTools } = {}) {
+  let c = getMcp(db, connectorId);
+  let discovered = false;
+  if (!isNative(c) && (!isPinned(c) || credentialsNewer(c, vault ? vault.list() : []))) {
+    await discover(db, vault, c.id, { actor });
+    discovered = true;
+    c = getMcp(db, connectorId);
+  }
+  const all = toolsOf(db, c.id);
+  const wanted = tools === 'todas' ? all.filter((t) => t.policy === 'off') : all.filter((t) => tools.includes(t.name));
+  if (tools !== 'todas') {
+    const missing = tools.filter((n) => !all.some((t) => t.name === n));
+    if (missing.length) throw new McpConfigError(`El conector no tiene ${missing.length === 1 ? 'la herramienta' : 'las herramientas'} ${missing.map((n) => `«${n}»`).join(', ')}`, 409);
+  }
+  const changed = [];
+  const update = db.prepare('UPDATE mcp_tools SET policy = ?, decided = 1 WHERE connector_id = ? AND name = ?');
+  for (const t of wanted) {
+    const rec = recommendedPolicy(t);
+    if (RANK[rec] <= RANK[t.policy]) continue;
+    update.run(rec, c.id, t.name);
+    changed.push({ name: t.name, policy: rec });
+  }
+  if (!c.enabled) setMcpEnabled(db, c.id, true, actor);
+  const now = toolsOf(db, c.id);
+  const result = {
+    enabled: true, discovered, changed,
+    allow: now.filter((t) => t.policy === 'allow').length, approve: now.filter((t) => t.policy === 'approve').length, off: now.filter((t) => t.policy === 'off').length,
+  };
+  logEvent(db, { actor, type: 'mcp_access_granted', entity_type: 'connector', entity_id: c.id, project_id: c.project_id, detail: { tools: tools === 'todas' ? 'todas' : tools.slice(0, 50), changed: changed.length, discovered } });
+  return result;
 }
 
 /**
@@ -414,6 +533,8 @@ export function syncNative(db, found, actor = 'system') {
     throw err;
   }
   logEvent(db, { actor, type: 'mcp_account_synced', entity_type: 'connector', entity_id: null, detail: { servers: found.servers.length, added: out.added } });
+  // Las herramientas nuevas de un conector que ya está activo entran con lo recomendado, como al activarlo.
+  for (const c of listMcp(db).filter((x) => isNative(x) && x.enabled)) applyDefaults(db, c.id, { actor });
   return out;
 }
 
@@ -512,18 +633,47 @@ export function createMcpPool({ db, vault, projectId, mode, hostEnv, timeoutMs =
 
 // ------------------------------------------------------------------ para el panel
 
+/**
+ * Quién puede usar un conector y cómo, dicho para el panel. No hay permisos por agente: un conector activo del proyecto lo
+ * usan todos (cada agente en sus tickets y el IT Manager en el chat). Lo único que lo limita a algunos agentes es que TODAS
+ * sus credenciales del Vault estén limitadas a ciertos agentes (entonces solo esos la reciben).
+ */
+export function accessOf(connector, tools, bound = []) {
+  const usable = tools.filter((t) => t.policy !== 'off');
+  const consult = usable.filter((t) => t.policy === 'allow').length;
+  const change = usable.length - consult;
+  const live = bound.filter((s) => s.enabled !== false);
+  const restricted = live.length > 0 && live.every((s) => Array.isArray(s.agent_ids) && s.agent_ids.length);
+  const limitedTo = restricted ? [...new Set(live.flatMap((s) => s.agent_ids))] : null;
+  let reason = '';
+  if (!mcpEnabled()) reason = 'Las integraciones están desactivadas en este servidor';
+  else if (!connector.enabled) reason = 'Está inactiva';
+  else if (!isNative(connector) && !isPinned(connector)) reason = 'Su comando cambió desde la última revisión';
+  else if (!usable.length) reason = tools.length ? 'Todas sus herramientas están en «No usar»' : 'No ofrece herramientas';
+  return {
+    usable: !reason, reason, consult, change,
+    who: reason ? 'none' : limitedTo ? 'some' : 'all',
+    limited_to: limitedTo,
+    project_id: connector.scope === 'project' ? connector.project_id : null,
+  };
+}
+
 export function publicMcp(db, connector, vault = null) {
   const m = mcpOf(connector);
   const bound = vault ? vault.list().filter((s) => s.connector_id === connector.id) : [];
   const stored = new Set(bound.flatMap((s) => s.env.map((e) => e.env)));
+  const tools = toolsOf(db, connector.id);
   return {
+    access: accessOf(connector, tools, bound),
+    // Se guardó una credencial después de listar sus herramientas: con ella puede ofrecer otras (hay que volver a listarlas).
+    stale_tools: credentialsNewer(connector, bound),
     id: connector.id, name: connector.name, slug: m.slug, description: m.description ?? '', source: m.source, scope: connector.scope,
     project_id: connector.project_id, enabled: !!connector.enabled, pinned: isNative(connector) || isPinned(connector),
     native: isNative(connector), server: m.server ?? null,
     command: m.command ?? '', args: m.args ?? [], env: m.env ?? {}, cwd: m.cwd ?? null,
     needs: (m.needs ?? []).map((n) => ({ ...n, stored: stored.has(n.env) })),
     secrets: bound.map((s) => ({ name: s.name, level: s.level, enabled: s.enabled, env: s.env.map((e) => e.env) })),
-    last_discovery: m.last_discovery ?? null, auth_error: m.auth_error ?? null, web_links: m.web_links ?? {}, tools: toolsOf(db, connector.id),
+    last_discovery: m.last_discovery ?? null, auth_error: m.auth_error ?? null, web_links: m.web_links ?? {}, tools,
   };
 }
 

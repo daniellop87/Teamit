@@ -44,8 +44,9 @@ async function loginsFor({ vault, projectId, agentId, mode, runId, ticketId }) {
  * Lo que necesita Claude Code para darle el navegador a un agente en una ejecución de ticket. null si el proyecto no lo
  * tiene encendido. Si está encendido pero no se puede usar (sin Edge ni Chrome), devuelve { unavailable } para avisar.
  */
-export async function browserForRun({ db, vault = null, project, projectId, agent, runId, ticketId = null, env = process.env }) {
-  const mode = browserMode(project);
+export async function browserForRun({ db, vault = null, project, projectId, agent, runId, ticketId = null, env = process.env, readOnly = false }) {
+  // readOnly: la ejecución solo puede proponer («Pedir otra cosa»): aunque el proyecto deje actuar en webs, ahora solo mira.
+  const mode = readOnly && browserMode(project) === 'write' ? 'read' : browserMode(project);
   if (mode === 'off') return null;
   const executable = findBrowser(env);
   if (!executable) return { unavailable: 'No hay Edge ni Chrome en este equipo (o TEAMIT_BROWSER_PATH no existe): el navegador de los agentes no puede arrancar.' };

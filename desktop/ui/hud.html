@@ -15,6 +15,8 @@ html, body { margin: 0; background: transparent; color: #F7F6F3; overflow: hidde
 .mic .wave { display: none; gap: 2px; align-items: center; height: 14px; }
 .mic.rec { background: #EF4444; box-shadow: 0 0 0 0 rgba(239,68,68,.55); animation: pulseR 1.2s ease-out infinite; }
 .mic.rec svg { display: none; } .mic.rec .wave { display: flex; }
+.mic.live .wave i { animation: none; transition: height .06s linear; height: 4px; }
+.hint { font-size: 12.5px; color: #6B6862; }
 .wave i { width: 2.5px; border-radius: 2px; background: #fff; animation: bar .9s ease-in-out infinite; }
 .wave i:nth-child(2) { animation-delay: .15s } .wave i:nth-child(3) { animation-delay: .3s } .wave i:nth-child(4) { animation-delay: .45s }
 @keyframes bar { 0%,100% { height: 4px } 50% { height: 14px } }
@@ -66,6 +68,7 @@ button.b:disabled { opacity: .5; cursor: default; }
     <span><span class="k">Esc</span>cerrar</span>
   </div>
 </div>
+<script src="voice.js"></script>
 <script>
 const T = window.__TAURI__ && window.__TAURI__.core;
 const inv = (c, a) => (T ? T.invoke(c, a) : Promise.resolve());
@@ -149,12 +152,16 @@ async function conversation() {
 }
 
 /* ---------- Voz ---------- */
-// Dictar pasa por Windows (comando voice_listen); leer la respuesta en voz alta lo hace esta página con las voces de Windows.
+// Dictar: con ElevenLabs (si el administrador lo ha configurado) se graba aquí con el micrófono elegido y lo transcribe
+// Teamit; si no, el dictado de Windows (comando voice_listen). Leer la respuesta: con ElevenLabs solo si es muy corta;
+// sin ElevenLabs, un resumen con las voces de Windows.
+const V = window.TeamitVoice;
 let spoken = false, listening = false;
-const SPEAK = 'teamit.hud.speak';
-const speakOn = () => localStorage.getItem(SPEAK) !== '0';
-function speakLabel() { $('speak').textContent = speakOn() ? 'Leer en voz alta: sí' : 'Leer en voz alta: no'; }
-$('speak').onclick = () => { localStorage.setItem(SPEAK, speakOn() ? '0' : '1'); if (!speakOn()) speechSynthesis.cancel(); speakLabel(); };
+// El altavoz es el mismo en la barra y en la aplicación (antes era solo de la barra).
+if (localStorage.getItem('teamit.hud.speak') === '0' && localStorage.getItem('teamit.voice.speak') === null) V.setSpeakOn(false);
+const speakOn = () => V.speakOn();
+function speakLabel() { $('speak').textContent = speakOn() ? 'Leer en voz alta: sí' : 'Leer en voz alta: no'; $('speak').title = 'Las respuestas a lo que preguntas hablando se leen en voz alta (con ElevenLabs, solo si son muy cortas)'; }
+$('speak').onclick = () => { V.setSpeakOn(!speakOn()); if (!speakOn()) speechSynthesis.cancel(); speakLabel(); };
 speakLabel();
 
 function chime(up = true) {
@@ -174,8 +181,12 @@ function sayable(text) {
   for (const f of plain.split(/(?<=[.!?])\s+/)) { if (n + f.length > 360 && out.length) break; out.push(f); n += f.length; if (out.length >= 3) break; }
   return out.join(' ');
 }
-function say(text) {
-  if (!speakOn() || !('speechSynthesis' in window)) return;
+async function say(text) {
+  if (!speakOn()) return;
+  // Con ElevenLabs encendido: solo las respuestas muy cortas, y nunca las largas (ni resumidas).
+  const r = await V.speakReply(text);
+  if (r !== 'unavailable' && r !== 'error') return;
+  if (!('speechSynthesis' in window)) return;
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(sayable(text));
   const v = speechSynthesis.getVoices().find((x) => /^es(-|_)ES/i.test(x.lang)) || speechSynthesis.getVoices().find((x) => /^es/i.test(x.lang));
@@ -184,21 +195,33 @@ function say(text) {
   speechSynthesis.speak(u);
 }
 
+const bars = () => [...$('mic').querySelectorAll('.wave i')];
+function level(l) {
+  $('mic').classList.add('live');
+  bars().forEach((b, i) => { b.style.height = Math.max(3, Math.min(14, 3 + l * (12 + i * 3) * (i % 2 ? 1.4 : 1))) + 'px'; });
+}
+function stopLevel() { $('mic').classList.remove('live'); bars().forEach((b) => { b.style.height = ''; }); }
+
+// La llama el programa con Ctrl+Alt+Espacio y la palabra «Oye Teamit». Si ya estás hablando, la segunda vez termina.
 window.voiceListen = async (auto = false) => {
-  if (busy || listening) return;
-  listening = true; speechSynthesis.cancel();
+  if (listening) { V.stop(); return; }
+  if (busy) return;
+  listening = true; speechSynthesis.cancel(); V.silence();
   $('mic').classList.add('rec'); $('q').placeholder = auto ? 'Dime…' : 'Te escucho…'; $('q').value = '';
   inv('hud_state', { level: 'listening' });
   chime(true);
-  let r = {};
-  try { r = (await inv('voice_listen')) || {}; } catch (e) { r = { error: String(e) }; }
-  listening = false; $('mic').classList.remove('rec'); $('q').placeholder = 'Pide algo al IT Manager…';
+  const r = await V.listen({
+    onLevel: level,
+    onState: (st) => { if (st === 'transcribing') { stopLevel(); $('mic').classList.remove('rec'); $('mic').classList.add('busy'); $('q').placeholder = 'Pasando a texto…'; } },
+  });
+  listening = false; stopLevel(); $('mic').classList.remove('rec', 'busy'); $('q').placeholder = 'Pide algo al IT Manager…';
   if (r.text) { chime(false); $('q').value = r.text; spoken = true; send(); return; }
   clearCards();
-  card('<div class="label">Voz</div><div>' + esc(r.error || 'No te he oído.') + '</div>');
+  card('<div class="label">Voz</div><div>' + esc(r.error || 'No te he oído.') + '</div>' + (r.hint ? '<div class="hint">' + esc(r.hint) + '</div>' : ''));
   $('q').focus();
 };
 $('mic').onclick = () => window.voiceListen();
+V.engine().then((e) => { $('mic').title = (e === 'elevenlabs' ? 'Hablar con ElevenLabs y tu micrófono elegido' : 'Hablar con el dictado de Windows') + ' (Ctrl+Alt+Espacio; vuelve a pulsar para terminar)'; });
 
 function setBusy(on) {
   busy = on; $('mic').classList.toggle('busy', on); $('q').disabled = on;
@@ -225,7 +248,7 @@ async function send() {
     }
     $('q').value = ''; useClip = false; useWin = false; renderChips();
     const answer = render(data, mine && mine.id);
-    if (spoken && answer) say(answer.body);
+    if (spoken && answer && !answer.is_error) say(answer.body);
   } catch (e) { showError(e); }
   spoken = false;
   setBusy(false);
@@ -273,7 +296,8 @@ $('q').addEventListener('keydown', (e) => {
 $('q').addEventListener('input', () => { $('q').style.height = 'auto'; $('q').style.height = $('q').scrollHeight + 'px'; });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  if (speechSynthesis.speaking) { speechSynthesis.cancel(); return; }
+  if (listening) { V.stop(); return; }
+  if (speechSynthesis.speaking || V.speaking()) { speechSynthesis.cancel(); V.silence(); return; }
   inv('hide_window', { label: 'hud' });
 });
 $('new').onclick = () => { localStorage.removeItem(KEY); clearCards(); $('q').focus(); };
@@ -282,6 +306,7 @@ $('full').onclick = () => inv('open_teamit', { path: '/#/inicio' });
 // Lo llama la app cada vez que aparece la barra.
 window.hudOpen = async () => {
   $('q').focus(); $('q').select();
+  V.config(true).then(() => V.engine()).then((e) => { $('mic').title = (e === 'elevenlabs' ? 'Hablar con ElevenLabs y tu micrófono elegido' : 'Hablar con el dictado de Windows') + ' (Ctrl+Alt+Espacio; vuelve a pulsar para terminar)'; });
   try {
     const c = (await inv('hud_context')) || {};
     if ((c.clip || '') !== clip) { clip = c.clip || ''; useClip = false; }

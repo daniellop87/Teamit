@@ -458,6 +458,24 @@ export function createSubtickets(db, ticket, agent, plan) {
   return created;
 }
 
+/**
+ * La indicación de una persona que cambió un cambio propuesto por otra cosa («Pedir otra cosa»): qué se propuso, con qué
+ * argumentos y por qué, y lo que la persona quiere en su lugar, con sus palabras. El resto del contexto (la tarea, su
+ * historial y el plan) va en el prompt como siempre.
+ */
+export function redirectPromptLines(a) {
+  let args = a.arguments;
+  try { args = JSON.stringify(JSON.parse(a.arguments)); } catch { /* tal cual */ }
+  return [
+    `INDICACION DE UNA PERSONA: ${a.decided_by ?? 'una persona'} NO ha aceptado un cambio que propusiste y te dice que quiere en su lugar.`,
+    `Cambio que propusiste: «${a.title}» en ${a.connector_name} › ${a.tool}, con estos argumentos: ${String(args).slice(0, 3000)}`,
+    ...(a.reason ? [`Por que lo propusiste: ${a.reason}`] : []),
+    `Lo que quiere en su lugar (sus palabras): «${a.note}»`,
+    'Vuelve a estudiarlo con esta indicacion. No hagas ningun cambio por tu cuenta: si hace falta un cambio, proponlo de nuevo (una persona lo aprobara); si no hace falta ninguno, responde explicando que has visto y por que.',
+    '',
+  ];
+}
+
 function buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines = [], actionLines = [], secretLines = [], vmLines = [], mcpLines = [] }) {
   const history = comments.length
     ? comments.map((c) => `- ${c.author}: ${String(c.body).slice(0, 2000)}`).join('\n')
@@ -604,7 +622,13 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   const controller = new AbortController();
   // Aprobacion humana: sin una aprobacion vigente y de un solo uso, NUNCA se sale del modo solo lectura ("plan").
   const wantsApproval = needsApproval(db, ticket, project, audit);
-  const approval = wantsApproval ? findUsableApproval(db, ticket) : null;
+  // «Pedir otra cosa»: una persona ha cambiado un cambio propuesto por otra indicación. Esta ejecución SOLO lee y propone:
+  // no gasta aprobaciones, no escribe con el interruptor de escritura, el navegador solo mira y nada se aprueba ni se hace solo.
+  const redirect = opts.redirectFrom
+    ? db.prepare("SELECT * FROM connector_actions WHERE id = ? AND source_type = 'ticket' AND source_id = ? AND status = 'redirected'").get(opts.redirectFrom, ticketId) ?? null
+    : null;
+  const proposeOnly = !!redirect;
+  const approval = wantsApproval && !proposeOnly ? findUsableApproval(db, ticket) : null;
   const mode = approval ? actionMode() : 'plan';
   let sbx;
   try {
@@ -614,7 +638,8 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   } catch (err) {
     throw new RunError(err.message, 409);
   }
-  const actionLines = !wantsApproval
+  const redirectLines = redirect ? redirectPromptLines(redirect) : [];
+  const actionLines = [...redirectLines, ...(!wantsApproval
     ? []
     : approval
       ? [
@@ -627,7 +652,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
           'MODO PLAN: este proyecto permite actuar solo tras la aprobacion de una persona. No ejecutes nada ahora (solo lectura). Termina con un PLAN DE ACCIONES numerado y exacto:',
           'que harias (comandos, ficheros, orden), el riesgo de cada paso y como revertirlo. Una persona aprobara este plan y solo se ejecutara lo aprobado.',
           '',
-        ];
+        ])];
   const notices = takeNotices(db, agent.id);
   const runId = randomUUID();
   // Credenciales: el vault decide cuales recibe esta ejecucion (ambito, conector, agente y nivel segun el modo). El agente solo ve sus NOMBRES.
@@ -677,7 +702,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   let browser = null;
   if (!audit && mode === 'plan') {
     try {
-      if (runtime.nativeMcp?.()) mcp = await nativeMcp({ db, vault: opts.vault ?? null, projectId, runId });
+      if (runtime.nativeMcp?.()) mcp = await nativeMcp({ db, vault: opts.vault ?? null, projectId, runId, agentId: agent.id, write: !proposeOnly });
       const direct = new Set([...(mcp?.index.values() ?? [])].map((v) => `${v.connector_id}:${v.tool}`)); // con el interruptor encendido ya las usa directamente
       proposable = proposableCatalog(db, projectId).map((c) => ({ ...c, tools: c.tools.filter((t) => !direct.has(`${c.id}:${t.name}`)) })).filter((c) => c.tools.length);
     } catch (err) {
@@ -686,7 +711,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     // Navegador: solo si el proyecto lo tiene encendido. Va con los conectores nativos (Claude Code arranca su servidor).
     if (runtime.nativeMcp?.()) {
       try {
-        const b = await browserForRun({ db, vault: opts.vault ?? null, project, projectId, agent, runId, ticketId });
+        const b = await browserForRun({ db, vault: opts.vault ?? null, project, projectId, agent, runId, ticketId, readOnly: proposeOnly });
         if (b?.unavailable) logEvent(db, { actor: 'system', type: 'browser_unavailable', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { reason: b.unavailable }, dedupeMs: 3_600_000 });
         else if (b) { browser = b; mcp = withBrowser(mcp, b); }
       } catch (err) {
@@ -846,7 +871,8 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   if (ok && wantsApproval && !approval) {
     made.approval = requestApproval(db, { ticket: { ...ticket, assignee_id: agent.id }, runId, plan: stripBlocks(output) });
     // Con más autonomía, el plan se aprueba solo (queda en el registro como decidido por «autonomía»).
-    if (autoApproves(level, ticket)) {
+    // Tras «Pedir otra cosa», lo nuevo lo vuelve a ver una persona: no se aprueba solo.
+    if (autoApproves(level, ticket) && !proposeOnly) {
       try {
         approvePlan(db, made.approval, `autonomia:${level}`, `Aprobado solo: el proyecto deja actuar sin preguntar (${level})`);
         made.autoApproved = true;
@@ -858,14 +884,14 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   const waiting = made.messages.some((m) => (m.kind === 'consulta' || m.kind === 'pregunta') && m.wait);
   db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?').run(ok ? (waiting ? 'in_progress' : made.autoApproved ? 'todo' : 'review') : 'blocked', now, ticketId);
   // En autonomía total, los cambios propuestos en sistemas externos se hacen solos.
-  if (ok && made.changes.length && autoAppliesChanges(level) && opts.vault) {
+  if (ok && made.changes.length && autoAppliesChanges(level) && opts.vault && !proposeOnly) {
     for (const cid of made.changes) {
       try { await applyChange(db, opts.vault, cid, AUTONOMY_USER, AUTONOMY_ACCESS); made.autoApplied = (made.autoApplied ?? 0) + 1; } catch { /* queda propuesto */ }
     }
   }
   logEvent(db, {
     actor, type: ok ? 'run_succeeded' : 'run_failed', entity_type: 'ticket', entity_id: ticketId, project_id: projectId,
-    detail: { run: runId, model: plan.tier, effort: plan.effort, cost_usd: usage.cost },
+    detail: { run: runId, model: plan.tier, effort: plan.effort, cost_usd: usage.cost, ...(redirect ? { redirect: redirect.id } : {}) },
   });
 
   // Si este ticket era una consulta de otro agente, su respuesta vuelve al ticket origen.

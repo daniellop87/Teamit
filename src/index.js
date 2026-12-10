@@ -14,6 +14,7 @@ import { recoverOrphanChats } from './chat.js';
 import { recoverOrphanWatchRuns, startWatcher } from './watch.js';
 import { recoverOrphanActions } from './connector_actions.js';
 import { seedToolUsage } from './toolmemory.js';
+import { fillDefaults, refreshStale } from './mcp/registry.js';
 import { actionMode } from './approvals.js';
 import { openVault } from './vault/vault.js';
 import { createVmService } from './vms.js';
@@ -85,6 +86,15 @@ try {
     console.warn(`Vault: se quita «${p.name}»: era el texto cifrado de Claude Desktop, no la credencial. Pégala en Integraciones.`);
   }
 } catch (err) { console.warn(`Vault: no se pudieron revisar las credenciales importadas: ${err.message}`); }
+// Integraciones activas: todo el equipo usa por defecto sus herramientas. Las que nadie ha clasificado y seguían en «No usar»
+// (antes activar no las tocaba) pasan a lo recomendado: consultas en uso, el resto con aprobación. Idempotente.
+try {
+  for (const c of fillDefaults(db)) console.log(`Integraciones: «${c.name}» ya la puede usar el equipo (${c.allow} consultas, ${c.approve} cambios con aprobación)`);
+} catch (err) { console.warn(`Integraciones: no se pudieron revisar sus herramientas: ${err.message}`); }
+// Y las que recibieron una credencial después de listar sus herramientas se vuelven a listar (en segundo plano).
+refreshStale(db, vault)
+  .then((list) => { for (const r of list) console.log(`Integraciones: «${r.name}» ${r.ok ? `tiene ahora ${r.tools} herramientas` : `no se pudo volver a listar: ${r.error}`}`); })
+  .catch((err) => console.warn(`Integraciones: ${err.message}`));
 // Memoria de herramientas: la primera vez aprende del historial que ya hay.
 try {
   const learned = seedToolUsage(db);

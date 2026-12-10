@@ -14,9 +14,7 @@
 .audit-filters { margin-bottom: 12px; gap: 8px; }
 .audit-filters .select { width: auto; min-width: 170px; }
 .audit-list { display: flex; flex-direction: column; gap: 10px; }
-.audit-f { padding: 14px 16px; border-left: 3px solid var(--line2); }
-.audit-f.sev-critical { border-left-color: var(--bad); } .audit-f.sev-high { border-left-color: rgba(255,90,74,.6); }
-.audit-f.sev-medium { border-left-color: var(--warn); } .audit-f.sev-low, .audit-f.sev-info { border-left-color: var(--line2); }
+.audit-f { padding: 14px 16px; }
 .audit-ft { font: 620 14px var(--display); color: var(--tx); margin-bottom: 3px; }
 .audit-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
 .audit-state { width: auto; min-height: 26px; height: 26px; padding: 2px 28px 2px 9px; font-size: 12px; border-radius: 7px; }

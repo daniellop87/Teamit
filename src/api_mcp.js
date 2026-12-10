@@ -3,7 +3,7 @@ import { publicCandidate, scanDesktop } from './mcp/desktop.js';
 import { discoverAccount, scanClaudeCode } from './mcp/claudecode.js';
 import {
   McpConfigError, autoWrite, bulkConnectors, discoverTools, getMcp, listMcp, mcpEnabled, publicMcp, recommendedPolicy, registerMcp, setAllToolPolicies, setAutoWrite, setMcpEnabled,
-  setToolPolicy, storeSecrets, syncNative, clearAuthError, setWebLinks,
+  setToolPolicy, storeSecrets, syncNative, clearAuthError, setWebLinks, isNative, isPinned,
 } from './mcp/registry.js';
 import { projectWorkdir } from './runner.js';
 import { AGENT_SANDBOX_DIR } from './agentcall.js';
@@ -132,7 +132,18 @@ export async function mcpApi({ db, vault, req, res, user, parts, h, access }) {
     const [r] = storeSecrets(vault, connector, { [b.env]: b.value }, actor);
     if (!r.stored) throw new h.HttpError(400, r.reason);
     clearAuthError(db, connector.id);
-    send(201, { stored: true, name: r.name, connector: publicMcp(db, connector, vault) });
+    // Con otra credencial el conector puede ofrecer otras herramientas (sin ella, algunos solo dan una de estado): si ya se
+    // había revisado, se vuelven a listar ahora. Si falla, la credencial queda guardada igual y se dice por qué.
+    let discovery = null;
+    if (!isNative(connector) && isPinned(connector) && mcpEnabled()) {
+      try {
+        const d = await discoverTools(db, vault, connector.id, { actor });
+        discovery = { ok: true, tools: d.tools.length, changed: d.changed };
+      } catch (err) {
+        discovery = { ok: false, error: String(err.message).slice(0, 300) };
+      }
+    }
+    send(201, { stored: true, name: r.name, discovery, connector: publicMcp(db, getMcp(db, connector.id), vault) });
     return true;
   }
 

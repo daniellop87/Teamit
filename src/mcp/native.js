@@ -4,14 +4,16 @@ import { MCP_AGENT_ID, autoWrite, isNative, isPinned, mcpEnabled, mcpOf, resolve
 /**
  * Conectores «nativos»: en vez de que Teamit haga las llamadas, se le entregan los conectores a Claude Code
  * (`--mcp-config` + `--allowedTools`) y el agente los usa mientras trabaja. Reglas:
- *  - solo entran los conectores activos y revisados del proyecto, y de cada uno solo las herramientas con política
- *    «allow» (consulta). Todo lo demás lo deniega Claude Code: en `-p`, lo que no está permitido no se ejecuta;
+ *  - entran TODOS los conectores activos y revisados del proyecto, para cualquier agente (no hay listas por agente), y de
+ *    cada uno solo las herramientas con política «allow» (consulta). Todo lo demás lo deniega Claude Code: en `-p`, lo que no está permitido no se ejecuta;
  *  - si el interruptor de escritura está encendido (y quien llama lo admite con `write`), entran también las marcadas
  *    como «cambio» (approve), salvo las que declaran borrar o destruir, que siempre piden aprobación;
  *  - las credenciales salen del Vault y viajan como variables de entorno del proceso (el fichero de configuración
  *    solo lleva referencias `${VAR}`), nunca en la línea de comandos;
  *  - los conectores de la cuenta de Claude Code (los de claude.ai) no llevan configuración: ya los conoce Claude Code,
- *    y aquí solo se permite el nombre de sus herramientas.
+ *    y aquí solo se permite el nombre de sus herramientas;
+ *  - las credenciales se piden al Vault en nombre del agente que trabaja (`agentId`): si una persona limitó TODAS las
+ *    credenciales de un conector a otros agentes, ese conector no entra en esta ejecución (es la única forma de acotarlo).
  */
 
 const SAFE = /^[A-Za-z0-9_-]+$/;
@@ -32,7 +34,7 @@ function winShim(command, args, platform) {
  * Prepara lo que hay que pasarle a Claude Code para un proyecto. Devuelve null si no hay nada que usar.
  * { config, strict, allowedTools, env, redact, cleanup, servers, index, skipped }
  */
-export async function nativeMcp({ db, vault = null, projectId = 'general', runId = 'run', write = true, platform = process.platform }) {
+export async function nativeMcp({ db, vault = null, projectId = 'general', runId = 'run', write = true, platform = process.platform, agentId = MCP_AGENT_ID }) {
   if (!mcpEnabled()) return null;
   const canWrite = write && autoWrite(db);
   const servers = [];
@@ -45,12 +47,13 @@ export async function nativeMcp({ db, vault = null, projectId = 'general', runId
   const cleanups = [];
   let strict = true;
   let n = 0;
+  const bound = vault?.list ? vault.list() : [];
 
   for (const c of availableConnectors(db, projectId).filter((x) => x.type === 'mcp')) {
     const row = db.prepare('SELECT * FROM connectors WHERE id = ?').get(c.id);
     if (!row?.enabled) continue;
     const m = mcpOf(row);
-    const tools = toolsOf(db, row.id).filter((t) => SAFE.test(t.name) && (t.policy === 'allow' || (canWrite && t.policy === 'approve' && !t.destructive)));
+    const tools = toolsOf(db, row.id).filter((t) => SAFE.test(t.name) && (t.policy === 'allow' || (canWrite && t.policy === 'approve' && !t.destructive && t.decided)));
     if (!tools.length) continue;
 
     let server;
@@ -63,8 +66,13 @@ export async function nativeMcp({ db, vault = null, projectId = 'general', runId
       if (spec.cwd) { skipped.push({ name: row.name, reason: 'necesita una carpeta de trabajo propia' }); continue; }
       server = m.slug;
       const secretEnv = {};
+      const mine = bound.filter((s) => s.connector_id === row.id && s.enabled !== false);
+      if (mine.length && mine.every((s) => Array.isArray(s.agent_ids) && s.agent_ids.length && !s.agent_ids.includes(agentId))) {
+        skipped.push({ name: row.name, reason: 'sus credenciales están limitadas a otros agentes' });
+        continue;
+      }
       if (vault) {
-        const r = await vault.forRun({ projectId: projectId ?? row.project_id ?? 'general', agentId: MCP_AGENT_ID, mode: 'plan', connectorIds: [row.id], runId: `${runId}-${row.id}`, ticketId: null });
+        const r = await vault.forRun({ projectId: projectId ?? row.project_id ?? 'general', agentId, mode: 'plan', connectorIds: [row.id], runId: `${runId}-${row.id}`, ticketId: null });
         for (const [k, v] of Object.entries(r.env ?? {})) {
           const ref = `TMCP_${n}_${k}`;
           env[ref] = v;

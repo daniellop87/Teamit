@@ -21,12 +21,8 @@
 .board-col.drop { border-color: rgba(76,141,255,.7) !important; background: var(--bluebg); }
 
 /* tarjetas */
-.tk { position: relative; display: flex; flex-direction: column; gap: 7px; padding: 11px 12px 10px 14px; border-radius: 13px; background: var(--s1); border: 1px solid var(--line); cursor: grab; transition: border-color .15s, background .15s; touch-action: none; }
+.tk { position: relative; display: flex; flex-direction: column; gap: 7px; padding: 11px 12px 10px 12px; border-radius: 13px; background: var(--s1); border: 1px solid var(--line); cursor: grab; transition: border-color .15s, background .15s; touch-action: none; }
 .tk:hover { border-color: var(--line2); background: #19191E; }
-.tk::before { content: ''; position: absolute; left: 0; top: 11px; bottom: 11px; width: 3px; border-radius: 0 3px 3px 0; background: transparent; }
-.tk.p-urgent::before, .tk.sev-urgent::before { background: var(--bad); }
-.tk.p-high::before, .tk.sev-normal::before { background: var(--warn); }
-.tk.sev-info::before { background: var(--blue); }
 .tk.live { border-color: rgba(232,105,42,.35); }
 .tk.aviso { background: linear-gradient(180deg, rgba(255,255,255,.025), transparent 60%), var(--s1); }
 .tk.dragging { opacity: .3; }
@@ -87,6 +83,12 @@
 .appr-args { display: grid; grid-template-columns: max-content 1fr; gap: 5px 14px; margin: 0; font-size: 12.5px; }
 .appr-args dt { color: var(--tx3); } .appr-args dd { margin: 0; min-width: 0; word-break: break-all; }
 .appr-args code { font-family: var(--mono); font-size: 12px; background: var(--s3); padding: 1px 6px; border-radius: 5px; user-select: text; }
+.appr-sentence { font-size: 14px; line-height: 1.45; color: var(--tx); }
+.appr-note { font-size: 12.5px; color: var(--tx2); padding: 8px 10px; border-radius: 9px; background: var(--s2); white-space: pre-wrap; }
+.appr-group { display: flex; flex-direction: column; gap: 10px; }
+.appr-group-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; font-size: 13px; }
+.appr .it-origin { margin-top: -2px; }
+.appr .redir { max-width: 720px; }
 .appr-tabs { margin-bottom: 4px; }
 .appr-list { padding: 4px 6px; }
 .appr-row { border-bottom: 1px solid var(--line); } .appr-row:last-child { border-bottom: 0; }

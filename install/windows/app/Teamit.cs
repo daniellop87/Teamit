@@ -1,7 +1,12 @@
 // Teamit para Windows: el programa que la persona ve y abre.
 //
 //  - Arranca el servidor de Teamit (Node, incluido en la instalación) sin ventanas, guarda su registro y lo reinicia si se cae.
-//  - Pone un icono junto al reloj con su menú, avisa de lo que espera una decisión y abre Teamit en su propia ventana.
+//  - Arranca Teamit de escritorio (escritorio\TeamitEscritorio.exe), que es la ventana de Teamit, y lo vuelve a abrir si se cae.
+//  - Abrir Teamit (este programa otra vez, el menú Inicio, el icono, un aviso) siempre enseña la ventana de Teamit de
+//    escritorio: si no está en marcha se arranca, y si ya lo está se le pide con «--abrir». Nunca la versión web antigua; solo
+//    la primera vez se abre en el navegador la página de bienvenida para crear la cuenta.
+//  - Pone un icono junto al reloj con su menú (solo se ve si Teamit de escritorio no está en marcha) y avisa de lo que
+//    espera una decisión.
 //  - Solo puede haber uno en marcha: abrirlo otra vez enseña la ventana.
 //
 // Se compila con el compilador que trae Windows (.NET Framework 4, C# 5): nada de sintaxis moderna.
@@ -10,8 +15,9 @@
 // Opciones:  --background  arranca sin abrir la ventana (inicio con Windows)
 //            --quit        pide a la copia en marcha que se cierre y espera a que lo haga (lo usa el instalador)
 //
-// Teamit de escritorio (escritorio\TeamitEscritorio.exe: presencia, barra flotante y misiones) lo arranca y lo cierra este
-// programa. Mientras está en marcha, su punto de presencia sustituye a este icono y su menú abre las opciones de aquí.
+// Teamit de escritorio (ventana de Teamit, presencia, barra flotante y misiones) lo arranca y lo cierra este programa.
+// Mientras está en marcha (lo haya arrancado este programa o no), su punto de presencia sustituye a este icono y su menú
+// abre las opciones de aquí.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -41,6 +47,7 @@ namespace Teamit
         internal const string OpenEventName = "TeamitAppOpen";
         internal const string QuitEventName = "TeamitAppQuit";
         internal const string MenuEventName = "TeamitAppMenu"; // lo manda Teamit de escritorio para enseñar este menú
+        internal const string DesktopMutexName = "TeamitEscritorioMutex"; // lo tiene cada copia de Teamit de escritorio en marcha
 
         [STAThread]
         private static int Main(string[] args)
@@ -140,7 +147,6 @@ namespace Teamit
         private readonly NotifyIcon tray = new NotifyIcon();
         private readonly ToolStripMenuItem statusItem = new ToolStripMenuItem();
         private readonly ToolStripMenuItem autostartItem = new ToolStripMenuItem("Iniciar con Windows");
-        private readonly ToolStripMenuItem ownWindowItem = new ToolStripMenuItem("Abrir en ventana propia");
         private readonly ToolStripMenuItem autoUpdateItem = new ToolStripMenuItem("Avisar de versiones nuevas");
         private readonly ToolStripMenuItem desktopItem = new ToolStripMenuItem("Presencia y barra flotante (Ctrl+Espacio)");
         private readonly System.Windows.Forms.Timer balloonHide = new System.Windows.Forms.Timer();
@@ -149,6 +155,7 @@ namespace Teamit
         private Process desktop;
         private readonly System.Windows.Forms.Timer pollTimer = new System.Windows.Forms.Timer();
         private readonly System.Windows.Forms.Timer retryTimer = new System.Windows.Forms.Timer();
+        private readonly System.Windows.Forms.Timer desktopTimer = new System.Windows.Forms.Timer();
         private readonly object logLock = new object();
         private readonly List<DateTime> crashes = new List<DateTime>();
         private readonly EventWaitHandle openEvent;
@@ -160,6 +167,7 @@ namespace Teamit
         private bool stopped;
         private string stopReason = "";
         private bool opening;
+        private bool watchingSetup;
         private bool checkingUpdate;
         private int lastNotices = -1;
         private int lastUrgent = -1;
@@ -216,6 +224,10 @@ namespace Teamit
             retryTimer.Tick += delegate { retryTimer.Stop(); if (!quitting && node == null && !stopped) StartNode(); };
             balloonHide.Interval = 12000;
             balloonHide.Tick += delegate { balloonHide.Stop(); if (DesktopRunning()) tray.Visible = false; };
+            // También nota una copia del escritorio que no ha arrancado este programa (abierta a mano) y cuándo se cierra.
+            desktopTimer.Interval = 5000;
+            desktopTimer.Tick += delegate { SyncTray(); };
+            desktopTimer.Start();
             // Sus ventanas cargan páginas del servidor: se abre cuando ya responde.
             ThreadPool.QueueUserWorkItem(delegate { if (WaitReady(120) != null) Post(delegate { StartDesktop(); }); });
 
@@ -238,7 +250,6 @@ namespace Teamit
             statusItem.Enabled = false;
 
             autostartItem.Click += delegate { SetAutostart(!IsAutostart()); };
-            ownWindowItem.Click += delegate { SetPref("VentanaPropia", !GetPref("VentanaPropia", true)); };
             autoUpdateItem.Click += delegate { SetPref("AvisarVersiones", !GetPref("AvisarVersiones", true)); };
             desktopItem.Click += delegate
             {
@@ -267,7 +278,6 @@ namespace Teamit
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(desktopItem);
             menu.Items.Add(autostartItem);
-            menu.Items.Add(ownWindowItem);
             menu.Items.Add(autoUpdateItem);
             menu.Items.Add(update);
             menu.Items.Add(new ToolStripSeparator());
@@ -279,7 +289,6 @@ namespace Teamit
             menu.Opening += delegate
             {
                 autostartItem.Checked = IsAutostart();
-                ownWindowItem.Checked = GetPref("VentanaPropia", true);
                 autoUpdateItem.Checked = GetPref("AvisarVersiones", true);
                 desktopItem.Checked = GetPref("Escritorio", true) && File.Exists(desktopExe);
                 desktopItem.Enabled = File.Exists(desktopExe);
@@ -290,6 +299,7 @@ namespace Teamit
             tray.BalloonTipClicked += delegate
             {
                 if (balloonAction == "update") InstallUpdate();
+                else if (balloonAction == "repair") Shell("https://github.com/" + Repo + "/releases/latest", "");
                 else OpenWindow();
             };
             tray.Visible = true;
@@ -478,6 +488,7 @@ namespace Teamit
             pollTimer.Stop();
             retryTimer.Stop();
             balloonHide.Stop();
+            desktopTimer.Stop();
             KillDesktop();
             tray.Visible = false;
             Process p = node;
@@ -519,17 +530,91 @@ namespace Teamit
                         return;
                     }
                     bool setup = health.ContainsKey("setup") && true.Equals(health["setup"]);
-                    string url = "http://127.0.0.1:" + port + "/";
                     string where = TakeOpenPath();
-                    if (setup) url += "#instalar=" + setupToken;
-                    else if (where != null) url += where; // Teamit de escritorio pide una pantalla concreta (p. ej. los avisos)
-                    else if (FocusExistingWindow()) return;
-                    LaunchBrowser(url);
+                    if (setup)
+                    {
+                        // Primera vez: la cuenta de administrador se crea en la página de bienvenida del servidor, con el código de
+                        // un solo uso. En cuanto existe, se abre la aplicación de escritorio.
+                        LaunchBrowser("http://127.0.0.1:" + port + "/" + "#instalar=" + setupToken);
+                        WatchSetup();
+                        return;
+                    }
+                    // Teamit es la aplicación de escritorio: nunca se abre la versión web antigua. Si falta o no arranca, se dice
+                    // cómo arreglarlo.
+                    if (OpenDesktop(where)) return;
+                    Log("[lanzador] ventana: no se puede abrir (falta Teamit de escritorio o no arranca)");
+                    Balloon("No se puede abrir Teamit", "Falta una parte de Teamit o no arranca. Vuelve a instalarlo (tus datos no se tocan): haz clic aquí para descargarlo.", "repair");
                 });
             });
         }
 
-        // Teamit de escritorio deja en el registro la pantalla que quiere abrir («#/avisos») antes de avisar con TeamitAppOpen.
+        // Cuando la persona crea la cuenta en la página de bienvenida, se abre la aplicación de escritorio.
+        private void WatchSetup()
+        {
+            if (watchingSetup) return;
+            watchingSetup = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool done = false;
+                for (int i = 0; i < 3600 && !quitting && !done; i++) // hasta dos horas
+                {
+                    Thread.Sleep(2000);
+                    Dictionary<string, object> h = GetJson("/api/health", 2000, false);
+                    done = h != null && h.ContainsKey("app") && "teamit".Equals(h["app"]) && !h.ContainsKey("setup");
+                }
+                Post(delegate
+                {
+                    watchingSetup = false;
+                    if (done && !quitting) OpenWindow();
+                });
+            });
+        }
+
+        // Abre la ventana de Teamit de escritorio en la pantalla pedida (o la de inicio). Si no está en marcha, se arranca
+        // (aunque se hubiera rendido tras varias caídas); si ya lo está, la haya arrancado este programa o no, una copia con
+        // «--abrir» se lo pasa a la que está en marcha y termina. false si falta el programa o no arranca.
+        private bool OpenDesktop(string where)
+        {
+            if (!File.Exists(desktopExe) || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TEAMIT_NO_DESKTOP"))) return false;
+            string arg = "\"--abrir=" + (where ?? "/").Replace("\"", "") + "\"";
+            if (!GetPref("Escritorio", true))
+            {
+                SetPref("Escritorio", true); // es la ventana de Teamit: abrirla vuelve a encenderlo
+                Log("[lanzador] se vuelve a activar Teamit de escritorio para abrir su ventana");
+            }
+            bool ok;
+            if (DesktopRunning()) ok = HandToDesktop(arg);
+            else
+            {
+                desktopCrashes.Clear();
+                ok = StartDesktop(arg);
+            }
+            if (ok) Log("[lanzador] ventana: Teamit de escritorio " + (where ?? "/"));
+            return ok;
+        }
+
+        private bool HandToDesktop(string arg)
+        {
+            try
+            {
+                // --supervised por si la copia en marcha se cierra justo ahora: entonces esta se queda, con el código de este arranque.
+                ProcessStartInfo psi = new ProcessStartInfo(desktopExe, "--supervised " + arg);
+                psi.UseShellExecute = false;
+                psi.WorkingDirectory = Path.GetDirectoryName(desktopExe);
+                Environment.SetEnvironmentVariable("TEAMIT_URL", "http://127.0.0.1:" + port);
+                AllowSetForegroundWindow(-1); // ASFW_ANY: la ventana sale delante aunque la abra otro proceso
+                using (Process.Start(psi)) { }
+                return true;
+            }
+            catch (Exception e)
+            {
+                Log("[lanzador] no se pudo pedir la ventana al escritorio: " + e.Message);
+                return false;
+            }
+        }
+
+        // Pantalla que se pide abrir («#/avisos»), dejada en el registro antes de avisar con TeamitAppOpen. La dejaba la versión
+        // anterior de Teamit de escritorio; se sigue respetando y se pasa a su ventana.
         private static string TakeOpenPath()
         {
             try
@@ -556,6 +641,7 @@ namespace Teamit
             return null;
         }
 
+        // Solo para la página de bienvenida de la primera vez (crear la cuenta): el resto de Teamit es la aplicación de escritorio.
         private void LaunchBrowser(string url)
         {
             // Para las pruebas automáticas del instalador: se anota en el registro en lugar de abrir un navegador.
@@ -616,41 +702,8 @@ namespace Teamit
             return null;
         }
 
-        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-        [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int max);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder text, int max);
-        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
-        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
-        [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int cmd);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
-
-        // Si la ventana de Teamit ya está abierta, se trae al frente en lugar de abrir otra.
-        private bool FocusExistingWindow()
-        {
-            if (!GetPref("VentanaPropia", true)) return false;
-            IntPtr found = IntPtr.Zero;
-            try
-            {
-                EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
-                {
-                    if (!IsWindowVisible(hWnd)) return true;
-                    StringBuilder cls = new StringBuilder(64);
-                    GetClassName(hWnd, cls, cls.Capacity);
-                    if (!cls.ToString().StartsWith("Chrome_WidgetWin", StringComparison.Ordinal)) return true;
-                    StringBuilder title = new StringBuilder(128);
-                    GetWindowText(hWnd, title, title.Capacity);
-                    if (title.ToString() != "Teamit") return true;
-                    found = hWnd;
-                    return false;
-                }, IntPtr.Zero);
-                if (found == IntPtr.Zero) return false;
-                if (IsIconic(found)) ShowWindow(found, 9); // SW_RESTORE
-                SetForegroundWindow(found);
-                return true;
-            }
-            catch (Exception) { return false; }
-        }
+        [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int processId);
 
         // ------------------------------------------------------------------ avisos
 
@@ -843,19 +896,41 @@ namespace Teamit
 
         // ------------------------------------------------------------------ Teamit de escritorio
 
+        // En marcha la que arrancó este programa o cualquier otra copia (abierta a mano, o que quedó de antes): todas tienen el
+        // mismo mutex. Con una en marcha no se arranca otra (se cerraría al momento y contaría como caída) y este icono no se ve.
         private bool DesktopRunning()
         {
             Process p = desktop;
-            try { return p != null && !p.HasExited; } catch (Exception) { return false; }
+            try { if (p != null && !p.HasExited) return true; } catch (Exception) { }
+            try
+            {
+                using (Mutex m = Mutex.OpenExisting(Program.DesktopMutexName)) { }
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
+        // Este icono solo se ve cuando no hay Teamit de escritorio (y un momento, para enseñar un aviso).
+        private void SyncTray()
+        {
+            if (quitting || balloonHide.Enabled) return;
+            bool show = !DesktopRunning();
+            if (tray.Visible != show) tray.Visible = show;
         }
 
         private void StartDesktop()
         {
-            if (quitting || DesktopRunning() || !GetPref("Escritorio", true) || !File.Exists(desktopExe)) return;
-            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TEAMIT_NO_DESKTOP"))) return;
+            StartDesktop(null);
+        }
+
+        // extra: «--abrir=<pantalla>» para que abra su ventana al arrancar. true si queda en marcha.
+        private bool StartDesktop(string extra)
+        {
+            if (quitting || DesktopRunning() || !GetPref("Escritorio", true) || !File.Exists(desktopExe)) return false;
+            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TEAMIT_NO_DESKTOP"))) return false;
             try
             {
-                ProcessStartInfo psi = new ProcessStartInfo(desktopExe, "--supervised");
+                ProcessStartInfo psi = new ProcessStartInfo(desktopExe, extra == null ? "--supervised" : "--supervised " + extra);
                 psi.UseShellExecute = false;
                 psi.WorkingDirectory = Path.GetDirectoryName(desktopExe);
                 Environment.SetEnvironmentVariable("TEAMIT_URL", "http://127.0.0.1:" + port);
@@ -867,12 +942,14 @@ namespace Teamit
                 desktop = p;
                 tray.Visible = false;
                 Log("[lanzador] escritorio en marcha: presencia, barra flotante (Ctrl+Espacio) y misiones");
+                return true;
             }
             catch (Exception e)
             {
                 desktop = null;
                 tray.Visible = true;
                 Log("[lanzador] no se pudo abrir el escritorio: " + e.Message);
+                return false;
             }
         }
 
@@ -881,10 +958,17 @@ namespace Teamit
             if (desktop != p) return;
             desktop = null;
             if (quitting) return;
-            tray.Visible = true;
             int code = -1;
             try { code = p.ExitCode; } catch (Exception) { }
             Log("[lanzador] el escritorio se ha cerrado (codigo " + code + ")");
+            if (DesktopRunning())
+            {
+                // Había otra copia en marcha (abierta fuera de este programa): la nuestra se ha ido al verla. Se usa esa.
+                tray.Visible = false;
+                Log("[lanzador] sigue en marcha otra copia del escritorio: se usa esa");
+                return;
+            }
+            tray.Visible = true;
             if (!GetPref("Escritorio", true)) return;
             // Si se cae, se vuelve a abrir; si se cae una y otra vez, se deja este icono y se avisa en el registro.
             DateTime now = DateTime.Now;

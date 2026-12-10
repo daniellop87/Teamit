@@ -1,0 +1,42 @@
+/* La aplicación en el navegador (web.js pone la clase «web» en <html>; en el escritorio nada de esto aplica). */
+
+/* Lo que solo tiene sentido con la ventana propia del escritorio. */
+.web .winctl { display: none; }
+.web #top { padding-right: 14px; }
+.web.no-voice .voice-btn { display: none; }
+#navToggle { display: none; }
+
+/* ---------- entrada y primera cuenta ---------- */
+.web.gated #frame, .web.gated #toasts { display: none; }
+.gate { position: fixed; inset: 0; overflow: auto; display: grid; place-items: center; padding: 32px 18px;
+  background: radial-gradient(1000px 520px at 80% -10%, rgba(232,105,42,.08), transparent 60%), radial-gradient(800px 480px at 0% 110%, rgba(76,141,255,.06), transparent 60%), var(--bg); }
+.gate-card { width: min(400px, 100%); padding: 30px 30px 28px; border-radius: var(--r3); background: var(--s1); border: 1px solid var(--line2); box-shadow: var(--sh); animation: pop .22s var(--ease); }
+.gate-brand { display: flex; align-items: center; gap: 10px; font: 650 15px var(--display); letter-spacing: .01em; margin-bottom: 22px; }
+.gate h1 { font-size: 22px; font-weight: 640; }
+.gate-sub { color: var(--tx3); margin-top: 6px; }
+.gate-sub.warn { color: var(--warn); }
+.gate-form { display: flex; flex-direction: column; gap: 14px; margin-top: 22px; }
+.gate-form .field { display: flex; flex-direction: column; gap: 6px; }
+.gate-form .btn { margin-top: 4px; justify-content: center; width: 100%; }
+.gate-hint { margin-top: -8px; font-size: 11.5px; color: var(--tx3); }
+.gate-err { padding: 9px 12px; border-radius: 9px; background: var(--badbg); border: 1px solid rgba(255,90,74,.35); color: #FFB4AA; font-size: 12.5px; }
+.gate .gate-card > .btn { margin-top: 20px; }
+
+/* ---------- pantallas estrechas ---------- */
+@media (max-width: 760px) {
+  .web { --side: 0px; }
+  .web #frame { grid-template-columns: 1fr; }
+  .web #top { gap: 6px; padding: 0 8px; }
+  .web #top .brand { width: auto; }
+  .web #top .drag { display: none; }
+  .web #navToggle { display: grid; flex: none; }
+  .web #projectPick { max-width: none; flex: 1; min-width: 0; }
+  .web #search { width: 34px; padding: 0; justify-content: center; flex: none; }
+  .web #search .grow, .web #search .kbd { display: none; }
+  .web #side { position: fixed; top: var(--top); left: 0; bottom: 0; width: min(280px, 84vw); z-index: 22; transform: translateX(-102%); transition: transform .22s var(--ease); border-right: 1px solid var(--line2); }
+  .web.nav-open #side { transform: none; box-shadow: 30px 0 60px rgba(0,0,0,.45); }
+  .web.nav-open #scrim { opacity: 1; pointer-events: auto; }
+  .web #view { padding: 18px 14px 48px; }
+  .web .drawer { width: 100vw !important; border-left: 0; }
+  .web .toast { min-width: 0; max-width: calc(100vw - 24px); }
+}

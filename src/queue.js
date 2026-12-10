@@ -23,16 +23,23 @@ export function createWorker(db, runtime, { concurrency = Number(process.env.TEA
   const emit = (type, job) => bus?.emit('event', { type, job_id: job?.id, ticket_id: job?.ticket_id });
   const getJob = (id) => db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
 
-  function enqueue(ticketId, by = 'system') {
+  // redirectFrom: el cambio propuesto que una persona ha cambiado por otra cosa («Pedir otra cosa»). Esa ejecución lleva su
+  // indicación y solo puede proponer. Si ya hay una en cola, la indicación va en ella; si hay una en marcha, va en la siguiente.
+  function enqueue(ticketId, by = 'system', { redirectFrom = null } = {}) {
     const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(ticketId);
     if (!ticket) throw new RunError('Ticket no encontrado', 404);
     if (!ticket.assignee_id) throw new RunError('El ticket no tiene agente asignado', 409);
     if (ticket.status === 'done') throw new RunError('El ticket ya esta cerrado', 409);
-    const existing = db.prepare("SELECT * FROM jobs WHERE ticket_id = ? AND status IN ('queued', 'running')").get(ticketId);
-    if (existing) return { job: existing, existing: true };
+    const queued = db.prepare("SELECT * FROM jobs WHERE ticket_id = ? AND status = 'queued'").get(ticketId);
+    if (queued && redirectFrom) {
+      db.prepare('UPDATE jobs SET redirect_from = ? WHERE id = ?').run(redirectFrom, queued.id);
+      return { job: getJob(queued.id), existing: true };
+    }
+    const existing = queued ?? db.prepare("SELECT * FROM jobs WHERE ticket_id = ? AND status = 'running'").get(ticketId);
+    if (existing && !redirectFrom) return { job: existing, existing: true };
     const id = randomUUID();
-    db.prepare('INSERT INTO jobs (id, ticket_id, status, priority, enqueued_by, enqueued_at) VALUES (?, ?, ?, ?, ?, ?)').run(
-      id, ticketId, 'queued', PRIORITY[ticket.priority] ?? 2, by, Date.now(),
+    db.prepare('INSERT INTO jobs (id, ticket_id, status, priority, enqueued_by, enqueued_at, redirect_from) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      id, ticketId, 'queued', PRIORITY[ticket.priority] ?? 2, by, Date.now(), redirectFrom,
     );
     const job = getJob(id);
     emit('job_queued', job);
@@ -71,7 +78,8 @@ export function createWorker(db, runtime, { concurrency = Number(process.env.TEA
       let runId = null;
       let followUp = false;
       try {
-        const r = await runTicket(db, runtime, job.ticket_id, { fetch: fetchImpl, vault, vms });
+        const redirectFrom = getJob(job.id)?.redirect_from ?? null; // se lee al empezar: puede haberse añadido o quitado en la cola
+        const r = await runTicket(db, runtime, job.ticket_id, { fetch: fetchImpl, vault, vms, redirectFrom });
         runId = r.runId;
         if (r.auto_approved) followUp = true;
       } catch (err) {

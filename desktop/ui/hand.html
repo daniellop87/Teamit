@@ -25,7 +25,7 @@ html, body { margin: 0; background: transparent; color: #F7F6F3; overflow: hidde
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
   animation: spin 2.6s linear infinite; }
 @keyframes spin { to { --a: 360deg } }
-.item { display: grid; gap: 9px; }
+.item { display: grid; gap: 7px; min-width: 0; }
 .head { display: flex; align-items: center; gap: 11px; min-width: 0; }
 .head .who { flex: 1; }
 .nav { display: flex; align-items: center; gap: 2px; font-size: 11.5px; color: rgba(247,246,243,.5); font-variant-numeric: tabular-nums; }

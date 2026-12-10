@@ -32,7 +32,7 @@ main { flex: 1; overflow: auto; padding: 16px 20px 24px; display: flex; flex-dir
 .card { position: relative; border-radius: 16px; padding: 13px 14px 14px; background: radial-gradient(120% 90% at 0% 0%, hsla(var(--h, 24), 85%, 55%, .10), transparent 60%), #232220; border: 1px solid rgba(255,255,255,.07); animation: in .32s cubic-bezier(.2,.9,.3,1) both; }
 .card.urgent { border-color: rgba(255,77,58,.55); box-shadow: 0 0 0 1px rgba(255,77,58,.18), 0 0 22px rgba(255,77,58,.12); }
 @keyframes in { from { transform: translateY(6px); opacity: 0 } }
-.item { display: grid; gap: 8px; }
+.item { display: grid; gap: 6px; min-width: 0; }
 .head { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .head .who { flex: 1; }
 .h { display: flex; align-items: center; gap: 8px; }
@@ -106,7 +106,7 @@ async function renderNow(main) {
     const box = el('<div class="sec"><div class="h' + (sec.urgent ? ' urgent' : sec.warm ? ' warm' : '') + '">' + esc(sec.title) + '<span class="n">' + list.length + '</span></div></div>');
     for (const item of list.slice(0, 12)) {
       const card = el('<div class="card' + (item.severity === 'urgent' ? ' urgent' : '') + '" style="--h:' + hue(item.who && item.who.id) + '"></div>');
-      card.append(render(item, { orbSize: 28, onDone: () => { busy = true; setTimeout(() => { busy = false; refresh(); }, 900); } }));
+      card.append(render(item, { orbSize: 24, onDone: () => { busy = true; setTimeout(() => { busy = false; refresh(); }, 900); } }));
       box.append(card);
     }
     main.append(box);

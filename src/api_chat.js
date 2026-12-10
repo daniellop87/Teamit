@@ -1,6 +1,6 @@
 import {
   ChatError, applyAction, canUseConversation, createConversation, deleteConversation, dismissAction,
-  getConversation, listConversations, sendMessage, MANAGER_ID,
+  getConversation, listConversations, redirectAction, sendMessage, MANAGER_ID,
 } from './chat.js';
 import { autoWrite, usableConnectors } from './mcp/registry.js';
 import { billingView } from './billing.js';
@@ -52,6 +52,12 @@ export async function chatApi({ db, runtime, vault, settings, worker = null, req
       ? await applyAction(db, runtime, sub, user, access, env, vault, { worker })
       : dismissAction(db, sub, user);
     h.send(res, 200, action);
+    return true;
+  }
+  // «Pedir otra cosa» sobre un cambio propuesto: { text }. La conversación sigue con esa indicación.
+  if (id === 'actions' && sub && subId === 'redirect' && req.method === 'POST') {
+    const body = await h.readJson(req);
+    h.send(res, 200, redirectAction(db, runtime, sub, user, access, body.text, env, vault));
     return true;
   }
 

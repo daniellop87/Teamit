@@ -101,6 +101,8 @@
 .conv .cv-act.dismissed .cv-act-i { background: var(--s3); color: var(--tx3); }
 .conv .cv-act-k { font: 700 10.5px var(--font); letter-spacing: .06em; text-transform: uppercase; color: var(--tx3); }
 .conv .cv-act-t { font: 620 14px var(--display); margin-top: 1px; overflow-wrap: anywhere; }
+.conv .cv-act-sentence { font-size: 13.5px; line-height: 1.45; color: var(--tx); }
+.conv .cv-act .redir { margin-top: 2px; }
 .conv .cv-act-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .conv .cv-act-li { display: flex; align-items: center; gap: 10px; padding: 8px 11px; border-bottom: 1px solid var(--line); }
 .conv .cv-act-li:last-child { border-bottom: 0; }

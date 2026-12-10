@@ -1,7 +1,7 @@
 // Lo común a «la mano» y al panel: hablar con Teamit, cómo se llama cada cosa que te espera y cómo se responde.
 // Cada elemento de /api/inbox ya trae sus acciones con su ruta: aquí no hace falta saber de cada tipo.
 (function () {
-  const T = window.__TAURI__ && window.__TAURI__.core;
+  const T = (window.__TAURI__ && window.__TAURI__.core) || window.TeamitWeb || null; // TeamitWeb: en el navegador (web.js)
   const inv = (c, a) => (T ? T.invoke(c, a) : Promise.resolve(null));
 
   async function api(path, { method = 'GET', body } = {}) {
@@ -53,7 +53,7 @@
   async function act(item, action, text) {
     // Abrir algo de fuera (el enlace de la reunión): lo abre Windows, no Teamit.
     if (action.method === 'OPEN') { await inv('open_url', { url: action.path }); return; }
-    const body = action.reply ? { answer: text } : action.body;
+    const body = action.reply ? { answer: text } : action.redirect ? { text } : action.body;
     const path = action.path.startsWith('/api/') ? action.path : '/api/' + action.path.replace(/^\//, '');
     await api(path, { method: action.method, body });
     setTimeout(() => inv('refresh_inbox'), 1400);
@@ -61,8 +61,334 @@
 
   const DONE = {
     answer: 'Respuesta enviada', approve: 'Aprobado', reject: 'Rechazado', apply: 'Hecho', dismiss: 'Descartado',
-    accept: 'Encargado al equipo', snooze: 'Vuelve en 1 hora', done: 'Dado por bueno', redo: 'Vuelve a la cola', retry: 'Reintentando', open: 'Abierto',
+    redirect: 'Se lo he pasado: lo vuelve a estudiar', accept: 'Encargado al equipo', snooze: 'Vuelve en 1 hora', done: 'Dado por bueno', redo: 'Vuelve a la cola', retry: 'Reintentando', open: 'Abierto',
   };
+
+  /* ---------- de un vistazo ----------
+   * Cada elemento se entiende en tres segundos: una frase (tldr), unos pocos datos con icono (chips) y la decisión que se
+   * pide. Los avisos nuevos los traen del servidor (tldr, facts, due, decide); para los demás se sacan del texto, con cuidado:
+   * mejor ningún dato que uno equivocado. */
+  const DAY = 86400000;
+  const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+  const SOURCES = { outlook: 'Correo', teams: 'Teams', calendario: 'Calendario', sharepoint: 'SharePoint', gestion: 'Gestión', cmdb: 'CMDB', bookstack: 'Docs', chat: 'Chat' };
+  const fold = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const dayStart = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
+  const dayDiff = (ms, now) => Math.round((dayStart(ms) - dayStart(now)) / DAY);
+  const ddmm = (ms) => { const d = new Date(ms); return d.getDate() + '/' + (d.getMonth() + 1); };
+
+  /** Recorta en un límite de palabra, con «…». */
+  function clipWords(s, max) {
+    const t = String(s || '').replace(/\s+/g, ' ').trim();
+    if (t.length <= max) return t;
+    const cut = t.slice(0, max - 1);
+    const sp = cut.lastIndexOf(' ');
+    return (sp > max * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,;:.·(-]+$/, '') + '…';
+  }
+  /** La primera frase de un texto (sin viñetas ni numeración delante). */
+  function firstSentence(text, max = 110) {
+    const t = String(text || '').replace(/\s+/g, ' ').replace(/^\s*(\d+[.)]|[-*•·])\s+/, '').trim();
+    if (!t) return '';
+    const m = t.match(/^.+?[.!?](?=\s|$)/);
+    return clipWords((m ? m[0] : t).replace(/[.]$/, ''), max);
+  }
+
+  /** Una fecha real a partir de día, mes y año (o sin año: la más cercana a hoy). Si no existe, null. */
+  function mkDate(d, m, y, now) {
+    if (!(d >= 1 && d <= 31 && m >= 1 && m <= 12)) return null;
+    const valid = (yy) => { const x = new Date(yy, m - 1, d); return x.getDate() === d && x.getMonth() === m - 1 ? x.getTime() : null; };
+    if (y) { if (y < 100) y += 2000; return y >= 2000 && y <= 2100 ? valid(y) : null; }
+    const Y = new Date(now).getFullYear();
+    const opts = [Y - 1, Y, Y + 1].map(valid).filter((t) => t != null);
+    opts.sort((a, b) => Math.abs(a - now) - Math.abs(b - now));
+    return opts.length ? opts[0] : null;
+  }
+  // 2026-12-12 · 12/12 · 12/12/26 · 12/12/2026 · «12 de diciembre (de 2026)»
+  const DATE_RE = new RegExp('(\\d{4})-(\\d{2})-(\\d{2})(?![\\d])|(?<![\\d/.:-])(\\d{1,2})/(\\d{1,2})(?:/(\\d{4}|\\d{2}))?(?![\\d/])|(?<!\\d)(\\d{1,2}) de (' + MONTHS.join('|') + ')(?: de (\\d{4}))?', 'gi');
+  function datesIn(text, now) {
+    const out = [];
+    const s = String(text || '');
+    DATE_RE.lastIndex = 0;
+    let m;
+    while ((m = DATE_RE.exec(s))) {
+      let t = null;
+      if (m[1]) t = mkDate(+m[3], +m[2], +m[1], now);
+      else if (m[4]) t = mkDate(+m[4], +m[5], m[6] ? +m[6] : 0, now);
+      else if (m[7]) t = mkDate(+m[7], MONTHS.indexOf(fold(m[8])) + 1, m[9] ? +m[9] : 0, now);
+      if (t != null) out.push({ t, at: m.index, before: fold(s.slice(Math.max(0, m.index - 48), m.index)) });
+    }
+    return out;
+  }
+  const parseDate = (v, now) => { const d = datesIn(v, now)[0]; return d ? d.t : null; };
+  // Qué es cada fecha, por lo que la precede justo delante. Sin una de estas palabras, la fecha no se usa.
+  const BEFORE = {
+    due: /(antes de|hasta|venc\w*|caduc\w*|expir\w*|limite|plazo|tope|como tarde|deadline)\b[^.;:\d]{0,14}$/,
+    last: /(sin (avances?|movimientos?|actividad|respuesta|cambios|noticias|novedades)|parad[oa]s?|ultim[oa]s? (movimientos?|avances?|cambios?|contactos?|actividad|respuesta|actualizacion)|no se mueve)\b[^.;:\d]{0,16}$/,
+    opened: /(abiert[oa]s?|cread[oa]s?|se abrio|abrieron|registrad[oa]s?|recibid[oa]s?|abre)\b[^.;:\d]{0,12}$/,
+  };
+  // Cantidades que se entienden solas («37 de 62 clientes», «4 cuentas»): solo con estas palabras.
+  const COUNT_RE = /(?<![\d/.,:-])(\d{1,5})(?:\s+de\s+(\d{1,5}))?\s+(clientes?|cuentas?|tareas?|usuari[oa]s?|equipos?|tickets?|incidencias?|buzon(?:es)?|buzón|licencias?|servidores?|dispositivos?|correos?|portátiles|portatiles|ordenadores?|máquinas?|maquinas?|sedes?|proyectos?|alertas?|copias?|sitios?|empleados?|personas?)\b/gi;
+  const MONEY_RE = /(?<![\d.,])(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})?|\d+(?:,\d{1,2})?)\s?(?:€|eur\b|euros\b)/i;
+
+  function countdown(t, now) {
+    const d = dayDiff(t, now);
+    if (d < 0) return { text: d === -1 ? 'venció ayer' : 'venció hace ' + -d + ' días', tone: 'bad', days: d };
+    if (d === 0) return { text: 'hoy', tone: 'bad', days: 0 };
+    if (d === 1) return { text: 'mañana', tone: 'bad', days: 1 };
+    return { text: 'quedan ' + d + ' días', tone: d <= 3 ? 'warn' : '', days: d };
+  }
+  function agoDays(t, now) {
+    const d = -dayDiff(t, now);
+    return d <= 0 ? 'hoy' : d === 1 ? 'ayer' : 'hace ' + d + ' días';
+  }
+
+  /** Lo que se puede sacar del texto: fechas con su papel, cantidades y dinero. */
+  function scan(text, now) {
+    const r = { due: null, last: null, opened: null, counts: [], money: '' };
+    for (const d of datesIn(text, now)) {
+      for (const k of ['due', 'last', 'opened']) if (r[k] == null && BEFORE[k].test(d.before)) { r[k] = d.t; break; }
+    }
+    // Un vencimiento de hace más de dos meses o una apertura en el futuro no tienen sentido: fuera.
+    if (r.due != null && r.due < now - 60 * DAY) r.due = null;
+    if (r.opened != null && r.opened > now + DAY) r.opened = null;
+    if (r.last != null && r.last > now + DAY) r.last = null;
+    const seen = new Set();
+    COUNT_RE.lastIndex = 0;
+    let m;
+    const src = String(text || '');
+    while ((m = COUNT_RE.exec(src)) && r.counts.length < 2) {
+      const noun = fold(m[3]).replace(/(es|s)$/, '');
+      // «de 62 clientes», «más de 30 tickets»: es un total o una aproximación, no el dato. Fuera.
+      if (/\bde\s+$/i.test(src.slice(Math.max(0, m.index - 4), m.index))) continue;
+      if (seen.has(noun) || (m[2] && +m[2] < +m[1])) continue;
+      seen.add(noun);
+      r.counts.push({ n: m[2] ? m[1] + ' de ' + m[2] : m[1], noun: m[3].toLowerCase() });
+    }
+    const mm = MONEY_RE.exec(String(text || ''));
+    if (mm) r.money = mm[1].replace(/\s/g, '.') + ' €';
+    return r;
+  }
+
+  /**
+   * De quién es (solo si el servidor lo sabe): { mine, label, tip }. «Tuya» si está asignada a la persona; «De Andrés Fierro»
+   * si es de otro. Sin dato, o sin asignar, nada: la tarjeta no marca lo que no está claro.
+   */
+  function owner(item) {
+    const it = item || {};
+    const name = typeof it.owner === 'string' ? it.owner.replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+    if (it.mine === true) return { mine: true, name, label: 'Tuya', tip: name ? 'Asignada a ti (' + name + ')' : 'Asignada a ti' };
+    if (it.mine === false) return { mine: false, name, label: name ? 'De ' + name : 'De otra persona', tip: name ? 'Asignada a ' + name + ': no es tuya' : 'Asignada a otra persona: no es tuya' };
+    return null;
+  }
+
+  const KIND_ORDER = { deadline: 0, age: 1, count: 2, money: 3, person: 4, status: 5 };
+  // Qué se pide decidir en cada tipo cuando no lo dice el propio elemento.
+  const DECIDE = { approval: '¿Le das permiso para actuar?', change: '¿Aplico el cambio?', vm: '¿Le creas la máquina?', proposal: '¿Seguimos adelante?', review: '¿Lo das por bueno?', blocked: 'Necesita ayuda para seguir' };
+
+  /**
+   * De un vistazo: { tldr, decide, facts: [{kind,label,value,sub,tone,title}], chips: [...hasta 4], dates: {opened,last,due,today} }.
+   * Pura: solo usa el elemento y `now`.
+   */
+  function glance(item, now = Date.now()) {
+    const it = item || {};
+    const kind = it.kind || 'notice';
+    // La frase: la del servidor; si no, la petición corta o la primera frase del texto.
+    let tldr = it.tldr || '';
+    if (!tldr) {
+      if (kind === 'question') tldr = it.context ? 'En «' + it.context + '»' : '';
+      else if (kind === 'approval' || kind === 'change' || kind === 'vm') tldr = firstSentence(it.body) || it.ask || '';
+      else if (kind === 'notice' || kind === 'meeting') tldr = firstSentence(it.ask) || firstSentence(it.body);
+      else tldr = it.ask || firstSentence(it.body);
+      if (fold(tldr) === fold(it.title)) tldr = kind === 'notice' || kind === 'meeting' ? firstSentence(it.body) : '';
+      tldr = clipWords(tldr, 120);
+    }
+    const decide = it.decide || (kind === 'notice' ? firstSentence(it.proposal, 90) : DECIDE[kind] || '');
+
+    const dates = { opened: null, last: null, due: null, today: dayStart(now) };
+    const facts = [];
+    const dueOf = (t, label, value) => {
+      const c = countdown(t, now);
+      return { kind: 'deadline', label, value: value || ddmm(t), sub: c.text, tone: c.tone, t };
+    };
+    if (Array.isArray(it.facts) && it.facts.length) {
+      for (const f of it.facts.slice(0, 4)) {
+        if (!f || !f.label || !f.value) continue;
+        const t = f.kind === 'deadline' || f.kind === 'age' ? parseDate(f.value, now) : null;
+        if (f.kind === 'deadline' && t != null) { facts.push(dueOf(t, f.label, f.value)); if (dates.due == null) dates.due = t; continue; }
+        const fact = { kind: KIND_ORDER[f.kind] != null ? f.kind : 'status', label: String(f.label), value: String(f.value), sub: '', tone: '' };
+        if (f.kind === 'age' && t != null) {
+          fact.sub = agoDays(t, now);
+          if (/abiert|cread|recib|registr|empez|inicio/.test(fold(f.label))) { if (dates.opened == null) dates.opened = t; } else if (dates.last == null) dates.last = t;
+        }
+        facts.push(fact);
+      }
+    }
+    const due = it.due ? parseDate(it.due, now) : null;
+    if (due != null) { dates.due = due; if (!facts.some((f) => f.kind === 'deadline')) facts.unshift(dueOf(due, 'Límite')); }
+
+    // Del texto, solo lo que no haya dicho el servidor.
+    const text = kind === 'question' ? '' : [it.title, it.ask, it.body, it.research, it.proposal].filter(Boolean).join(' \n ');
+    const s = scan(text, now);
+    for (const k of ['due', 'last', 'opened']) if (dates[k] == null && s[k] != null) dates[k] = s[k];
+    if (!(Array.isArray(it.facts) && it.facts.length)) {
+      if (!facts.some((f) => f.kind === 'deadline') && s.due != null) facts.push(dueOf(s.due, 'Límite'));
+      if (s.last != null) facts.push({ kind: 'age', label: 'Sin avance desde', value: ddmm(s.last), sub: agoDays(s.last, now), tone: dayDiff(s.last, now) <= -7 ? 'warn' : '' });
+      else if (s.opened != null) facts.push({ kind: 'age', label: 'Abierto', value: agoDays(s.opened, now), sub: ddmm(s.opened), tone: '' });
+      for (const c of s.counts) facts.push({ kind: 'count', label: c.noun[0].toUpperCase() + c.noun.slice(1), value: c.n, unit: c.noun, sub: '', tone: '' });
+      if (s.money) facts.push({ kind: 'money', label: 'Importe', value: s.money, unit: '', sub: '', tone: '' });
+    }
+    facts.sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]);
+
+    // Los chips de la tarjeta: de quién es, la hora (reuniones), los datos, quién lo pide y de dónde. Como mucho 4.
+    const chips = [];
+    const own = owner(it);
+    if (own) chips.push({ kind: 'owner', icon: 'person', label: !own.mine && own.name ? 'De' : '', value: !own.mine && own.name ? own.name : own.label, tone: own.mine ? 'mine' : 'other', tip: own.tip });
+    if (it.starts_at) chips.push({ kind: 'meeting', icon: 'cal', label: '', value: until(it.starts_at), at: it.starts_at, tone: it.soon ? 'bad' : 'blue' });
+    // Siempre queda un hueco para quién lo pide (o de dónde viene), si se sabe.
+    const room = 4 - chips.length - (it.from || (it.source && SOURCES[it.source]) ? 1 : 0);
+    for (const f of facts.slice(0, Math.max(0, room))) {
+      if (f.kind === 'deadline') chips.push({ kind: f.kind, icon: 'clock', label: f.label + ' ' + f.value, value: f.sub, tone: f.tone });
+      else if (f.unit != null) chips.push({ kind: f.kind, icon: f.kind, label: '', value: (f.value + ' ' + f.unit).trim(), tone: f.tone, title: f.sub || '' });
+      else chips.push({ kind: f.kind, icon: f.kind, label: f.label, value: f.value, tone: f.tone, title: f.sub || '' });
+    }
+    if (it.from) chips.push({ kind: 'person', icon: 'person', label: '', value: String(it.from), tone: '' });
+    if (kind === 'change' && it.proposal && !it.sentence) chips.push({ kind: 'status', icon: 'status', label: '', value: String(it.proposal), tone: '' });
+    if (kind === 'vm' && it.proposal) chips.push({ kind: 'status', icon: 'status', label: '', value: String(it.proposal), tone: '' });
+    if (kind === 'proposal' && it.body) { const n = String(it.body).split('\n').filter((l) => l.trim()).length; if (n) chips.push({ kind: 'count', icon: 'count', label: '', value: n + (n === 1 ? ' tarea' : ' tareas'), tone: '' }); }
+    if (it.source && SOURCES[it.source]) chips.push({ kind: 'source', icon: 'source', label: '', value: SOURCES[it.source], tone: '' });
+    return { tldr, decide, facts, chips: chips.slice(0, 4), dates, owner: own };
+  }
+
+  // Iconos de línea de los chips (12 px, del color del texto).
+  const ICON = {
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    age: '<circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/>',
+    count: '<path d="M5 9h14M5 15h14M10 4 8 20M16 4l-2 16"/>',
+    money: '<path d="M17 6.5A7 7 0 1 0 17 17.5M4 10h9M4 14h9"/>',
+    person: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
+    status: '<path d="M5 21V4h11l-2 4 2 4H5"/>',
+    source: '<path d="M4 13h4l2 3h4l2-3h4M4 13l3-8h10l3 8v6H4z"/>',
+    cal: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>',
+    arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+    x: '<path d="M6 6l12 12M18 6 6 18"/>',
+    eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+    undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
+    check: '<path d="M5 12l5 5 9-10"/>',
+    chat: '<path d="M4 5h16v11H9l-5 4z"/>',
+    out: '<path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5"/>',
+    board: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M10 4v16"/>',
+    org: '<path d="M4 21V5l8-2v18M12 9h8v12M7 8h2M7 12h2M7 16h2M15 13h2M15 17h2"/>',
+    bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/>',
+    mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+  };
+  // En la tarjeta compacta, cada acción secundaria es un icono (con su nombre al pasar el ratón y para el lector de pantalla).
+  const ACT_ICON = { redirect: 'chat', snooze: 'clock', dismiss: 'x', reject: 'x', redo: 'undo', retry: 'undo', open: 'out', done: 'check', apply: 'check', approve: 'check', accept: 'check' };
+  const svg = (name, size = 12) => '<svg class="it-ic" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICON[name] || ICON.status) + '</svg>';
+  function chipHtml(c) {
+    const title = c.tip || [c.label, c.value, c.title].filter(Boolean).join(' · ');
+    return '<span class="it-chip' + (c.tone ? ' t-' + c.tone : '') + '" title="' + esc(title) + '">' + svg(c.icon) +
+      (c.label ? '<span class="cl">' + esc(c.label) + '</span>' : '') +
+      (c.value ? '<b' + (c.at ? ' data-at="' + Number(c.at) + '"' : '') + '>' + esc(c.value) + '</b>' : '') + '</span>';
+  }
+  const SEV = { urgent: ['Urgente', '!'], normal: ['Requiere atención', ''], info: ['Para tu información', 'i'] };
+
+  /* ---------- cambios propuestos: de dónde vienen, de quién son, detalles y «Pedir otra cosa» ---------- */
+  const inApp = () => !!(window.TM && typeof window.TM.go === 'function');
+  function openTask(id) { if (inApp()) window.TM.go('tablero', id); else inv('open_teamit', { path: '/#/tickets/' + id }); }
+  function openChat(id) { if (inApp()) window.TM.go('conversacion', id); else inv('open_teamit', { path: '/#/conversacion/' + id }); }
+
+  /**
+   * La línea de origen de un cambio propuesto, en chips: de quién es, para quién, la tarea de Teamit (se abre), lo que la
+   * empezó (la incidencia de Gestión con su enlace, el aviso, el chat) y el cliente. opts.noTask: ya lo dice el grupo.
+   */
+  function originLine(item, opts = {}) {
+    const o = item.origin || {};
+    const row = el('<div class="it-chips it-origin"></div>');
+    const chip = (icon, label, value, { tone = '', tip = '', onclick = null } = {}) => {
+      const c = el(chipHtml({ icon, label, value, tone, tip: tip || [label, value].filter(Boolean).join(' ') }));
+      if (onclick) {
+        const b = el('<button type="button" class="' + c.className + ' link"></button>');
+        b.title = c.title; b.innerHTML = c.innerHTML;
+        b.onclick = (e) => { e.stopPropagation(); onclick(); };
+        row.append(b);
+      } else row.append(c);
+    };
+    const own = owner(item);
+    if (own) chip('person', '', own.label, { tone: own.mine ? 'mine' : 'other', tip: own.tip });
+    if (item.for_whom) chip('arrow', 'Para', item.for_whom, { tip: 'El trabajo se asigna a ' + item.for_whom });
+    if (o.task && !opts.noTask) chip('board', 'Tarea', clipWords(o.task.title, 46), { tip: 'Abrir la tarea: ' + o.task.title, onclick: () => openTask(o.task.id) });
+    if (o.source && o.source.label) chip('source', '', o.source.label, o.source.link ? { tip: 'Abrir en su sistema', onclick: () => inv('open_url', { url: o.source.link }) } : {});
+    if (o.chat) chip('chat', '', o.conversation ? 'Chat: ' + clipWords(o.conversation.title, 36) : 'Chat con el IT Manager', o.conversation ? { tip: 'Ver la conversación', onclick: () => openChat(o.conversation.id) } : {});
+    if (o.alert && !o.source) chip('bell', 'Aviso', clipWords(o.alert.watch || o.alert.title, 36), { tip: 'Salió del aviso «' + o.alert.title + '»' });
+    if (o.client || o.project) chip('org', '', o.client || o.project, { tip: o.client ? 'Cliente' : 'Proyecto' });
+    return row.childNodes.length ? row : null;
+  }
+
+  /** «Detalles»: el sistema, la herramienta y los argumentos exactos, plegados. */
+  function rawDetails(item) {
+    if (!item.tool) return null;
+    const d = el('<details class="it-raw"><summary>Detalles</summary><div class="it-raw-body"><div class="it-raw-tool"></div></div></details>');
+    d.querySelector('.it-raw-tool').textContent = (item.connector_name || '?') + ' › ' + item.tool;
+    const args = Object.entries(item.arguments || {});
+    if (args.length) {
+      const dl = document.createElement('dl');
+      for (const [k, v] of args) {
+        const dt = document.createElement('dt'); dt.textContent = k;
+        const dd = document.createElement('dd'); dd.textContent = typeof v === 'string' ? v : JSON.stringify(v);
+        dl.append(dt, dd);
+      }
+      d.querySelector('.it-raw-body').append(dl);
+    }
+    d.addEventListener('click', (e) => e.stopPropagation());
+    return d;
+  }
+
+  /**
+   * «Pedir otra cosa»: un cuadro en la misma tarjeta para decirle al agente qué quieres en su lugar.
+   * o: { who, onSend(text) → Promise, onCancel(), onFocus(), onBlur() }. Con voz si la app la tiene (TM.listen).
+   */
+  const REDIRECT_MAX = 2000;
+  function redirectBox(o = {}) {
+    const box = el('<div class="redir" role="group"><textarea rows="2"></textarea><div class="redir-foot"><span class="redir-n"></span><span class="redir-err" hidden></span><span class="grow"></span></div></div>');
+    box.setAttribute('aria-label', 'Pedir otra cosa');
+    const ta = box.querySelector('textarea');
+    ta.maxLength = REDIRECT_MAX;
+    ta.placeholder = o.placeholder || 'Dime qué quieres que haga en su lugar…';
+    ta.setAttribute('aria-label', 'Qué quieres que haga ' + (o.who || 'el agente') + ' en su lugar');
+    const n = box.querySelector('.redir-n');
+    const err = box.querySelector('.redir-err');
+    const foot = box.querySelector('.redir-foot');
+    const upd = () => { const len = ta.value.length; n.textContent = len > REDIRECT_MAX * 0.75 ? len + ' / ' + REDIRECT_MAX : ''; };
+    ta.addEventListener('input', upd);
+    const mk = (cls, label) => { const b = el('<button type="button" class="btn ' + cls + '"></button>'); b.textContent = label; return b; };
+    if (window.TM && typeof window.TM.listen === 'function') {
+      const mic = el('<button type="button" class="btn ico redir-mic">' + svg('mic', 14) + '</button>');
+      mic.title = 'Dictar'; mic.setAttribute('aria-label', 'Dictar');
+      mic.onclick = () => window.TM.listen((t) => { ta.value = (ta.value.trim() ? ta.value.trim() + ' ' : '') + t; upd(); ta.focus(); }, { button: mic });
+      foot.append(mic);
+    }
+    const cancel = mk('ghost', 'Cancelar');
+    const send = mk('primary', 'Enviar');
+    foot.append(cancel, send);
+    const close = () => { o.onBlur && o.onBlur(); o.onCancel && o.onCancel(); };
+    cancel.onclick = (e) => { e.stopPropagation(); close(); };
+    const go = async () => {
+      const text = ta.value.trim();
+      if (!text) { ta.focus(); return; }
+      send.disabled = true; cancel.disabled = true; err.hidden = true;
+      try { await o.onSend(text); }
+      catch (e) { err.textContent = e.message; err.hidden = false; send.disabled = false; cancel.disabled = false; }
+    };
+    send.onclick = (e) => { e.stopPropagation(); go(); };
+    ta.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); }
+      if (e.key === 'Escape') { e.preventDefault(); close(); }
+    });
+    ta.addEventListener('focus', () => o.onFocus && o.onFocus());
+    ta.addEventListener('mousedown', () => o.onFocus && o.onFocus());
+    box.addEventListener('click', (e) => e.stopPropagation());
+    box.focusInput = () => setTimeout(() => ta.focus(), 0);
+    return box;
+  }
 
   /** Lo último que has hecho sobre este elemento y que todavía se puede deshacer. */
   async function lastUndo(item) {
@@ -73,28 +399,64 @@
   }
 
   /**
-   * Dibuja un elemento: quién, qué pide, qué propone y cómo se responde.
-   * opts: { orbSize, live, head (html extra a la derecha), later(), view(), onDone(texto), onFocus(), onBlur() }
+   * Dibuja un elemento, compacto: color e icono de la gravedad, título en una línea, la frase de un vistazo, unos chips con
+   * los datos clave y, junto a la acción principal, la decisión que se pide. El texto largo vive en el detalle.
+   * opts: { orbSize, live, head (html extra a la derecha), later(), view(), open() (el título abre el detalle),
+   *         compact (tarjeta mínima para las listas: sin cabecera, chips en una fila, acciones secundarias con icono),
+   *         extra: [{ icon, title, run }] (atajos con icono, solo en compacto), onDone(texto), onUndo(), onFocus(), onBlur(), now }
    */
   function render(item, opts = {}) {
-    const box = el('<div class="item" style="--h:' + hue(item.who && item.who.id) + '"></div>');
+    const sev = SEV[item.severity] ? item.severity : 'normal';
+    const compact = !!opts.compact;
+    const g = glance(item, opts.now || Date.now());
+    // Lo que es de otra persona se ve un poco más apagado: sigue ahí, pero no compite con lo tuyo.
+    const box = el('<div class="item sev-' + sev + ' k-' + esc(item.kind || 'notice') + (compact ? ' compact' : '') + (g.owner && !g.owner.mine ? ' not-mine' : '') + '" style="--h:' + hue(item.who && item.who.id) + '"></div>');
     const who = item.who || {};
-    const when = item.starts_at ? '<span class="' + (item.soon ? 'urg soon' : '') + '">' + esc(until(item.starts_at)) + '</span>' : '';
-    const meta = [item.from ? 'de ' + esc(item.from) : '', item.severity === 'urgent' ? '<span class="urg">Urgente</span>' : '', when, item.reminder ? 'vuelve' : '', item.starts_at ? '' : ago(item.created_at)].filter(Boolean).join(' · ');
-    box.append(el('<div class="head">' + orb(who, opts.orbSize || 34).replace('class="orb"', 'class="orb' + (opts.live ? ' live' : '') + '"') +
-      '<div class="who"><div><b>' + esc(who.name || 'Teamit') + '</b> ' + esc(VERB[item.kind] || '') + '</div><div class="meta">' + meta + '</div></div>' + (opts.head || '') + '</div>'));
-    box.append(el('<div class="ttl">' + esc(item.title) + '</div>'));
-    if (item.context && item.kind !== 'question') box.append(el('<div class="ctx">' + esc(item.context) + '</div>'));
-    if (item.context && item.kind === 'question') box.append(el('<div class="ctx">En «' + esc(item.context) + '»</div>'));
-    const text = [item.ask, item.body].filter(Boolean).join('\n');
-    if (text) box.append(el('<div class="sub">' + esc(text) + '</div>'));
-    if (item.proposal) box.append(el('<div class="prop">' + esc(item.proposal) + '</div>'));
+    const meta = [item.reminder ? 'vuelve' : '', item.starts_at ? '' : ago(item.created_at)].filter(Boolean).join(' · ');
+    const sevIcon = '<span class="it-sev" role="img" title="' + SEV[sev][0] + '" aria-label="' + SEV[sev][0] + '">' + SEV[sev][1] + '</span>';
+    const ttl = el(opts.open ? '<button class="ttl link"></button>' : '<div class="ttl"></div>');
+    ttl.textContent = item.title || '';
+    ttl.title = item.title || '';
+    if (opts.open) { ttl.setAttribute('aria-label', 'Ver el detalle: ' + (item.title || '')); ttl.onclick = () => opts.open(); }
+    if (compact) {
+      // Una sola línea arriba: gravedad, título, quién (su orbe) y cuándo.
+      const row = el('<div class="it-top">' + sevIcon + '</div>');
+      row.append(ttl);
+      const whoText = (who.name || 'Teamit') + ' ' + (VERB[item.kind] || '');
+      row.append(el('<span class="it-who" title="' + esc(whoText) + '">' + orb(who, 18) + (meta ? '<span class="meta">' + meta + '</span>' : '') + '</span>'));
+      if (opts.head) row.append(el('<span>' + opts.head + '</span>'));
+      box.append(row);
+    } else {
+      box.append(el('<div class="head">' + orb(who, opts.orbSize || 26).replace('class="orb"', 'class="orb' + (opts.live ? ' live' : '') + '"') +
+        '<div class="who"><b>' + esc(who.name || 'Teamit') + '</b> ' + esc(VERB[item.kind] || '') + (meta ? '<span class="meta"> · ' + meta + '</span>' : '') + '</div>' +
+        sevIcon + (opts.head || '') + '</div>'));
+      box.append(ttl);
+    }
+    const tldr = g.tldr || (compact && item.kind === 'question' ? (who.name || 'Teamit') + ' te pregunta' : '');
+    if (tldr) { const t = el('<div class="it-tldr"></div>'); t.textContent = tldr; t.title = tldr; box.append(t); }
+    // Un cambio propuesto dice de dónde viene y de quién es (en vez de los datos sacados del texto), y guarda lo técnico en «Detalles».
+    if (item.origin) {
+      const line = originLine(item, { noTask: opts.noTask });
+      if (line) box.append(line);
+      const raw = rawDetails(item);
+      if (raw) box.append(raw);
+    } else if (g.chips.length) box.append(el('<div class="it-chips">' + g.chips.map(chipHtml).join('') + '</div>'));
 
     const err = el('<div class="err" hidden></div>');
     const finish = async (label, action) => {
-      box.querySelectorAll('.opts, .reply, .acts, .err').forEach((n) => n.remove());
-      const done = el('<div class="done"><span class="ok">✓</span><span class="grow">' + esc(label) + '</span></div>');
-      box.append(done);
+      let done;
+      if (compact) {
+        // Hecho: una sola línea en el mismo sitio de la tarjeta, con su «Deshacer».
+        done = el('<div class="done"><span class="ok">✓</span><span class="grow"><b></b><span class="meta"></span></span></div>');
+        done.querySelector('b').textContent = label;
+        done.querySelector('.meta').textContent = ' · ' + (item.title || '');
+        box.replaceChildren(done);
+        box.classList.add('is-done');
+      } else {
+        box.querySelectorAll('.opts, .reply, .it-foot, .redir, .err').forEach((n) => n.remove());
+        done = el('<div class="done"><span class="ok">✓</span><span class="grow">' + esc(label) + '</span></div>');
+        box.append(done);
+      }
       opts.onDone && opts.onDone(label);
       if (action.method === 'OPEN') return;
       // Un toque y se deshace, mientras nada haya avanzado.
@@ -116,15 +478,17 @@
     };
 
     const reply = (item.actions || []).find((a) => a.reply);
+    let optsRow = null;
     if (reply) {
       if (item.options && item.options.length) {
         const o = el('<div class="opts"></div>');
         for (const opt of item.options) {
-          const b = el('<button class="opt"></button>'); b.textContent = opt;
+          const b = el('<button class="opt"></button>'); b.textContent = opt; b.title = opt;
           b.onclick = () => run(reply, opt, b);
           o.append(b);
         }
-        box.append(o);
+        optsRow = o;
+        if (!compact) box.append(o);
       }
       const r = el('<div class="reply"><input placeholder="Escribe tu respuesta…" aria-label="Tu respuesta a ' + esc(who.name || '') + '">' +
         '<button class="send" aria-label="Enviar respuesta"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></div>');
@@ -134,29 +498,69 @@
       input.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); if (e.key === 'Escape') { input.blur(); opts.onBlur && opts.onBlur(); } });
       input.addEventListener('mousedown', () => opts.onFocus && opts.onFocus());
       input.addEventListener('focus', () => opts.onFocus && opts.onFocus());
+      // Compacta: las opciones y la respuesta en la misma fila.
+      if (compact && optsRow) r.prepend(optsRow);
       box.append(r);
     }
 
+    // La decisión que se pide, junto a la acción principal; todas las acciones en una fila.
+    const foot = el('<div class="it-foot"></div>');
+    // Con «Pedir otra cosa», las tres decisiones van con su nombre (Aplicar · Pedir otra cosa · Descartar) y sobra la pregunta.
+    const hasRedirect = (item.actions || []).some((a) => a.redirect);
+    if (hasRedirect) box.classList.add('has-redirect');
+    const openRedirect = (a, btn) => {
+      foot.hidden = true;
+      err.hidden = true;
+      const label = item.kind === 'proposal' ? 'El IT Manager lo vuelve a estudiar con tu indicación' : 'Se lo he pasado a ' + (who.name || 'el agente') + ': lo vuelve a estudiar';
+      const rb = redirectBox({
+        who: who.name,
+        onFocus: opts.onFocus,
+        onBlur: opts.onBlur,
+        onCancel: () => { rb.remove(); foot.hidden = false; if (btn) btn.focus(); },
+        onSend: async (text) => { await act(item, a, text); finish(label, a); },
+      });
+      foot.after(rb);
+      rb.focusInput();
+    };
+    if (g.decide && !hasRedirect) {
+      const d = el('<div class="it-decide">' + svg('arrow', 12) + '<span></span></div>');
+      d.lastChild.textContent = g.decide;
+      d.title = g.decide;
+      foot.append(d);
+    }
     const acts = el('<div class="acts"></div>');
+    const iconBtn = (name, label, onclick) => {
+      const b = el('<button class="btn ico" type="button">' + svg(name, 14) + '</button>');
+      b.title = label; b.setAttribute('aria-label', label); b.onclick = onclick;
+      return b;
+    };
     let first = true;
     for (const a of item.actions || []) {
       if (a.reply) continue;
-      const b = el('<button class="btn"></button>');
-      b.className = 'btn ' + (a.primary && first ? 'primary' : 'soft');
+      const main = a.primary && first;
       if (a.primary) first = false;
+      if (compact && !main && !hasRedirect) { const b = iconBtn(ACT_ICON[a.id] || 'arrow', a.label, () => run(a, null, b)); acts.append(b); continue; }
+      const b = el('<button class="btn" type="button"></button>');
+      b.className = 'btn ' + (main ? 'primary' : a.redirect || !hasRedirect ? 'soft' : 'ghost');
       b.textContent = a.label;
-      b.onclick = () => run(a, null, b);
+      b.onclick = a.redirect ? () => openRedirect(a, b) : () => run(a, null, b);
       acts.append(b);
     }
-    if (opts.later) { const b = el('<button class="btn ghost push">Luego</button>'); b.onclick = opts.later; acts.append(b); }
+    if (opts.later) {
+      if (compact) acts.append(iconBtn('clock', 'Posponer', opts.later));
+      else { const b = el('<button class="btn ghost">Luego</button>'); b.onclick = opts.later; acts.append(b); }
+    }
+    if (compact) for (const x of opts.extra || []) if (x) acts.append(iconBtn(x.icon, x.title, x.run));
     if (opts.view !== false) {
-      const b = el('<button class="btn ghost' + (opts.later ? '' : ' push') + '">Ver</button>');
-      b.onclick = () => { opts.view ? opts.view() : 0; inv('open_teamit', { path: '/' + (String(item.link || '').startsWith('#/') ? item.link : '#/avisos') }); };
-      acts.append(b);
-    }
-    box.append(acts, err);
+      const go = () => { opts.view ? opts.view() : 0; inv('open_teamit', { path: '/' + (String(item.link || '').startsWith('#/') ? item.link : '#/avisos') }); };
+      if (compact) acts.append(iconBtn('eye', 'Ver', go));
+      else { const b = el('<button class="btn ghost">Ver</button>'); b.onclick = go; acts.append(b); }
+    } else if (compact && opts.open) acts.append(iconBtn('eye', 'Ver el detalle', () => opts.open()));
+    if (acts.childNodes.length) foot.append(acts);
+    if (foot.childNodes.length) box.append(foot);
+    box.append(err);
     return box;
   }
 
-  window.Inbox = { T, inv, api, esc, el, VERB, orb, ago, until, act, DONE, hue, render, lastUndo };
+  window.Inbox = { T, inv, api, esc, el, VERB, orb, ago, until, act, DONE, hue, render, lastUndo, glance, owner, firstSentence, clipWords, countdown, agoDays, parseDate, chipHtml, svg, SOURCES, originLine, rawDetails, redirectBox, REDIRECT_MAX };
 })();

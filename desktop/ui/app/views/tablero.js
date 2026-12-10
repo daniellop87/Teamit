@@ -23,7 +23,7 @@ TM.view('tablero', {
     ];
     const PRIO_N = { urgent: 0, high: 1, medium: 2, low: 3 };
     const SEV = { urgent: ['Urgente', 'bad'], normal: ['Requiere atención', 'warn'], info: ['Para tu información', 'blue'] };
-    const CHANGE_ST = { proposed: ['Propuesto', 'warn'], running: ['Haciéndose', 'ac'], applied: ['Hecho', 'ok'], failed: ['Falló', 'bad'], dismissed: ['Descartado', ''] };
+    const CHANGE_ST = { proposed: ['Propuesto', 'warn'], running: ['Haciéndose', 'ac'], applied: ['Hecho', 'ok'], failed: ['Falló', 'bad'], dismissed: ['Descartado', ''], redirected: ['Cambiado por ti', 'blue'] };
     const MSG_KIND = { consulta: 'consulta', aviso: 'aviso', pregunta: 'pregunta' };
     const MSG_ST = { pending: 'pendiente', answered: 'respondida', failed: 'falló', delivered: 'entregada' };
     const aname = (id) => (TM.agent(id) || {}).name || (id ? id : 'Sin asignar');
@@ -416,6 +416,20 @@ TM.view('tablero', {
       } catch (e) { bad(e); }
       refreshAll();
     }
+    // «Pedir otra cosa»: en la misma tarjeta; vuelve al agente de esta tarea con tu indicación.
+    function redirectChange(x, row) {
+      const box = Inbox.redirectBox({
+        who: aname(x.agent_id),
+        onCancel: () => { box.replaceWith(row); },
+        onSend: async (text) => {
+          await api('changes/' + x.id + '/redirect', { method: 'POST', body: { text } });
+          TM.done('Se lo he pasado a ' + aname(x.agent_id) + ': lo vuelve a estudiar', x.id);
+          refreshAll();
+        },
+      });
+      row.replaceWith(box);
+      box.focusInput();
+    }
     async function dismissChange(x) {
       try { await api('changes/' + x.id + '/dismiss', { method: 'POST', body: {} }); TM.done('Cambio descartado', x.id); } catch (e) { bad(e); }
       refreshAll();
@@ -477,16 +491,22 @@ TM.view('tablero', {
       const st = CHANGE_ST[x.status] || [x.status, ''];
       const args = Object.entries(x.arguments || {});
       const mine = canDecide();
+      const row = h('div', { class: 'row wrap' });
+      row.append(
+        ui.btn('Hacer este cambio', { primary: true, small: true, onclick: () => applyChange(x) }),
+        ui.btn('Pedir otra cosa', { small: true, onclick: () => redirectChange(x, row) }),
+        ui.btn('Descartar', { small: true, ghost: true, onclick: () => dismissChange(x) }));
       return h('div', { class: 'appr-change' },
         h('div', { class: 'row' }, ui.avatar(x.agent_id, 'sm'), h('b', { class: 'grow' }, x.title), ui.badge(st[0], st[1])),
         x.reason ? h('div', { class: 'muted' }, x.reason) : null,
         x.status !== 'proposed' && x.decided_by ? h('div', { class: 'muted small' }, /^autonom/i.test(x.decided_by) ? 'Hecho solo por la autonomía del proyecto.' : 'Decidido por ' + x.decided_by + '.') : null,
-        h('div', { class: 'appr-tool mono' }, (x.connector_name || '?') + ' › ' + x.tool),
-        args.length ? h('dl', { class: 'appr-args' }, args.map(([k, v]) => [h('dt', null, k), h('dd', null, h('code', null, typeof v === 'string' ? v : JSON.stringify(v)))])) : null,
+        x.status === 'redirected' && x.note ? h('div', { class: 'appr-note' }, h('b', null, 'Le pediste otra cosa: '), x.note) : null,
+        x.sentence ? h('div', { class: 'appr-sentence' }, x.sentence) : null,
+        x.for_whom ? h('div', { class: 'muted small' }, 'Para: ' + x.for_whom) : null,
+        x.sentence ? Inbox.rawDetails(x) : h('div', { class: 'appr-tool mono' }, (x.connector_name || '?') + ' › ' + x.tool),
+        !x.sentence && args.length ? h('dl', { class: 'appr-args' }, args.map(([k, v]) => [h('dt', null, k), h('dd', null, h('code', null, typeof v === 'string' ? v : JSON.stringify(v)))])) : null,
         x.error ? h('div', { class: 'small', style: 'color:var(--bad)' }, x.error) : null,
-        x.status === 'proposed' ? (mine ? h('div', { class: 'row wrap' },
-          ui.btn('Hacer este cambio', { primary: true, small: true, onclick: () => applyChange(x) }),
-          ui.btn('Descartar', { small: true, ghost: true, onclick: () => dismissChange(x) }))
+        x.status === 'proposed' ? (mine ? row
           : h('div', { class: 'muted small' }, 'Solo un administrador o el responsable del proyecto puede hacer cambios en sistemas externos.')) : null);
     }
     function runItem(r) {

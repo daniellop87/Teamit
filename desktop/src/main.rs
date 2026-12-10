@@ -6,7 +6,8 @@
 // - La mano: cuando el equipo necesita algo de ti (una pregunta, un permiso, un aviso), una cápsula sube desde la tira sin
 //   quitarte el foco; lo urgente además enciende una luz sobre la barra de tareas. «No molestar» deja pasar solo lo urgente.
 // - Voz: dicta con el micrófono de la barra o con Ctrl+Alt+Espacio; con «Oye Teamit» encendido, basta con decirlo.
-// - La aplicación: una ventana propia (ui/app.html) con todo lo de Teamit, rediseñada para el escritorio.
+// - La aplicación: una ventana propia (ui/app.html) con todo lo de Teamit, rediseñada para el escritorio. Es la única
+//   ventana de Teamit: Teamit.exe la pide con «--abrir[=<pantalla>]» (si ya hay una copia en marcha, se le pasa a ella).
 // Las pantallas van dentro del programa (ui/) y todo lo que piden a Teamit pasa por el comando «api», que habla con el
 // servidor con el código local que le da Teamit.exe: no hay una segunda sesión que abrir. Los cambios llegan en vivo por
 // /api/stream y se avisan a las pantallas con el evento «teamit-change».
@@ -25,6 +26,7 @@ use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 const HUD_W: f64 = 760.0;
@@ -43,7 +45,6 @@ struct Presence {
 struct Shared {
     base: String,
     token: String,
-    supervised: bool,
     presence: Mutex<Presence>,
     panel_hidden_at: Mutex<Option<Instant>>,
     window_title: Mutex<String>, // la ventana que tenías delante al abrir la barra
@@ -172,12 +173,12 @@ fn watch_loop(app: AppHandle) {
 
 #[cfg(windows)]
 mod win {
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, RECT};
-    use windows_sys::Win32::System::Registry::{RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD};
-    use windows_sys::Win32::System::Threading::{CreateMutexW, OpenEventW, SetEvent};
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, RECT, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Registry::{RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
+    use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, INFINITE};
     use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABM_GETTASKBARPOS, APPBARDATA};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+        AllowSetForegroundWindow, ASFW_ANY, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
         HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
@@ -191,7 +192,7 @@ mod win {
         r as isize > 32
     }
 
-    /// Avisa a Teamit.exe por uno de sus eventos con nombre (TeamitAppOpen, TeamitAppMenu...).
+    /// Avisa por un evento con nombre: a Teamit.exe (TeamitAppMenu) o a la copia en marcha (TeamitEscritorioAbrir).
     pub fn signal(name: &str) -> bool {
         let n = wide(name);
         unsafe {
@@ -203,13 +204,63 @@ mod win {
         }
     }
 
+    /// Los nombres que comparten las copias del programa (y Teamit.exe, que mira el mutex para saber si hay una en marcha).
+    /// TEAMIT_ESCRITORIO_ID solo sirve para probar una copia de desarrollo al lado de la instalada sin que se vean.
+    fn named(base: &str) -> String {
+        match std::env::var("TEAMIT_ESCRITORIO_ID") {
+            Ok(id) if !id.is_empty() && id.len() <= 32 && id.chars().all(|c| c.is_ascii_alphanumeric()) => format!("{base}-{id}"),
+            _ => base.to_string(),
+        }
+    }
+
     /// true si ya hay otra copia en marcha. El mutex queda abierto mientras vive el proceso.
     pub fn already_running() -> bool {
-        let n = wide("TeamitEscritorioMutex");
+        let n = wide(&named("TeamitEscritorioMutex"));
         unsafe {
             let h = CreateMutexW(std::ptr::null(), 0, n.as_ptr());
             !h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS
         }
+    }
+
+    /// El evento por el que otra copia (o Teamit.exe, con «--abrir») pide abrir la ventana de la aplicación. La pantalla
+    /// va antes en el registro (HKCU\Software\Teamit, valor EscritorioAbrir), como AbrirEn entre este programa y Teamit.exe.
+    pub fn open_event() -> Option<usize> {
+        let n = wide(&named("TeamitEscritorioAbrir"));
+        let h = unsafe { CreateEventW(std::ptr::null(), 0, 0, n.as_ptr()) }; // reinicio automático, sin señalar
+        if h.is_null() { None } else { Some(h as usize) }
+    }
+
+    pub fn wait_event(h: usize) -> bool {
+        unsafe { WaitForSingleObject(h as HANDLE, INFINITE) == WAIT_OBJECT_0 }
+    }
+
+    /// Lo que hace la segunda copia: deja la pantalla, avisa a la que está en marcha y se va. Si esa copia acaba de
+    /// arrancar y aún no escucha, se reintenta unos segundos.
+    pub fn request_open(path: &str) -> bool {
+        let (s, n, v) = (wide(r"Software\Teamit"), wide(&named("EscritorioAbrir")), wide(path));
+        unsafe {
+            RegSetKeyValueW(HKEY_CURRENT_USER, s.as_ptr(), n.as_ptr(), REG_SZ, v.as_ptr() as *const _, (v.len() * 2) as u32);
+            // Quien la ha lanzado (un clic en el icono, el menú Inicio) tiene el primer plano: se lo cede para que la ventana salga delante.
+            AllowSetForegroundWindow(ASFW_ANY);
+        }
+        let ev = named("TeamitEscritorioAbrir");
+        for _ in 0..40 {
+            if signal(&ev) { return true; }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        false
+    }
+
+    /// La pantalla pedida con request_open (se borra al leerla).
+    pub fn take_open_path() -> Option<String> {
+        let (s, n) = (wide(r"Software\Teamit"), wide(&named("EscritorioAbrir")));
+        let mut buf = [0u16; 260];
+        let mut size = (buf.len() * 2) as u32;
+        let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, s.as_ptr(), n.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as *mut _, &mut size) };
+        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, s.as_ptr(), n.as_ptr()); }
+        if r != 0 { return None; }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..len]))
     }
 
     fn reg_dword(sub: &str, name: &str) -> Option<u32> {
@@ -217,12 +268,6 @@ mod win {
         let (mut v, mut size) = (0u32, 4u32);
         let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, s.as_ptr(), n.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut v as *mut u32 as *mut _, &mut size) };
         if r == 0 { Some(v) } else { None }
-    }
-
-    /// Dónde debe abrirse Teamit.exe (p. ej. «#/avisos»): lo recoge al recibir TeamitAppOpen.
-    pub fn set_open_path(path: &str) {
-        let (s, n, v) = (wide(r"Software\Teamit"), wide("AbrirEn"), wide(path));
-        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, s.as_ptr(), n.as_ptr(), REG_SZ, v.as_ptr() as *const _, (v.len() * 2) as u32); }
     }
 
     pub struct Taskbar { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32, pub autohide: bool, pub left_aligned: bool, pub widgets: bool, pub light: bool }
@@ -664,17 +709,55 @@ fn open_app(app: &AppHandle, path: &str) {
     let _ = w.set_focus();
 }
 
-/// La versión web de siempre: con Teamit.exe detrás, en su ventana; si no, en el navegador.
-fn open_web_page(app: &AppHandle, path: &str) {
-    let hash = path.trim_start_matches('/');
-    #[cfg(windows)]
-    if app.state::<Shared>().supervised {
-        win::set_open_path(hash);
-        if win::signal("TeamitAppOpen") { return; }
+/// Solo pantallas de la aplicación («/», «#/avisos», «/#/tickets/<id>»): lo que llega de fuera con «--abrir» no puede
+/// meter otra cosa en la ventana.
+fn clean_open_path(path: &str) -> String {
+    let ok = path.len() <= 200 && path.chars().all(|c| c.is_ascii_alphanumeric() || "/#_-".contains(c));
+    if ok && !path.is_empty() { path.to_string() } else { "/".into() }
+}
+
+/// Teamit.exe (o un segundo arranque con «--abrir») pide la ventana de la aplicación: se abre aquí, nunca la web.
+#[cfg(windows)]
+fn open_requests(app: AppHandle) {
+    let Some(ev) = win::open_event() else { return };
+    std::thread::spawn(move || {
+        while win::wait_event(ev) {
+            let path = clean_open_path(&win::take_open_path().unwrap_or_default());
+            hide(&app, "hud");
+            hide(&app, "panel");
+            let a = app.clone();
+            std::thread::spawn(move || open_app(&a, &path));
+        }
+    });
+}
+
+/// Copia de seguridad de toda la base de datos (solo administración), guardada en Descargas.
+fn save_backup_file(base: &str, token: &str) -> Result<String, String> {
+    let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).timeout(Duration::from_secs(600)).build();
+    let res = match agent.get(&format!("{base}/api/backup")).set("x-teamit-desktop", token).call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(_, r)) => {
+            let v: Value = r.into_json().unwrap_or(Value::Null);
+            return Err(v["error"].as_str().unwrap_or("Teamit no ha dado la copia").to_string());
+        }
+        Err(_) => return Err("No hay conexión con Teamit. ¿Está abierto?".into()),
+    };
+    let name = res.header("content-disposition")
+        .and_then(|h| h.split("filename=\"").nth(1))
+        .and_then(|s| s.split('"').next())
+        .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
+        .unwrap_or("teamit-copia.db")
+        .to_string();
+    let dir = std::env::var("USERPROFILE").map(|p| std::path::Path::new(&p).join("Downloads")).ok().filter(|d| d.is_dir())
+        .unwrap_or_else(|| prefs_path().parent().map(|p| p.to_path_buf()).unwrap_or_default());
+    let file = dir.join(name);
+    let mut out = std::fs::File::create(&file).map_err(|e| format!("No se puede guardar en {}: {e}", dir.display()))?;
+    if let Err(e) = std::io::copy(&mut res.into_reader(), &mut out) {
+        drop(out);
+        let _ = std::fs::remove_file(&file);
+        return Err(format!("La descarga se ha cortado: {e}"));
     }
-    let url = format!("{}/{}", app.state::<Shared>().base, hash);
-    #[cfg(windows)]
-    { win::open_url(&url); }
+    Ok(file.display().to_string())
 }
 
 /* ---------- Cambios en vivo ---------- */
@@ -747,6 +830,12 @@ async fn voice_listen(app: AppHandle) -> Value {
     }
     #[cfg(not(windows))]
     { let _ = app; json!({ "error": "La voz solo está disponible en Windows" }) }
+}
+
+/// La página está grabando con el micrófono (voz con ElevenLabs): la escucha de «Oye Teamit» lo suelta mientras tanto.
+#[tauri::command]
+fn voice_busy(app: AppHandle, on: bool) {
+    app.state::<Shared>().dictating.store(on, Ordering::Relaxed);
 }
 
 #[tauri::command]
@@ -893,9 +982,24 @@ fn open_url(url: String) -> bool {
     { false }
 }
 
+/// Descarga la copia de seguridad y la enseña en el Explorador. Sin pasar por la versión web.
 #[tauri::command]
-fn open_web(app: AppHandle, path: Option<String>) {
-    open_web_page(&app, path.as_deref().unwrap_or("/"));
+async fn save_backup(app: AppHandle) -> Value {
+    let (base, token) = creds(&app);
+    let r = tauri::async_runtime::spawn_blocking(move || save_backup_file(&base, &token))
+        .await
+        .unwrap_or_else(|_| Err("Fallo interno de Teamit de escritorio".into()));
+    match r {
+        Ok(path) => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn();
+            }
+            json!({ "path": path })
+        }
+        Err(e) => json!({ "error": e }),
+    }
 }
 
 #[tauri::command]
@@ -910,14 +1014,21 @@ fn open_teamit(app: AppHandle, path: Option<String>) {
 /* ---------- Arranque ---------- */
 
 fn main() {
+    // «--abrir[=<pantalla>]»: abrir la ventana de la aplicación al arrancar. Si ya hay una copia en marcha, se le pasa a
+    // ella y esta se va (así Teamit.exe, el menú Inicio o un segundo doble clic siempre llevan a la aplicación).
+    let open_at = std::env::args().find_map(|a| {
+        if a == "--abrir" { Some("/".to_string()) } else { a.strip_prefix("--abrir=").map(clean_open_path) }
+    });
     #[cfg(windows)]
-    if win::already_running() { return; }
+    if win::already_running() {
+        if let Some(path) = &open_at { win::request_open(path); }
+        return;
+    }
     let supervised = std::env::args().any(|a| a == "--supervised");
     let app = tauri::Builder::default()
         .manage(Shared {
             base: base_url(),
             token: std::env::var("TEAMIT_LOCAL_TOKEN").unwrap_or_default(),
-            supervised,
             presence: Mutex::new(Presence::default()),
             panel_hidden_at: Mutex::new(None),
             window_title: Mutex::new(String::new()),
@@ -935,8 +1046,14 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             api, hud_state, hide_window, fit, hud_context, strip_info, show_surface, open_teamit,
-            hand_data, hand_done, hand_reveal, hand_focus, refresh_inbox, voice_listen, voice_status, win_ctl, open_url, open_web
+            hand_data, hand_done, hand_reveal, hand_focus, refresh_inbox, voice_listen, voice_status, voice_busy, win_ctl, open_url, save_backup
         ])
+        // Micrófono sin preguntar cada vez, pero solo para nuestras propias pantallas (todas cargan páginas del programa, nunca
+        // webs de fuera: los enlaces se abren con Windows). Reproducir audio sin gesto, para leer las respuestas cortas.
+        .on_permission_request(|wv, kind| match (wv.label(), kind) {
+            ("hud" | "panel" | "main", PermissionKind::Microphone | PermissionKind::Autoplay) => PermissionResponse::Allow,
+            _ => PermissionResponse::Default,
+        })
         .on_window_event(|win, ev| {
             if let WindowEvent::CloseRequested { api, .. } = ev {
                 if win.label() == "main" { api.prevent_close(); let _ = win.hide(); return; }
@@ -970,7 +1087,6 @@ fn main() {
             let m_hud = MenuItem::with_id(app, "hud", "Barra flotante\tCtrl+Espacio", true, None::<&str>)?;
             let m_panel = MenuItem::with_id(app, "panel", "Misiones\tCtrl+Mayús+Espacio", true, None::<&str>)?;
             let m_app = MenuItem::with_id(app, "app", "Abrir Teamit", true, None::<&str>)?;
-            let m_web = MenuItem::with_id(app, "web", "Versión web", true, None::<&str>)?;
             let m_wait = MenuItem::with_id(app, "waiting", "Lo que te espera", true, None::<&str>)?;
             let strip_on = *app.state::<Shared>().strip_on.lock().unwrap();
             let m_strip = CheckMenuItem::with_id(app, "strip", "Tira en la barra de tareas", true, strip_on, None::<&str>)?;
@@ -987,7 +1103,7 @@ fn main() {
             };
             let sep = PredefinedMenuItem::separator(app)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&m_wait, &m_hud, &m_voice, &m_panel, &m_app, &m_web, &sep, &m_strip, &m_quiet, &m_wake, &sep2, &m_quit])?;
+            let menu = Menu::with_items(app, &[&m_wait, &m_hud, &m_voice, &m_panel, &m_app, &sep, &m_strip, &m_quiet, &m_wake, &sep2, &m_quit])?;
 
             let strip_item = m_strip.clone();
             let quiet_item = m_quiet.clone();
@@ -1001,7 +1117,6 @@ fn main() {
                     "hud" => show_hud(app),
                     "panel" => toggle_panel(app),
                     "app" => open_app(app, "/"),
-                    "web" => open_web_page(app, "/"),
                     "strip" => {
                         let on = {
                             let s = app.state::<Shared>();
@@ -1046,6 +1161,12 @@ fn main() {
                 .build(app)?;
 
             create_windows(&handle)?;
+            #[cfg(windows)]
+            open_requests(handle.clone());
+            if let Some(path) = open_at {
+                let h = handle.clone();
+                std::thread::spawn(move || open_app(&h, &path));
+            }
             watch_loop(handle.clone());
             stream_loop(handle.clone());
             pulse_loop(handle.clone());
