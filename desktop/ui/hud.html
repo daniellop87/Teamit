@@ -9,8 +9,17 @@ html, body { margin: 0; background: transparent; color: #F7F6F3; overflow: hidde
 /* La ventana es transparente: el panel redondeado y su sombra los dibuja la página, igual en todos los Windows. */
 #root { margin: 10px 10px 26px; padding: 14px; display: flex; flex-direction: column; gap: 12px; background: #1D1C1A; border: 1px solid rgba(255,255,255,.08); border-radius: 14px; box-shadow: 0 14px 40px rgba(0,0,0,.38), 0 2px 8px rgba(0,0,0,.2); }
 .row { display: flex; align-items: center; gap: 12px; padding: 4px 6px; }
-.mic { flex: none; width: 30px; height: 30px; border-radius: 50%; background: #3B82F6; display: grid; place-items: center; }
-.mic.busy { background: #F59E0B; animation: pulse 1.4s ease-out infinite; }
+.mic { flex: none; width: 32px; height: 32px; border-radius: 50%; border: 0; padding: 0; background: #3B82F6; display: grid; place-items: center; cursor: pointer; position: relative; transition: background .2s, transform .15s; }
+.mic:hover { transform: scale(1.06); }
+.mic.busy { background: #F59E0B; animation: pulse 1.4s ease-out infinite; cursor: default; }
+.mic .wave { display: none; gap: 2px; align-items: center; height: 14px; }
+.mic.rec { background: #EF4444; box-shadow: 0 0 0 0 rgba(239,68,68,.55); animation: pulseR 1.2s ease-out infinite; }
+.mic.rec svg { display: none; } .mic.rec .wave { display: flex; }
+.wave i { width: 2.5px; border-radius: 2px; background: #fff; animation: bar .9s ease-in-out infinite; }
+.wave i:nth-child(2) { animation-delay: .15s } .wave i:nth-child(3) { animation-delay: .3s } .wave i:nth-child(4) { animation-delay: .45s }
+@keyframes bar { 0%,100% { height: 4px } 50% { height: 14px } }
+@keyframes pulseR { 0% { box-shadow: 0 0 0 0 rgba(239,68,68,.55) } 70% { box-shadow: 0 0 0 12px transparent } 100% { box-shadow: 0 0 0 0 transparent } }
+.speak { margin-left: auto; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(245,158,11,.6) } 70% { box-shadow: 0 0 0 10px transparent } 100% { box-shadow: 0 0 0 0 transparent } }
 textarea { flex: 1; resize: none; border: 0; outline: none; background: transparent; color: #fff; font: 400 18px/1.4 inherit; font-family: inherit; max-height: 120px; }
 textarea::placeholder { color: rgba(247,246,243,.5); }
@@ -43,17 +52,18 @@ button.b:disabled { opacity: .5; cursor: default; }
 <body>
 <div id="root">
   <div class="row">
-    <span class="mic" id="mic" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"></circle><path d="m20 20-4-4"></path></svg></span>
+    <button class="mic" id="mic" title="Hablar (Ctrl+Alt+Espacio)" aria-label="Hablar"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg><span class="wave"><i></i><i></i><i></i><i></i></span></button>
     <textarea id="q" rows="1" placeholder="Pide algo al IT Manager…" aria-label="Pide algo al IT Manager"></textarea>
   </div>
   <div class="chips" id="chips"></div>
   <div class="cards" id="cards"></div>
   <div class="foot">
     <span><span class="k">Intro</span>enviar</span>
-    <span><span class="k">Mayús+Intro</span>nueva línea</span>
+    <span><span class="k">Ctrl+Alt+Espacio</span>hablar</span>
     <a id="new">Nueva conversación</a>
     <a id="full">Seguir en Teamit</a>
-    <span style="margin-left:auto"><span class="k">Esc</span>cerrar</span>
+    <a id="speak" class="speak"></a>
+    <span><span class="k">Esc</span>cerrar</span>
   </div>
 </div>
 <script>
@@ -138,6 +148,58 @@ async function conversation() {
   return c.conversation.id;
 }
 
+/* ---------- Voz ---------- */
+// Dictar pasa por Windows (comando voice_listen); leer la respuesta en voz alta lo hace esta página con las voces de Windows.
+let spoken = false, listening = false;
+const SPEAK = 'teamit.hud.speak';
+const speakOn = () => localStorage.getItem(SPEAK) !== '0';
+function speakLabel() { $('speak').textContent = speakOn() ? 'Leer en voz alta: sí' : 'Leer en voz alta: no'; }
+$('speak').onclick = () => { localStorage.setItem(SPEAK, speakOn() ? '0' : '1'); if (!speakOn()) speechSynthesis.cancel(); speakLabel(); };
+speakLabel();
+
+function chime(up = true) {
+  try {
+    const ctx = new AudioContext(); const o = ctx.createOscillator(); const g = ctx.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(up ? 660 : 880, ctx.currentTime); o.frequency.exponentialRampToValueAtTime(up ? 990 : 590, ctx.currentTime + .12);
+    g.gain.setValueAtTime(.0001, ctx.currentTime); g.gain.exponentialRampToValueAtTime(.12, ctx.currentTime + .02); g.gain.exponentialRampToValueAtTime(.0001, ctx.currentTime + .22);
+    o.connect(g).connect(ctx.destination); o.start(); o.stop(ctx.currentTime + .25); setTimeout(() => ctx.close(), 400);
+  } catch { /* sin audio, sin pitido */ }
+}
+
+/** Lo esencial de una respuesta, para decirlo: sin tablas ni listas largas, dos o tres frases. */
+function sayable(text) {
+  const plain = String(text).replace(/```[\s\S]*?```/g, '').split('\n').filter((l) => !/^\s*\|/.test(l)).join(' ')
+    .replace(/\*\*|__|#+\s|`/g, '').replace(/\[(.+?)\]\(.+?\)/g, '$1').replace(/\s+/g, ' ').trim();
+  const out = []; let n = 0;
+  for (const f of plain.split(/(?<=[.!?])\s+/)) { if (n + f.length > 360 && out.length) break; out.push(f); n += f.length; if (out.length >= 3) break; }
+  return out.join(' ');
+}
+function say(text) {
+  if (!speakOn() || !('speechSynthesis' in window)) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(sayable(text));
+  const v = speechSynthesis.getVoices().find((x) => /^es(-|_)ES/i.test(x.lang)) || speechSynthesis.getVoices().find((x) => /^es/i.test(x.lang));
+  if (v) u.voice = v;
+  u.lang = (v && v.lang) || 'es-ES'; u.rate = 1.05;
+  speechSynthesis.speak(u);
+}
+
+window.voiceListen = async (auto = false) => {
+  if (busy || listening) return;
+  listening = true; speechSynthesis.cancel();
+  $('mic').classList.add('rec'); $('q').placeholder = auto ? 'Dime…' : 'Te escucho…'; $('q').value = '';
+  inv('hud_state', { level: 'listening' });
+  chime(true);
+  let r = {};
+  try { r = (await inv('voice_listen')) || {}; } catch (e) { r = { error: String(e) }; }
+  listening = false; $('mic').classList.remove('rec'); $('q').placeholder = 'Pide algo al IT Manager…';
+  if (r.text) { chime(false); $('q').value = r.text; spoken = true; send(); return; }
+  clearCards();
+  card('<div class="label">Voz</div><div>' + esc(r.error || 'No te he oído.') + '</div>');
+  $('q').focus();
+};
+$('mic').onclick = () => window.voiceListen();
+
 function setBusy(on) {
   busy = on; $('mic').classList.toggle('busy', on); $('q').disabled = on;
   inv('hud_state', { level: on ? 'thinking' : (document.hidden ? null : 'listening') });
@@ -162,8 +224,10 @@ async function send() {
       data = await api('/api/chat/' + id);
     }
     $('q').value = ''; useClip = false; useWin = false; renderChips();
-    render(data, mine && mine.id);
+    const answer = render(data, mine && mine.id);
+    if (spoken && answer) say(answer.body);
   } catch (e) { showError(e); }
+  spoken = false;
   setBusy(false);
   $('q').focus();
 }
@@ -172,7 +236,7 @@ function render(data, mineId) {
   clearCards();
   const idx = data.messages.findIndex((m) => m.id === mineId);
   const answer = data.messages.slice(idx + 1).reverse().find((m) => m.role === 'assistant');
-  if (!answer) return card('<div class="muted">Sin respuesta todavía. Ábrelo en Teamit para seguir.</div>');
+  if (!answer) { card('<div class="muted">Sin respuesta todavía. Ábrelo en Teamit para seguir.</div>'); return null; }
   const ids = new Set([mineId, answer.id]);
   const calls = data.tool_calls.filter((t) => ids.has(t.message_id));
   if (calls.length) {
@@ -181,6 +245,7 @@ function render(data, mineId) {
   }
   card(md(answer.body), 'answer' + (answer.is_error ? ' err' : ''));
   for (const a of data.actions.filter((x) => x.message_id === answer.id && x.status === 'proposed')) actionCard(a);
+  return answer;
 }
 
 function actionCard(a) {
@@ -206,7 +271,11 @@ $('q').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
 });
 $('q').addEventListener('input', () => { $('q').style.height = 'auto'; $('q').style.height = $('q').scrollHeight + 'px'; });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') inv('hide_window', { label: 'hud' }); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (speechSynthesis.speaking) { speechSynthesis.cancel(); return; }
+  inv('hide_window', { label: 'hud' });
+});
 $('new').onclick = () => { localStorage.removeItem(KEY); clearCards(); $('q').focus(); };
 $('full').onclick = () => inv('open_teamit', { path: '/#/inicio' });
 

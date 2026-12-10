@@ -16,6 +16,8 @@ import { AgentError, createAgent, validateAgent } from './agents.js';
 import { makeAccess, targetOf } from './access.js';
 import { approvalsApi } from './api_approvals.js';
 import { inboxApi } from './inbox.js';
+import { autonomyFields } from './autonomy.js';
+import { recordUndo, undoApi } from './undo.js';
 import { vaultApi } from './api_vault.js';
 import { labApi } from './api_lab.js';
 import { createLabTests } from './lab.js';
@@ -331,6 +333,7 @@ export function createApp({
       if (await chatApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await inboxApi({ db, req, res, user, parts, h: helpers, access, worker: jobs })) return undefined;
+      if (await undoApi({ db, req, res, user, parts, h: helpers, worker: jobs })) return undefined;
       if (await labApi({ db, vault, vms, labTests, worker: jobs, req, res, user, parts, h: helpers, access, ...lab })) return undefined;
       if (await vmsApi({ db, vault, vms, req, res, url, user, parts, h: helpers, access })) return undefined;
       if (await systemApi({ db, app, req, res, user, parts, env: process.env, h: helpers })) return undefined;
@@ -400,7 +403,15 @@ export function createApp({
           if (!['existing', 'new'].includes(body.origin_type)) throw new HttpError(400, 'origin_type debe ser "existing" o "new"');
           out.origin_type = body.origin_type;
         }
-        if ('allow_actions' in body) out.allow_actions = body.allow_actions ? 1 : 0;
+        if ('allow_actions' in body) {
+          out.allow_actions = body.allow_actions ? 1 : 0;
+          if (!('autonomy' in body)) out.autonomy = out.allow_actions ? (current && current.allow_actions && current.autonomy !== 'consultar' ? current.autonomy : 'proponer') : 'consultar';
+        }
+        if ('autonomy' in body) {
+          const a = autonomyFields(body.autonomy);
+          if (!a) throw new HttpError(400, 'autonomy debe ser consultar, proponer, confiar o autonomo');
+          Object.assign(out, a);
+        }
         if ('egress_allow' in body) {
           const list = Array.isArray(body.egress_allow) ? body.egress_allow.map((x) => String(x).trim()).filter(Boolean) : null;
           if (!list || list.length > 50) throw new HttpError(400, 'egress_allow debe ser una lista de hasta 50 destinos');
@@ -427,7 +438,7 @@ export function createApp({
         db.prepare('INSERT INTO projects (id, name, description, workdir, created_at) VALUES (?, ?, ?, ?, ?)').run(
           pid, f.name, f.description ?? '', f.workdir ?? null, Date.now(),
         );
-        for (const k of ['budget_usd_month', 'origin_type', 'origin_notes', 'allow_actions', 'egress_allow']) {
+        for (const k of ['budget_usd_month', 'origin_type', 'origin_notes', 'allow_actions', 'autonomy', 'egress_allow']) {
           if (k in f) db.prepare(`UPDATE projects SET ${k} = ? WHERE id = ?`).run(f[k], pid);
         }
         logEvent(db, { actor: `user:${user.username}`, type: 'project_created_pending_audit', entity_type: 'project', entity_id: pid, project_id: pid });
@@ -770,6 +781,9 @@ export function createApp({
         db.prepare(`UPDATE tickets SET ${sets.join(', ')} WHERE id = ?`).run(...values);
         // El cambio de estado hecho por una persona es el veredicto con el que el sistema aprende.
         if ('status' in body) onTicketStatusChange(db, before, before.status, body.status, `user:${user.username}`);
+        if ('status' in body && body.status !== before.status) {
+          recordUndo(db, { user, kind: 'ticket_status', entityId: id, title: before.title, data: { from: before.status, to: body.status }, projectId: before.project_id });
+        }
         return send(res, 200, ticketWithDetail(id));
       }
       if (id && sub === 'comments' && req.method === 'POST') {
@@ -795,6 +809,7 @@ export function createApp({
       }
       if (id && sub === 'run' && req.method === 'POST') {
         const result = await runTicket(db, runtime, id, { fetch: fetchImpl, vault, vms });
+        if (result.auto_approved) { try { jobs.enqueue(id, 'autonomia'); } catch { /* queda en «Por hacer» */ } }
         return send(res, 200, { ...result, ticket: ticketWithDetail(id) });
       }
     }

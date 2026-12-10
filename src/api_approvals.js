@@ -1,3 +1,4 @@
+import { recordUndo } from './undo.js';
 import { randomUUID } from 'node:crypto';
 import { ApprovalError, approve, getApproval, reject, reopen, revoke } from './approvals.js';
 import { applyVerdict } from './learning.js';
@@ -51,8 +52,11 @@ export async function approvalsApi({ db, req, res, url, user, parts, h, access, 
     if (sub === 'reject') {
       const done = reject(db, id, actor, body.reason);
       const now = Date.now();
+      const tk = db.prepare('SELECT title, status FROM tickets WHERE id = ?').get(a.ticket_id);
       db.prepare("UPDATE tickets SET status = 'todo', updated_at = ? WHERE id = ?").run(now, a.ticket_id);
-      db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), a.ticket_id, 'humano', `Plan rechazado por ${user.username}: ${String(body.reason).trim()}`, now);
+      const commentId = randomUUID();
+      db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(commentId, a.ticket_id, 'humano', `Plan rechazado por ${user.username}: ${String(body.reason).trim()}`, now);
+      recordUndo(db, { user, kind: 'approval_reject', entityId: id, title: tk?.title, data: { ticket_id: a.ticket_id, ticket_status: tk?.status, comment_id: commentId }, projectId: a.project_id });
       applyVerdict(db, a.ticket_id, false, actor);
       h.send(res, 200, done);
       return true;

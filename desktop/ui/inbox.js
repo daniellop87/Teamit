@@ -19,8 +19,17 @@
   // Qué hace cada tipo, en una frase corta junto al nombre de quien lo pide.
   const VERB = {
     question: 'te pregunta', approval: 'pide permiso', change: 'quiere cambiar algo', vm: 'pide una máquina',
-    proposal: 'te propuso', notice: 'ha visto algo', blocked: 'se ha atascado', review: 'ha terminado',
+    proposal: 'te propuso', notice: 'ha visto algo', blocked: 'se ha atascado', review: 'ha terminado', meeting: 'te prepara una reunión',
   };
+
+  /** «en 12 min», «ahora», «hace 5 min»: para lo que tiene hora (reuniones). */
+  function until(ms) {
+    const m = Math.round((ms - Date.now()) / 60000);
+    if (m > 90) return 'a las ' + new Date(ms).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+    if (m > 0) return 'en ' + m + ' min';
+    if (m > -2) return 'ahora';
+    return 'empezó hace ' + -m + ' min';
+  }
 
   // Cada agente con su color, siempre el mismo: lo reconoces de un vistazo.
   const HUES = [24, 200, 152, 280, 340, 48, 112, 228];
@@ -42,6 +51,8 @@
 
   /** Ejecuta una acción del elemento. Para responder a una pregunta, `text` es la respuesta. */
   async function act(item, action, text) {
+    // Abrir algo de fuera (el enlace de la reunión): lo abre Windows, no Teamit.
+    if (action.method === 'OPEN') { await inv('open_url', { url: action.path }); return; }
     const body = action.reply ? { answer: text } : action.body;
     const path = action.path.startsWith('/api/') ? action.path : '/api/' + action.path.replace(/^\//, '');
     await api(path, { method: action.method, body });
@@ -50,8 +61,16 @@
 
   const DONE = {
     answer: 'Respuesta enviada', approve: 'Aprobado', reject: 'Rechazado', apply: 'Hecho', dismiss: 'Descartado',
-    accept: 'Encargado al equipo', snooze: 'Vuelve en 1 hora', done: 'Dado por bueno', redo: 'Vuelve a la cola', retry: 'Reintentando',
+    accept: 'Encargado al equipo', snooze: 'Vuelve en 1 hora', done: 'Dado por bueno', redo: 'Vuelve a la cola', retry: 'Reintentando', open: 'Abierto',
   };
+
+  /** Lo último que has hecho sobre este elemento y que todavía se puede deshacer. */
+  async function lastUndo(item) {
+    try {
+      const list = await api('/api/undo');
+      return list.find((u) => u.can_undo && (u.entity_id === item.id || u.entity_id === item.ticket_id)) || null;
+    } catch { return null; }
+  }
 
   /**
    * Dibuja un elemento: quién, qué pide, qué propone y cómo se responde.
@@ -60,7 +79,8 @@
   function render(item, opts = {}) {
     const box = el('<div class="item" style="--h:' + hue(item.who && item.who.id) + '"></div>');
     const who = item.who || {};
-    const meta = [item.from ? 'de ' + esc(item.from) : '', item.severity === 'urgent' ? '<span class="urg">Urgente</span>' : '', item.reminder ? 'vuelve' : '', ago(item.created_at)].filter(Boolean).join(' · ');
+    const when = item.starts_at ? '<span class="' + (item.soon ? 'urg soon' : '') + '">' + esc(until(item.starts_at)) + '</span>' : '';
+    const meta = [item.from ? 'de ' + esc(item.from) : '', item.severity === 'urgent' ? '<span class="urg">Urgente</span>' : '', when, item.reminder ? 'vuelve' : '', item.starts_at ? '' : ago(item.created_at)].filter(Boolean).join(' · ');
     box.append(el('<div class="head">' + orb(who, opts.orbSize || 34).replace('class="orb"', 'class="orb' + (opts.live ? ' live' : '') + '"') +
       '<div class="who"><div><b>' + esc(who.name || 'Teamit') + '</b> ' + esc(VERB[item.kind] || '') + '</div><div class="meta">' + meta + '</div></div>' + (opts.head || '') + '</div>'));
     box.append(el('<div class="ttl">' + esc(item.title) + '</div>'));
@@ -71,15 +91,27 @@
     if (item.proposal) box.append(el('<div class="prop">' + esc(item.proposal) + '</div>'));
 
     const err = el('<div class="err" hidden></div>');
-    const finish = (label) => {
+    const finish = async (label, action) => {
       box.querySelectorAll('.opts, .reply, .acts, .err').forEach((n) => n.remove());
-      box.append(el('<div class="done"><span class="ok">✓</span>' + esc(label) + '</div>'));
+      const done = el('<div class="done"><span class="ok">✓</span><span class="grow">' + esc(label) + '</span></div>');
+      box.append(done);
       opts.onDone && opts.onDone(label);
+      if (action.method === 'OPEN') return;
+      // Un toque y se deshace, mientras nada haya avanzado.
+      const u = await lastUndo(item);
+      if (!u) return;
+      const b = el('<button class="undo">Deshacer</button>');
+      b.onclick = async () => {
+        b.disabled = true;
+        try { await api('/api/undo/' + u.id, { method: 'POST' }); done.innerHTML = '<span class="ok">↶</span><span class="grow">Deshecho: vuelve a estar pendiente</span>'; setTimeout(() => inv('refresh_inbox'), 600); opts.onUndo && opts.onUndo(); }
+        catch (e) { b.remove(); done.append(el('<span class="meta">' + esc(e.message) + '</span>')); }
+      };
+      done.append(b);
     };
     const run = async (action, textValue, btn) => {
       if (btn) btn.disabled = true;
       err.hidden = true;
-      try { await act(item, action, textValue); finish(DONE[action.id] || 'Hecho'); }
+      try { await act(item, action, textValue); finish(DONE[action.id] || 'Hecho', action); }
       catch (e) { err.textContent = e.message; err.hidden = false; if (btn) btn.disabled = false; }
     };
 
@@ -126,5 +158,5 @@
     return box;
   }
 
-  window.Inbox = { T, inv, api, esc, el, VERB, orb, ago, act, DONE, hue, render };
+  window.Inbox = { T, inv, api, esc, el, VERB, orb, ago, until, act, DONE, hue, render, lastUndo };
 })();

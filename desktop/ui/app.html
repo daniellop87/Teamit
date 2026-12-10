@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Teamit</title>
+<link rel="stylesheet" href="inbox.css">
+<link rel="stylesheet" href="app/app.css">
+<link rel="stylesheet" href="app/views.css">
+<link rel="stylesheet" href="app/views/conversacion.css">
+<link rel="stylesheet" href="app/views/tablero.css">
+<link rel="stylesheet" href="app/views/bandeja.css">
+<link rel="stylesheet" href="app/views/sistemas.css">
+<link rel="stylesheet" href="app/views/equipo.css">
+<link rel="stylesheet" href="app/views/proyecto.css">
+</head>
+<body>
+<div id="frame">
+  <header id="top">
+    <div class="brand" data-tauri-drag-region><span class="logo" id="logo"></span><span data-tauri-drag-region>Teamit</span></div>
+    <button id="projectPick" title="Cambiar de proyecto"><span class="dot"></span><span class="ellipsis" id="projectName">Proyecto</span><span style="opacity:.6;display:grid">▾</span></button>
+    <div class="drag" data-tauri-drag-region></div>
+    <div id="search" title="Buscar y hacer (Ctrl+K)"><span id="searchIcon"></span><span class="grow">Buscar o pedir algo…</span><span class="kbd">Ctrl K</span></div>
+    <button class="voice-btn" id="voice" title="Hablar con el IT Manager (Ctrl+Alt+Espacio)" aria-label="Hablar"></button>
+    <div class="drag" data-tauri-drag-region style="flex:0 0 18px"></div>
+    <div class="winctl">
+      <button id="wmin" title="Minimizar" aria-label="Minimizar"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 5h10" stroke="currentColor"/></svg></button>
+      <button id="wmax" title="Maximizar" aria-label="Maximizar"><svg width="10" height="10" viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9" fill="none" stroke="currentColor"/></svg></button>
+      <button id="wclose" class="x" title="Cerrar" aria-label="Cerrar"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 0l10 10M10 0 0 10" stroke="currentColor"/></svg></button>
+    </div>
+  </header>
+  <nav id="side" aria-label="Secciones"></nav>
+  <main id="main"><div id="view"></div></main>
+</div>
+<div id="scrim"></div>
+<div id="toasts" aria-live="polite"></div>
+<script src="inbox.js"></script>
+<script src="app/core.js"></script>
+<script src="app/views/hoy.js"></script>
+<script src="app/views/conversacion.js"></script>
+<script src="app/views/bandeja.js"></script>
+<script src="app/views/tablero.js"></script>
+<script src="app/views/aprobaciones.js"></script>
+<script src="app/views/disenos.js"></script>
+<script src="app/views/auditoria.js"></script>
+<script src="app/views/maquinas.js"></script>
+<script src="app/views/memoria.js"></script>
+<script src="app/views/actividad.js"></script>
+<script src="app/views/equipo.js"></script>
+<script src="app/views/integraciones.js"></script>
+<script src="app/views/proyecto.js"></script>
+<script src="app/views/admin.js"></script>
+<script src="app/shell.js"></script>
+</body>
+</html>

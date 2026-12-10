@@ -1,3 +1,4 @@
+import { recordUndo } from './undo.js';
 import { randomUUID } from 'node:crypto';
 import { RunError } from './errors.js';
 import { availableConnectors } from './connectors.js';
@@ -123,6 +124,7 @@ export function dismissAction(db, id, user, access) {
   const a = visible(db, id, access);
   const done = db.prepare("UPDATE connector_actions SET status = 'dismissed', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'proposed'").run(Date.now(), user.username, id);
   if (Number(done.changes) !== 1) throw new ActionError('Este cambio ya se hizo o se descartó', 409);
+  recordUndo(db, { user, kind: 'change_dismiss', entityId: id, title: a.title, projectId: a.project_id });
   logEvent(db, { actor: `user:${user.username}`, type: 'mcp_action_dismissed', entity_type: 'connector', entity_id: a.connector_id, project_id: a.project_id, detail: { tool: a.tool } });
   return publicAction(db.prepare('SELECT * FROM connector_actions WHERE id = ?').get(id));
 }

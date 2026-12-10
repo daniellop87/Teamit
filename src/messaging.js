@@ -127,8 +127,9 @@ export function answerQuestion(db, id, { answer, by }) {
   if (!text) return { status: 400, error: 'Escribe una respuesta' };
   const now = Date.now();
   db.prepare("UPDATE messages SET status = 'answered', answer = ?, answered_at = ? WHERE id = ?").run(text, now, id);
+  const commentId = randomUUID();
   db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(
-    randomUUID(), q.ticket_id, 'humano', `${by} responde a tu pregunta «${q.body.replace(/\s+/g, ' ').slice(0, 300)}»:\n${text}`, now,
+    commentId, q.ticket_id, 'humano', `${by} responde a tu pregunta «${q.body.replace(/\s+/g, ' ').slice(0, 300)}»:\n${text}`, now,
   );
   let resumed = false;
   const pending = Number(db.prepare("SELECT COUNT(*) AS n FROM messages WHERE ticket_id = ? AND wait = 1 AND status = 'pending'").get(q.ticket_id).n);
@@ -137,5 +138,5 @@ export function answerQuestion(db, id, { answer, by }) {
     db.prepare("UPDATE tickets SET status = 'todo', updated_at = ? WHERE id = ?").run(now, q.ticket_id);
     resumed = true;
   }
-  return { question: { ...q, status: 'answered', answer: text, answered_at: now }, ticketId: q.ticket_id, resumed };
+  return { question: { ...q, status: 'answered', answer: text, answered_at: now }, ticketId: q.ticket_id, resumed, commentId };
 }

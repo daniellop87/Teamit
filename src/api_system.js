@@ -119,7 +119,7 @@ export async function systemApi({ db, app, req, res, user, parts, env, h }) {
     };
   };
 
-  if (!sub && req.method === 'GET') { h.send(res, 200, await view({ fresh: req.headers['x-fresh'] === '1' })); return true; }
+  if (!sub && req.method === 'GET') { h.send(res, 200, await view({ fresh: req.headers['x-fresh'] === '1' || /[?&]fresh=1(&|$)/.test(req.url || '') })); return true; }
 
   if (sub === 'settings' && req.method === 'PUT') {
     if (!app?.settingsFile) throw new h.HttpError(409, 'Esta instalación no guarda ajustes en fichero: se configuran con variables de entorno');

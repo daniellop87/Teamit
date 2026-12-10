@@ -79,6 +79,7 @@ const hhmm = (ms) => new Date(ms).toLocaleTimeString('es-ES', { hour: '2-digit',
 
 const SECTIONS = [
   { title: 'Urgente', warm: true, urgent: true },
+  { title: 'Reuniones', warm: true, kinds: ['meeting'] },
   { title: 'Te preguntan', warm: true, kinds: ['question'] },
   { title: 'Te esperan', warm: true, kinds: ['approval', 'change', 'vm', 'blocked', 'proposal'] },
   { title: 'Avisos', kinds: ['notice'] },
