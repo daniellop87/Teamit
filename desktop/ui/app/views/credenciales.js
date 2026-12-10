@@ -150,11 +150,191 @@
     TM.refresh();
   }
 
+  /* ---------------------------------------------------------------- conectar con un clic (Microsoft 365) */
+  const copy = async (text, done) => { try { await navigator.clipboard.writeText(text); TM.toast(done, { kind: 'ok' }); } catch { TM.toast('No se ha podido copiar', { kind: 'bad' }); } };
+  const left = (until) => { const s = Math.max(0, Math.round((until - Date.now()) / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+
+  /**
+   * «Conectar Microsoft 365»: eliges qué podrán hacer los agentes y Teamit hace el resto. Un administrador entra con un
+   * código; Teamit crea su aplicación en Entra ID, le da los permisos, guarda la credencial, vuelve a entrar con la
+   * aplicación nueva y crea el conector. o: { request } (si un agente la pidió: se le concede al terminar).
+   * Devuelve la credencial creada (o null).
+   */
+  async function connectWizard(data, o = {}) {
+    const { h, ui, api } = TM;
+    const q = o.request || null;
+    let catalog;
+    try { catalog = await api('vault/connect'); } catch (e) { TM.toast(e.message, { kind: 'bad' }); return null; }
+    const P = (catalog.providers || []).find((p) => p.id === (o.provider || 'microsoft'));
+    if (!P) { TM.toast('Este servidor no sabe conectar ' + (o.provider || 'Microsoft 365') + ' solo', { kind: 'bad' }); return null; }
+
+    let presets = P.presets.filter((p) => p.default).map((p) => p.id);
+    let write = false;
+    let audience = 'single';
+    let duration = 'today';
+    let flow = null;     // estado que devuelve el servidor
+    let timer = null;
+    let tick = null;
+    let result = null;
+    let manual = false;
+    const host = h('div', { class: 'col cn' });
+    const stopTimers = () => { clearTimeout(timer); clearInterval(tick); timer = null; tick = null; };
+    const primary = () => host.closest('.modal')?.querySelector('.mf .btn.primary');
+    const setPrimary = (label, show = true) => {
+      const b = primary(); if (!b) return; b.hidden = !show; if (label) b.lastChild.textContent = label;
+      // Al terminar sobra «Cerrar» junto a «Listo».
+      const g = host.closest('.modal')?.querySelector('.mf .btn.ghost'); if (g) g.hidden = !!(flow && flow.status === 'done');
+    };
+
+    /* 1. qué podrán hacer los agentes */
+    function choose() {
+      stopTimers();
+      flow = null;
+      const card = (p) => {
+        const b = h('button', { class: 'cn-perm' + (presets.includes(p.id) ? ' on' : ''), type: 'button', 'aria-pressed': String(presets.includes(p.id)) },
+          h('span', { class: 'cn-check', 'aria-hidden': 'true' }, TM.icon('check', 12)),
+          h('span', { class: 'col', style: 'gap:2px;min-width:0' }, h('b', null, p.label), h('span', { class: 'muted small' }, p.text)));
+        b.onclick = () => {
+          presets = presets.includes(p.id) ? presets.filter((x) => x !== p.id) : [...presets, p.id];
+          b.classList.toggle('on', presets.includes(p.id)); b.setAttribute('aria-pressed', String(presets.includes(p.id)));
+        };
+        return b;
+      };
+      const aud = P.audiences.find((a) => a.id === audience);
+      const audHint = h('div', { class: 'hint' }, aud ? aud.text : '');
+      host.replaceChildren(
+        q ? ui.notice(h('span', null, h('b', null, (TM.agent(q.agent_id) || {}).name || q.agent_id), ' pide «' + q.wanted + '». Al terminar se la concedemos.'), '', { icon: 'key' }) : null,
+        h('div', { class: 'field' }, h('label', null, 'Qué podrán hacer los agentes'), h('div', { class: 'cn-perms' }, P.presets.map(card))),
+        h('div', { class: 'grid g2' },
+          ui.field('Lectura o cambios', ui.chips([{ id: 'read', label: 'Solo leer' }, { id: 'write', label: 'Leer y cambiar' }], write ? 'write' : 'read', (v) => { write = v === 'write'; }), 'Los cambios solo se hacen en trabajos con un plan aprobado.'),
+          h('div', { class: 'field' }, h('label', null, 'Para quién'), ui.chips(P.audiences.map((a) => ({ id: a.id, label: a.label })), audience, (v) => { audience = v; audHint.textContent = (P.audiences.find((a) => a.id === v) || {}).text || ''; }), audHint)),
+        q ? ui.field('Concedérsela a ' + ((TM.agent(q.agent_id) || {}).name || q.agent_id) + ' durante', durationChips(duration, (v) => { duration = v; })) : null,
+        h('div', { class: 'cn-how muted small' }, TM.icon('lock', 13), h('span', null, 'Inicias sesión en la página de Microsoft con «' + P.bootstrap_client + '», la aplicación oficial de Microsoft. Teamit no ve tu contraseña, usa ese acceso solo para prepararlo todo y no lo guarda.')),
+        h('details', { class: 'cr-more' }, h('summary', null, 'Opciones avanzadas'),
+          h('div', { class: 'row cn-adv' },
+            h('div', { class: 'muted small grow' }, '¿No tienes una cuenta de administrador, o tu organización no deja usar la aplicación de Microsoft? Registra tú la aplicación en Entra ID y pega aquí su id.'),
+            ui.btn('Hacerlo a mano', { small: true, onclick: () => { manual = true; host.closest('.modal').querySelector('.mf .btn.ghost').click(); } }))));
+      setPrimary('Conectar');
+    }
+
+    /* 2. cómo va */
+    function stepper(v) {
+      return h('ol', { class: 'cn-steps' }, v.steps.map((s, i) => h('li', { class: 'cn-step ' + s.state },
+        h('span', { class: 'cn-dot', 'aria-hidden': 'true' }, s.state === 'done' ? TM.icon('check', 12) : s.state === 'active' ? h('span', { class: 'spinner' }) : s.state === 'error' ? TM.icon('x', 12) : s.state === 'warn' ? '!' : String(i + 1)),
+        h('span', { class: 'cn-step-l' }, s.label))));
+    }
+    function codeBox(v) {
+      const c = v.code;
+      const forApp = v.code_for === 'app';
+      const until = h('span', { class: 'muted small' }, 'caduca en ' + left(c.expires_at));
+      clearInterval(tick);
+      tick = setInterval(() => { until.textContent = 'caduca en ' + left(c.expires_at); }, 1000);
+      return h('div', { class: 'col cn-code-box' },
+        h('div', null, forApp
+          ? [h('b', null, 'Último paso: entra otra vez, ahora con la aplicación de Teamit.'), ' La de antes solo servía para prepararla. Entra con la cuenta que usarán los agentes.']
+          : [h('b', null, 'Entra con una cuenta de administrador de ' + P.label + '.'), ' Abre la página, escribe el código y acepta los permisos.']),
+        h('div', { class: 'cn-code-row' },
+          h('div', { class: 'cr-code cn-code selectable mono', 'aria-label': 'Código' }, c.user_code),
+          h('div', { class: 'col', style: 'gap:6px' },
+            ui.btn('Copiar código', { icon: 'copy', onclick: () => copy(c.user_code, 'Código copiado') }),
+            ui.btn('Abrir', { primary: true, icon: 'out', onclick: () => TM.inv('open_url', { url: c.verification_uri }) }))),
+        h('div', { class: 'row cn-where' }, h('span', { class: 'muted small' }, 'Página: '), h('a', { class: 'mono small selectable', onclick: () => TM.inv('open_url', { url: c.verification_uri }) }, c.verification_uri)),
+        h('div', { class: 'row cr-wait' }, h('span', { class: 'spinner' }), h('span', { class: 'grow' }, 'Esperando a que entres…'), until));
+    }
+    function paint(v) {
+      flow = v;
+      clearInterval(tick);
+      let panel;
+      if (v.status === 'done') {
+        const who = v.account && (v.account.username || v.account.name);
+        panel = h('div', { class: 'col', style: 'gap:12px' },
+          ui.notice('Listo. Los agentes ya pueden usar ' + P.label + '.', 'ok', { icon: 'check' }),
+          ui.kv([
+            ['Organización', v.org],
+            v.app ? ['Aplicación', v.app.name + (v.app.reused ? ' (ya existía: puesta al día)' : ' (nueva)')] : null,
+            v.connector ? ['Conector', v.connector.name] : null,
+            v.credential ? ['Credencial', h('span', { class: 'mono' }, v.credential.name)] : null,
+            who ? ['Sesión iniciada como', who] : null,
+            v.granted ? ['Concedida a', (TM.agent(v.granted.agent_id) || {}).name || v.granted.agent_id] : null,
+          ]));
+        setPrimary('Listo');
+      } else if (v.status === 'needs_admin') {
+        const c = v.consent || {};
+        panel = h('div', { class: 'col', style: 'gap:10px' },
+          ui.notice(h('span', null, h('b', null, 'Falta que un administrador apruebe los permisos. '), c.reason || ''), 'warn', { icon: 'shield' }),
+          c.detail ? h('div', { class: 'muted small' }, 'Detalle de Microsoft: ' + c.detail) : null,
+          h('div', { class: 'muted' }, 'La aplicación «' + (v.app ? v.app.name : '') + '» ya está creada. Manda este enlace a un administrador global: al abrirlo verá los permisos y pulsará «Aceptar». Después verá una página en blanco; es normal.'),
+          h('div', { class: 'row wrap', style: 'gap:8px' },
+            ui.btn('Copiar enlace', { icon: 'copy', onclick: () => copy(c.consent_url, 'Enlace copiado') }),
+            ui.btn('Abrir enlace', { icon: 'out', onclick: () => TM.inv('open_url', { url: c.consent_url }) }),
+            c.entra_url ? ui.btn('Abrir en Entra', { ghost: true, icon: 'out', onclick: () => TM.inv('open_url', { url: c.entra_url }) }) : null),
+          h('div', null, ui.btn('Ya lo ha aprobado: seguir', { primary: true, icon: 'check', onclick: () => act('continue') })));
+        setPrimary(null, false);
+      } else if (v.status === 'error') {
+        const e = v.error || {};
+        panel = h('div', { class: 'col', style: 'gap:10px' },
+          ui.notice(e.message || 'Algo ha fallado.', 'bad', { icon: 'x' }),
+          e.detail ? h('div', { class: 'muted small selectable' }, 'Detalle de Microsoft: ' + e.detail) : null,
+          h('div', { class: 'row wrap', style: 'gap:8px' },
+            e.retry === 'login' ? ui.btn('Pedir otro código', { primary: true, onclick: () => act('continue') }) : null,
+            e.retry === 'manual' ? ui.btn('Hacerlo a mano', { primary: true, onclick: () => { manual = true; host.closest('.modal').querySelector('.mf .btn.ghost').click(); } }) : null,
+            ui.btn('Empezar otra vez', { primary: e.retry === 'restart', ghost: e.retry !== 'restart', onclick: () => { cancelFlow(); choose(); } })));
+        setPrimary(null, false);
+      } else if (v.code) {
+        panel = codeBox(v);
+        setPrimary(null, false);
+      } else {
+        panel = h('div', { class: 'row cr-wait cn-busy' }, h('span', { class: 'spinner' }), h('span', { class: 'grow' }, v.message || 'Un momento…'));
+        setPrimary(null, false);
+      }
+      host.replaceChildren(stepper(v), panel);
+      clearTimeout(timer);
+      if (v.status === 'waiting' || v.status === 'working') timer = setTimeout(poll, Math.max(2, (v.code && v.code.interval) || 2) * 1000);
+    }
+    async function poll() {
+      if (!flow) return;
+      try { paint(await api('vault/connect/' + flow.id + '/poll', { method: 'POST' })); } catch (e) {
+        if (!flow) return;
+        if (/caducado|no existe/.test(e.message)) paint({ ...flow, status: 'error', error: { message: e.message, retry: 'restart' } });
+        else timer = setTimeout(poll, 4000); // red: se reintenta
+      }
+    }
+    async function act(what) {
+      if (!flow) return;
+      host.replaceChildren(stepper(flow), ui.loading(what === 'continue' ? 'Pidiendo un código para la aplicación de Teamit…' : 'Un momento…'));
+      try { paint(await api('vault/connect/' + flow.id + '/' + what, { method: 'POST' })); } catch (e) { paint({ ...flow, status: 'error', error: { message: e.message, retry: 'restart' } }); }
+    }
+    function cancelFlow() {
+      stopTimers();
+      if (flow && flow.status !== 'done') api('vault/connect/' + flow.id, { method: 'DELETE' }).catch(() => {});
+      flow = null;
+    }
+
+    choose();
+    const r = await TM.modal({ title: P.title, sub: 'Teamit crea la aplicación, le da los permisos y deja el conector «' + P.connector + '» listo. Tú solo inicias sesión.', wide: true, enter: false, cancelLabel: 'Cerrar', body: host,
+      actions: [{ label: 'Conectar', primary: true, run: async () => {
+        if (flow && flow.status === 'done') { result = flow; return true; }
+        if (flow) return false;
+        if (!presets.length) throw new Error('Elige al menos una cosa que puedan hacer los agentes');
+        host.replaceChildren(ui.loading('Pidiendo un código a Microsoft…'));
+        let v;
+        try { v = await api('vault/connect', { method: 'POST', body: { provider: P.id, presets, write, audience, ...(q ? { request_id: q.id, duration } : {}) } }); } catch (e) { choose(); throw e; }
+        paint(v);
+        return false;
+      } }] });
+    if (flow && flow.status === 'done') result = flow;
+    cancelFlow();
+    if (manual) return createWizard(data, { request: q, manual: true });
+    TM.refresh();
+    if (r === null && !result) return null;
+    return result && result.credential ? { id: result.credential.id, name: result.credential.name, type: 'oauth2', connected: true } : null;
+  }
+
   /* ---------------------------------------------------------------- crear una credencial (guiada) */
   const KINDS = [
     { id: 'api_key', icon: 'key', title: 'API key o token', text: 'Una clave que da un servicio. El agente la envía en una cabecera (Authorization u otra).' },
     { id: 'userpass', icon: 'users', title: 'Usuario y contraseña', text: 'Para servicios que piden usuario y contraseña. El agente recibe los dos y la cabecera Basic.' },
-    { id: 'microsoft', icon: 'globe', title: 'Microsoft 365 / Entra ID', text: 'Inicias sesión una vez con tu cuenta; los agentes reciben un token de Microsoft Graph que Teamit renueva solo.' },
+    { id: 'microsoft', icon: 'globe', title: 'Microsoft 365 / Entra ID', text: 'Teamit lo prepara todo: inicias sesión una vez con un código y crea la aplicación, los permisos y el conector.' },
     { id: 'oauth', icon: 'link', title: 'OAuth 2.0 (otro proveedor)', text: 'Inicio de sesión con cualquier proveedor OAuth: escribes sus direcciones y entras una vez.' },
     { id: 'ssh', icon: 'lock', title: 'Clave SSH', text: 'Acceso a un servidor por SSH con clave privada (o contraseña).' },
     { id: 'advanced', icon: 'gear', title: 'Otro (avanzado)', text: 'Certificados, cadenas de conexión, inicio de sesión web, OAuth de aplicación o campos libres.' },
@@ -168,7 +348,9 @@
   async function createWizard(data, o = {}) {
     const { h, ui, api, state } = TM;
     const q = o.request || null;
-    let kind = q && isMs(q.wanted + ' ' + q.reason) ? 'microsoft' : null;
+    let kind = o.manual || (q && isMs(q.wanted + ' ' + q.reason)) ? 'microsoft' : null;
+    // Microsoft 365 lo prepara Teamit solo; el camino a mano queda en «Opciones avanzadas» de esa pantalla.
+    if (kind === 'microsoft' && !o.manual) return connectWizard(data, { request: q });
     let duration = 'today';
     const host = h('div', { class: 'col cr-wizard' });
     let read = null; // función que devuelve el cuerpo para crear
@@ -178,7 +360,11 @@
       host.replaceChildren(
         q ? ui.notice(h('span', null, h('b', null, (TM.agent(q.agent_id) || {}).name || q.agent_id), ' pide «' + q.wanted + '». Créala aquí y se la concedemos al terminar.'), '', { icon: 'key' }) : null,
         h('div', { class: 'muted' }, 'Una credencial es una contraseña, clave o inicio de sesión que Teamit guarda cifrado y entrega a los agentes cuando la necesitan. ¿De qué clase es?'),
-        h('div', { class: 'cr-kinds' }, KINDS.map((k) => h('button', { class: 'cr-kind' + (k.id === kind ? ' on' : ''), type: 'button', onclick: () => { kind = k.id; if (k.id === 'advanced') { host.dataset.advanced = '1'; host.closest('.modal').querySelector('.mf .btn.primary').click(); return; } form(); } },
+        h('div', { class: 'cr-kinds' }, KINDS.map((k) => h('button', { class: 'cr-kind' + (k.id === kind ? ' on' : ''), type: 'button', onclick: () => {
+          kind = k.id;
+          if (k.id === 'advanced' || (k.id === 'microsoft' && !o.manual)) { host.dataset[k.id === 'advanced' ? 'advanced' : 'connect'] = '1'; host.closest('.modal').querySelector('.mf .btn.primary').click(); return; }
+          form();
+        } },
           h('span', { class: 'cr-kind-ic' }, TM.icon(k.icon, 18)), h('span', { class: 'col', style: 'gap:2px' }, h('b', null, k.title), h('span', { class: 'muted small' }, k.text))))));
     }
 
@@ -283,7 +469,7 @@
       }
       const k = KINDS.find((x) => x.id === kind);
       host.replaceChildren(
-        h('div', { class: 'row cr-kind-head' }, h('span', { class: 'cr-kind-ic' }, TM.icon(k.icon, 18)), h('b', { class: 'grow' }, k.title), ui.btn('Cambiar', { small: true, ghost: true, onclick: pick })),
+        h('div', { class: 'row cr-kind-head' }, h('span', { class: 'cr-kind-ic' }, TM.icon(k.icon, 18)), h('b', { class: 'grow' }, k.title + (kind === 'microsoft' ? ' · a mano' : '')), ui.btn('Cambiar', { small: true, ghost: true, onclick: pick })),
         ...specific, common,
         q ? ui.field('Concedérsela a ' + ((TM.agent(q.agent_id) || {}).name || q.agent_id) + ' durante', durationChips(duration, (v) => { duration = v; })) : null);
     }
@@ -292,6 +478,7 @@
     const made = await TM.modal({ title: 'Nueva credencial', sub: 'Se guarda cifrada. Los agentes la reciben como variables de entorno y nunca la ven escrita.', wide: true, enter: false, body: host,
       actions: [{ label: q ? 'Crear y conceder' : 'Crear credencial', primary: true, run: async () => {
         if (host.dataset.advanced) return 'advanced';
+        if (host.dataset.connect) return 'connect';
         if (!read) throw new Error('Elige qué clase de credencial es');
         const body = read();
         const s = await api('vault/secrets', { method: 'POST', body });
@@ -299,7 +486,8 @@
         return s;
       } }] });
     if (made === 'advanced') return (await advancedEditor(null, data, { request: q, duration })) || null;
-    if (made && made.type === 'oauth2') await signIn(made);
+    if (made === 'connect') return connectWizard(data, { request: q });
+    if (made && made.type === 'oauth2' && !made.connected) await signIn(made);
     return made || null;
   }
 
@@ -626,6 +814,7 @@
           h('div', { class: 'cr-grid' }, g.items.sort((a, b) => a.display.label.localeCompare(b.display.label, 'es')).map(card)))));
       }
       async function newOne() { const s = await createWizard(data); if (s) { TM.toast('Credencial guardada', { kind: 'ok' }); reload(); } }
+      async function connectMs() { const s = await connectWizard(data); if (s) { TM.toast('Microsoft 365 conectado', { kind: 'ok' }); reload(); } }
       paintList();
 
       /* accesos en vigor */
@@ -654,7 +843,9 @@
 
       root.replaceChildren(
         ui.head('Credenciales', 'Contraseñas, claves e inicios de sesión que usan los agentes. Se guardan cifradas; los agentes las reciben cuando las necesitan y nunca las ven escritas.',
-          ui.btn('Nueva credencial', { primary: true, icon: 'plus', onclick: safe(newOne) })),
+          h('div', { class: 'row', style: 'gap:8px' },
+            ui.btn('Conectar Microsoft 365', { icon: 'globe', onclick: safe(connectMs) }),
+            ui.btn('Nueva credencial', { primary: true, icon: 'plus', onclick: safe(newOne) }))),
         h('div', { class: 'adm cr' },
           summary,
           (st.warnings || []).map((w) => ui.notice(w, 'warn', { icon: 'shield' })),

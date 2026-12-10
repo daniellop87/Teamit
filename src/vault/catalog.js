@@ -184,3 +184,80 @@ export function wantedLabel(request, secrets, opts = {}) {
   const w = String(request.wanted ?? '').trim();
   return w.length > 80 ? `${w.slice(0, 80)}…` : w;
 }
+
+// ------------------------------------------------------------------ «Conectar» con un clic
+/**
+ * Proveedores que Teamit sabe dejar listos solo, con un clic y un inicio de sesión con código de dispositivo: Teamit entra
+ * con una aplicación del propio proveedor («bootstrap»), crea lo que haga falta (la aplicación, sus permisos, el
+ * consentimiento), guarda la credencial y crea el conector. Cada proveedor declara aquí sus pasos, los permisos que
+ * puede elegir una persona y el conector que deja; la parte que habla con el proveedor vive en su «driver»
+ * (src/vault/connect_<id>.js). Solo datos: nada de esto es secreto.
+ */
+export const GRAPH_APP_ID = '00000003-0000-0000-c000-000000000000';
+
+export const CONNECT_PROVIDERS = [
+  {
+    id: 'microsoft',
+    label: 'Microsoft 365',
+    title: 'Conectar Microsoft 365',
+    text: 'Un administrador inicia sesión una vez con un código. Teamit crea su aplicación en Entra ID, le da los permisos que elijas y deja listo el conector «Microsoft 365 (Graph)».',
+    /**
+     * Aplicación pública de Microsoft con la que se prepara todo: «Microsoft Graph Command Line Tools» (la de Microsoft
+     * Graph PowerShell y la CLI de Graph). Admite el código de dispositivo y pedir cualquier permiso delegado de Graph con
+     * consentimiento en el momento. La de Azure CLI no sirve: entre aplicaciones de Microsoft el consentimiento va
+     * preautorizado y no deja pedir Application.ReadWrite.All. Su token solo vive en memoria durante la preparación.
+     * Sin offline_access a propósito: no se quiere un refresh token de esta aplicación (ni siquiera en memoria).
+     */
+    bootstrap: {
+      client_id: '14d82eec-204b-4c2f-b7e8-296a70dab67e',
+      client_name: 'Microsoft Graph Command Line Tools',
+      tenant: 'organizations',
+      scopes: ['openid', 'profile', 'https://graph.microsoft.com/User.Read', 'https://graph.microsoft.com/Application.ReadWrite.All', 'https://graph.microsoft.com/DelegatedPermissionGrant.ReadWrite.All'],
+      verification_uri: 'https://microsoft.com/devicelogin',
+    },
+    steps: [
+      { id: 'signin', label: 'Inicia sesión' },
+      { id: 'app', label: 'Creando la aplicación' },
+      { id: 'consent', label: 'Dando permisos' },
+      { id: 'connect', label: 'Conectando' },
+      { id: 'done', label: 'Listo' },
+    ],
+    audiences: [
+      { id: 'single', label: 'Solo mi organización', text: 'Lo normal: los agentes trabajan en tu inquilino.' },
+      { id: 'multi', label: 'Varias organizaciones (GDAP)', text: 'La aplicación vale para otros inquilinos; cada cliente la aprueba en el suyo.' },
+    ],
+    // Siempre: saber quién ha entrado y renovar el token sin volver a entrar.
+    base_scopes: ['openid', 'profile', 'offline_access', 'User.Read'],
+    // Lo que puede elegir una persona, en castellano llano. read: solo consultar; write: lo que añade «Leer y cambiar».
+    presets: [
+      { id: 'directory', label: 'Leer usuarios y grupos', text: 'Quién es quién, grupos y licencias.', read: ['User.Read.All', 'Group.Read.All'], write: ['User.ReadWrite.All', 'Group.ReadWrite.All'], default: true },
+      { id: 'mail', label: 'Correo', text: 'El correo de la cuenta con la que se entra.', read: ['Mail.Read'], write: ['Mail.ReadWrite', 'Mail.Send'] },
+      { id: 'calendar', label: 'Calendario', text: 'Citas y disponibilidad.', read: ['Calendars.Read'], write: ['Calendars.ReadWrite'] },
+      { id: 'teams', label: 'Teams', text: 'Equipos, canales y chats.', read: ['Team.ReadBasic.All', 'Channel.ReadBasic.All', 'Chat.Read'], write: ['ChannelMessage.Send', 'Chat.ReadWrite'] },
+      { id: 'files', label: 'SharePoint y OneDrive', text: 'Sitios, bibliotecas y archivos.', read: ['Sites.Read.All', 'Files.Read.All'], write: ['Sites.ReadWrite.All', 'Files.ReadWrite.All'] },
+      { id: 'intune', label: 'Intune', text: 'Equipos, configuraciones y aplicaciones gestionadas.', read: ['DeviceManagementManagedDevices.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All'], write: ['DeviceManagementManagedDevices.ReadWrite.All', 'DeviceManagementConfiguration.ReadWrite.All', 'DeviceManagementApps.ReadWrite.All'] },
+      { id: 'audit', label: 'Auditoría', text: 'Inicios de sesión, cambios, informes y directivas (solo lectura).', read: ['AuditLog.Read.All', 'Directory.Read.All', 'Reports.Read.All', 'Policy.Read.All'], write: [] },
+    ],
+    connector: { name: 'Microsoft 365 (Graph)', type: 'microsoft_graph', api: 'https://graph.microsoft.com/v1.0' },
+  },
+];
+
+export const connectProvider = (id) => CONNECT_PROVIDERS.find((p) => p.id === id) ?? null;
+
+/** Permisos delegados que salen de lo elegido (sin repetir, en orden): los de siempre y los de cada preset. */
+export function connectScopes(provider, presetIds = [], write = false) {
+  const out = [...(provider.base_scopes ?? [])];
+  for (const p of provider.presets) {
+    if (!presetIds.includes(p.id)) continue;
+    for (const s of [...p.read, ...(write ? p.write : [])]) if (!out.includes(s)) out.push(s);
+  }
+  return out;
+}
+
+/** Lo que necesita la pantalla para ofrecer «Conectar» (sin la parte interna del bootstrap). */
+export const publicProvider = (p) => ({
+  id: p.id, label: p.label, title: p.title, text: p.text, steps: p.steps, audiences: p.audiences,
+  bootstrap_client: p.bootstrap.client_name, verification_uri: p.bootstrap.verification_uri,
+  presets: p.presets.map((x) => ({ id: x.id, label: x.label, text: x.text, default: !!x.default, writable: x.write.length > 0, read: x.read, write: x.write })),
+  connector: p.connector.name,
+});

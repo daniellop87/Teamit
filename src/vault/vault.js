@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrate, openDb } from '../db.js';
 import { VaultError, keyId, loadKey, open, parseKey, seal } from './crypto.js';
-import { AUTO_TYPES, FILE_FIELDS, INTERNAL_TYPES, SECRET_TYPES, computeValue, envPlan, hostsOf, inspectPrivateKey, normalizeParams, prefixOf, requiredFields, usageHint } from './access.js';
+import { AUTO_TYPES, FILE_FIELDS, INTERNAL_TYPES, SECRET_TYPES, computeValue, envPlan, hostsOf, inspectPrivateKey, msGraph, normalizeParams, prefixOf, requiredFields, usageHint } from './access.js';
 import { assertSafeUrl, canSendSecret } from '../netsafe.js';
 
 export { VaultError, SECRET_TYPES };
@@ -342,7 +342,7 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     if (fromId) return fromId;
     if (params.provider !== 'microsoft' || !/graph\.microsoft\.com/.test(params.scopes ?? '')) return null;
     try {
-      const res = await fetchImpl('https://graph.microsoft.com/v1.0/me?%24select=displayName,userPrincipalName,mail', { headers: { authorization: `Bearer ${data.access_token}`, accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(8000) });
+      const res = await fetchImpl(`${msGraph(env)}/v1.0/me?%24select=displayName,userPrincipalName,mail`, { headers: { authorization: `Bearer ${data.access_token}`, accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(8000) });
       if (!res.ok) return null;
       const me = JSON.parse((await res.text()).slice(0, 20_000));
       const clean = (v) => (typeof v === 'string' ? v.slice(0, 120) : undefined);

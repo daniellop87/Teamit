@@ -21,6 +21,7 @@ import { setTimeDeps } from './timeassist.js';
 import { autonomyFields } from './autonomy.js';
 import { recordUndo, undoApi } from './undo.js';
 import { vaultApi } from './api_vault.js';
+import { createConnectFlows } from './vault_connect.js';
 import { labApi } from './api_lab.js';
 import { createLabTests } from './lab.js';
 import { createProxmox } from './proxmox.js';
@@ -136,12 +137,18 @@ export function createApp({
   lab = {},
   // Mi tiempo: en las pruebas se sustituye la llamada al conector que imputa (nunca se llama a uno de verdad).
   timeCaller = null, timeClock = null,
+  // «Conectar Microsoft 365»: en las pruebas se sustituye la espera entre reintentos (nunca se llama a Microsoft de verdad).
+  connectOptions = {},
 }) {
   // `bus` reparte los avisos de cambio a los paneles abiertos (flujo /api/stream); `worker` es la cola de ejecuciones.
   // Lo que el chat imputa («sí» a «¿Lo imputo?») usa el mismo conector y el mismo reloj que «Mi tiempo» (en las pruebas, simulados).
   if (timeCaller || timeClock) setTimeDeps({ caller: timeCaller, clock: timeClock });
   const events = bus ?? new EventEmitter();
   events.setMaxListeners(0);
+  const connect = vault ? createConnectFlows({ db, vault, fetch: fetchImpl ?? globalThis.fetch, ...connectOptions, onChange: () => {
+    events.emit('event', { type: 'changed', resource: 'vault', id: null });
+    events.emit('event', { type: 'changed', resource: 'connectors', id: null });
+  } }) : null;
   const jobs = worker ?? createWorker(db, runtime, { fetch: fetchImpl, bus: events, concurrency, vault, vms });
   const labTests = vault && vms ? createLabTests({ db, vault, vms, createClient: lab.createClient ?? createProxmox }) : null;
   const limiter = createLimiter({ max: 5 });
@@ -312,7 +319,7 @@ export function createApp({
     // Vault de secretos: solo administradores (ni siquiera para leer los metadatos).
     if (resource === 'vault') {
       if (!isAdmin) throw new HttpError(403, 'Solo para administradores');
-      if (await vaultApi({ db, vault, req, res, url, user, parts, h: { send, readJson, HttpError } })) return undefined;
+      if (await vaultApi({ db, vault, connect, req, res, url, user, parts, h: { send, readJson, HttpError } })) return undefined;
       throw new HttpError(404, 'Ruta no encontrada');
     }
 
