@@ -17,7 +17,7 @@ let stdin = '';
 if (args.includes('-p')) for await (const chunk of process.stdin) stdin += chunk;
 const fileOf = (flag) => (args.includes(flag) ? readFileSync(args[args.indexOf(flag) + 1], 'utf8') : null);
 const seen = {
-  args, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(TMCP_|TEAMIT_|FAKE_|MCP_)/.test(k))), cwd: process.cwd(),
+  args, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(TMCP_|TEAMIT_|FAKE_|MCP_|ENABLE_TOOL_SEARCH$)/.test(k))), cwd: process.cwd(),
   prompt: stdin, system: fileOf('--append-system-prompt-file'), mcp: fileOf('--mcp-config'),
 };
 const result = { type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(seen), total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } };

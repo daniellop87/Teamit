@@ -6,6 +6,7 @@ import { logEvent } from './events.js';
 import { parseBlock } from './protocol.js';
 import { slaHours } from './runner.js';
 import { nativeMcp, nativePromptLines } from './mcp/native.js';
+import { pickConnectors, rankConnectors, toolBudget, toolSearchOn } from './toolbudget.js';
 import { cleanLink, normOrigin, webLinkLines } from './mcp/weblinks.js';
 import { fixedModelOf } from './router.js';
 import { WORK_RULES, learnToolUse, saveLearned, taskMemoryLines, toolMemoryLines } from './toolmemory.js';
@@ -321,7 +322,7 @@ export function buildWatchPrompt({ db, watch, native = null, known = [], now = D
     '',
     `Fecha y hora actual: ${new Date(now).toISOString()}. ${since ? `Última revisión: ${since}; céntrate en lo que ha llegado o cambiado desde entonces.` : 'Es la primera revisión: céntrate en lo de las últimas 24 horas y en lo que siga pendiente.'}`,
     '',
-    ...nativePromptLines(native),
+    ...nativePromptLines(native, { first: native ? rankConnectors(db, native.servers, { text: `${watch.name} ${watch.instructions}` }) : null }),
     '',
     'Cómo trabajas:',
     '1. Consulta con tus herramientas qué hay nuevo o pendiente.',
@@ -417,6 +418,12 @@ export async function runWatch(db, runtime, vault, watchId, { env = process.env 
     // Solo consulta (write: false), esté como esté el interruptor de escritura.
     if (runtime.nativeMcp) {
       native = runtime.nativeMcp() ? await nativeMcp({ db, vault, projectId, runId: `watch-${runId}`, write: false }) : null;
+      // Sin búsqueda de herramientas (p. ej. con un proxy propio) no caben todas las definiciones: solo las que encajan con la vigilancia.
+      if (native && !toolSearchOn() && native.est_tokens > toolBudget()) {
+        const only = pickConnectors(db, native.servers, { text: `${watch.name} ${watch.instructions}`, budget: toolBudget() });
+        native.cleanup();
+        native = await nativeMcp({ db, vault, projectId, runId: `watch-${runId}`, write: false, only });
+      }
       if (!native) throw new Error('No hay ningún sistema conectado que se pueda consultar. Conecta el correo o la herramienta de tickets en Integraciones y marca qué herramientas puede usar.');
     }
     const known = db.prepare('SELECT source_key FROM watch_items WHERE watch_id = ? ORDER BY created_at DESC LIMIT 150').all(watchId).map((r) => r.source_key);
