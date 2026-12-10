@@ -1,6 +1,6 @@
 import { recordUndo } from './undo.js';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { RunError, slaHours } from './runner.js';
+import { RunError, abortError, slaHours } from './runner.js';
 import { parseBlock } from './protocol.js';
 import { callAgent } from './agentcall.js';
 import { createReview, runReview } from './review/engine.js';
@@ -33,6 +33,192 @@ const DEFAULT_TITLE = 'Nueva conversación';
 export class ChatError extends RunError {}
 
 const activeTurns = new Set(); // conversaciones cuyo IT Manager está respondiendo en ESTE proceso
+
+/* ---------- En directo: la respuesta a trozos, «Parar» y la cola ---------- */
+
+export const MAX_QUEUE = 10;
+const LIVE_MAX_WAIT = 20_000; // lo que espera como mucho /live (el programa de escritorio corta a los 30 s)
+const LIVE_BATCH_MS = 40; // los trozos que llegan casi a la vez salen en una sola respuesta
+// Respuesta en curso por conversación: { turnId, raw, text, activity, startedAt, controller, stop, tools }.
+// raw es lo que el modelo lleva escrito en este mensaje; text, lo que se enseña (sin los bloques de acciones ni consultas).
+const turns = new Map();
+const changedAt = new Map(); // conversación -> número del último cambio (solo crece)
+const waiters = new Map(); // conversación -> quienes esperan en /live
+let clock = 0;
+const changeFns = new Set();
+
+/** Aviso cuando cambia algo de una conversación que no pasa por una petición (termina una respuesta, se envía uno de la cola…). */
+export function onChatChange(fn) {
+  changeFns.add(fn);
+  return () => changeFns.delete(fn);
+}
+
+/** Algo cambió: despierta a quien espera en /live. quiet: solo un trozo más de texto (no se avisa a los paneles). */
+function touchLive(id, { quiet = false } = {}) {
+  changedAt.set(id, ++clock);
+  const set = waiters.get(id);
+  if (set?.size) {
+    waiters.delete(id);
+    for (const fn of set) fn();
+  }
+  if (!quiet) for (const fn of changeFns) { try { fn(id); } catch { /* quien escucha nunca rompe el chat */ } }
+}
+
+const BLOCK_KINDS = '(?:acciones|consultas|memoria)';
+const DONE_BLOCKS = new RegExp('```' + BLOCK_KINDS + '[ \\t]*\\r?\\n[\\s\\S]*?```', 'gi');
+const OPEN_BLOCK = new RegExp('```' + BLOCK_KINDS, 'i');
+
+/**
+ * Lo que se enseña de una respuesta que se está escribiendo: sin los bloques de acciones, consultas y memoria (se quitan
+ * enteros y, si uno está a medias, desde donde empieza) y sin la última línea si podría ser el principio de uno. Así lo
+ * que se enseña solo crece, y al terminar coincide con el mensaje guardado.
+ */
+export function streamVisible(raw) {
+  let t = String(raw ?? '').replace(DONE_BLOCKS, '');
+  const open = t.search(OPEN_BLOCK);
+  if (open >= 0) t = t.slice(0, open);
+  const tail = t.match(/(^|\n)[ \t]*`{1,3}[A-Za-z]*$/);
+  if (tail) t = t.slice(0, tail.index + tail[1].length);
+  return t.replace(/^\s+/, '');
+}
+
+export function listQueue(db, conversationId) {
+  return db.prepare('SELECT id, body, created_at, updated_at FROM chat_queue WHERE conversation_id = ? ORDER BY position, created_at, rowid').all(conversationId);
+}
+
+/** Estado en directo de una conversación: lo que lleva escrito el IT Manager, qué está haciendo y la cola. */
+export function liveView(db, conversationId) {
+  const conv = db.prepare('SELECT status, queue_paused FROM chat_conversations WHERE id = ?').get(conversationId);
+  const t = turns.get(conversationId);
+  return {
+    seq: changedAt.get(conversationId) ?? 0,
+    status: conv?.status ?? 'idle',
+    turn_id: t?.turnId ?? null,
+    text: t?.text ?? '',
+    activity: t?.activity ?? '',
+    started_at: t?.startedAt ?? null,
+    queue: conv ? listQueue(db, conversationId) : [],
+    queue_paused: Number(conv?.queue_paused ?? 0) === 1,
+  };
+}
+
+/**
+ * Espera (como mucho `ms`) a que cambie algo después de `since` y devuelve el estado en directo. Es una espera larga:
+ * quien la usa vuelve a llamar en cuanto recibe la respuesta, así que cada trozo llega casi al momento sin conexiones
+ * abiertas aparte (sirve igual en el navegador y en el programa de escritorio). `onClose` permite cortarla si se va el cliente.
+ */
+export async function waitLive(db, conversationId, since = 0, ms = 0, onClose = null) {
+  if ((changedAt.get(conversationId) ?? 0) > since || ms <= 0) return liveView(db, conversationId);
+  await new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      waiters.get(conversationId)?.delete(wake);
+      resolve();
+    };
+    const wake = () => setTimeout(finish, LIVE_BATCH_MS);
+    const timer = setTimeout(finish, Math.min(ms, LIVE_MAX_WAIT));
+    if (!waiters.has(conversationId)) waiters.set(conversationId, new Set());
+    waiters.get(conversationId).add(wake);
+    onClose?.(finish);
+  });
+  return liveView(db, conversationId);
+}
+
+const queueText = (body) => {
+  const text = typeof body === 'string' ? body.trim() : '';
+  if (!text) throw new ChatError('Escribe un mensaje', 400);
+  if (text.length > MAX_MESSAGE) throw new ChatError(`El mensaje supera ${MAX_MESSAGE} caracteres`, 400);
+  return text;
+};
+
+function enqueue(db, conversationId, text) {
+  const { n, top } = db.prepare('SELECT COUNT(*) AS n, MAX(position) AS top FROM chat_queue WHERE conversation_id = ?').get(conversationId);
+  if (Number(n) >= MAX_QUEUE) throw new ChatError(`Ya hay ${MAX_QUEUE} mensajes en cola: espera a que se envíen`, 429);
+  const now = Date.now();
+  const item = { id: randomUUID(), body: text, created_at: now, updated_at: now };
+  db.prepare('INSERT INTO chat_queue (id, conversation_id, body, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(item.id, conversationId, text, Number(top ?? 0) + 1, now, now);
+  touchLive(conversationId);
+  return item;
+}
+
+const queued = (db, conversationId, queueId) => {
+  const item = db.prepare('SELECT * FROM chat_queue WHERE id = ? AND conversation_id = ?').get(queueId, conversationId);
+  if (!item) throw new ChatError('Ese mensaje ya no está en la cola (puede que ya se haya enviado)', 404);
+  return item;
+};
+
+export function editQueued(db, conversationId, queueId, body) {
+  const text = queueText(body);
+  queued(db, conversationId, queueId);
+  db.prepare('UPDATE chat_queue SET body = ?, updated_at = ? WHERE id = ?').run(text, Date.now(), queueId);
+  touchLive(conversationId);
+  return listQueue(db, conversationId);
+}
+
+export function removeQueued(db, conversationId, queueId) {
+  queued(db, conversationId, queueId);
+  db.prepare('DELETE FROM chat_queue WHERE id = ?').run(queueId);
+  touchLive(conversationId);
+  return listQueue(db, conversationId);
+}
+
+/**
+ * Para la respuesta en curso. Lo que el IT Manager llevaba escrito se guarda marcado como interrumpido y nada de lo que
+ * iba a proponer se crea. pause: la cola espera a que la persona la reanude («Parar»); sin pausa, sigue con el siguiente
+ * mensaje de la cola («Enviar ahora»). Devuelve false si no había ninguna respuesta en marcha.
+ */
+export function stopTurn(db, conversationId, { pause = true } = {}) {
+  const t = turns.get(conversationId);
+  if (pause) db.prepare('UPDATE chat_conversations SET queue_paused = 1 WHERE id = ?').run(conversationId);
+  if (!t || t.controller.signal.aborted) { touchLive(conversationId); return false; }
+  t.stop = pause ? 'stop' : 'now';
+  t.activity = 'Parando…';
+  t.controller.abort('Parada por la persona');
+  touchLive(conversationId);
+  return true;
+}
+
+/** Reanuda la cola después de «Parar»: si el IT Manager no está respondiendo, envía ya el primero. */
+export function resumeQueue(db, runtime, conversationId, env = process.env, vault = null) {
+  db.prepare('UPDATE chat_conversations SET queue_paused = 0 WHERE id = ?').run(conversationId);
+  touchLive(conversationId);
+  drainQueue(db, runtime, conversationId, env, vault);
+  return liveView(db, conversationId);
+}
+
+/** «Enviar ahora»: ese mensaje pasa el primero de la cola y, si el IT Manager está respondiendo, se le para para enviarlo ya. */
+export function sendQueuedNow(db, runtime, conversationId, queueId, env = process.env, vault = null) {
+  queued(db, conversationId, queueId);
+  const { low } = db.prepare('SELECT MIN(position) AS low FROM chat_queue WHERE conversation_id = ?').get(conversationId);
+  db.prepare('UPDATE chat_queue SET position = ?, updated_at = ? WHERE id = ?').run(Number(low ?? 0) - 1, Date.now(), queueId);
+  db.prepare('UPDATE chat_conversations SET queue_paused = 0 WHERE id = ?').run(conversationId);
+  if (!stopTurn(db, conversationId, { pause: false })) drainQueue(db, runtime, conversationId, env, vault);
+  return liveView(db, conversationId);
+}
+
+/** Envía el siguiente mensaje de la cola si el IT Manager está libre y la cola no está en pausa. */
+function drainQueue(db, runtime, conversationId, env, vault) {
+  if (activeTurns.has(conversationId)) return;
+  const conv = db.prepare('SELECT queue_paused FROM chat_conversations WHERE id = ?').get(conversationId);
+  if (!conv || Number(conv.queue_paused) === 1) return;
+  const next = listQueue(db, conversationId)[0];
+  if (!next) return;
+  if (activeTurns.size >= MAX_CONCURRENT_TURNS) {
+    // Demasiadas respuestas a la vez en el servidor: se vuelve a intentar en un momento (la cola no se pierde).
+    setTimeout(() => drainQueue(db, runtime, conversationId, env, vault), 2000).unref?.();
+    return;
+  }
+  db.prepare('DELETE FROM chat_queue WHERE id = ?').run(next.id);
+  try {
+    startTurn(db, runtime, conversationId, next.body, env, vault);
+  } catch (err) {
+    console.error(err);
+  }
+}
 
 /* ---------- Conversaciones ---------- */
 
@@ -68,17 +254,19 @@ export function listConversations(db, username) {
 export function getConversation(db, id) {
   const conversation = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(id);
   if (!conversation) return null;
-  const messages = db.prepare('SELECT id, role, body, is_error, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at, rowid').all(id)
-    .map((m) => ({ ...m, is_error: Number(m.is_error) === 1 }));
+  const messages = db.prepare('SELECT id, role, body, is_error, interrupted, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at, rowid').all(id)
+    .map((m) => ({ ...m, is_error: Number(m.is_error) === 1, interrupted: Number(m.interrupted) === 1 }));
   const actions = db.prepare('SELECT * FROM chat_actions WHERE conversation_id = ? ORDER BY created_at, rowid').all(id).map(publicAction);
   const tool_calls = db
     .prepare('SELECT id, message_id, round, connector_name, tool, arguments, status, result_preview, error, duration_ms FROM chat_tool_calls WHERE conversation_id = ? ORDER BY created_at, rowid')
     .all(id).map((t) => ({ ...t, arguments: (() => { try { return JSON.parse(t.arguments); } catch { return {}; } })() }));
-  return { conversation, messages, actions, tool_calls };
+  const { queue, queue_paused, ...live } = liveView(db, id);
+  return { conversation, messages, actions, tool_calls, queue, queue_paused, live };
 }
 
 export function deleteConversation(db, id) {
   db.prepare('DELETE FROM chat_conversations WHERE id = ?').run(id);
+  changedAt.delete(id);
 }
 
 /* ---------- Prompt del IT Manager ---------- */
@@ -192,7 +380,7 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
   let chars = 0;
   const lines = [];
   for (const m of [...history].reverse().slice(0, HISTORY_MESSAGES)) {
-    const line = `${m.role === 'user' ? 'Persona' : 'IT Manager'}: ${m.body}`;
+    const line = `${m.role === 'user' ? 'Persona' : 'IT Manager'}: ${m.body}${Number(m.interrupted) === 1 ? ' [la persona paró esta respuesta antes de que terminara]' : ''}`;
     chars += line.length;
     if (chars > HISTORY_CHARS) break;
     lines.unshift(line);
@@ -380,29 +568,55 @@ export function parseActions(db, output, catalog = [], { projectId = 'general' }
 /* ---------- Un turno de conversación ---------- */
 
 /**
- * Un mensaje de la persona. opts.context va delante del mensaje solo en el prompt de este turno (no se guarda ni se ve);
+ * Un mensaje de la persona. Si el IT Manager está respondiendo en esta conversación (o hay mensajes esperando en la cola),
+ * el mensaje va a la cola y se envía solo cuando le toque: nunca hay dos respuestas a la vez en la misma conversación.
+ * Devuelve { queued } con el mensaje en cola, o { queued: null } si se envió ya.
+ * opts.context va delante del mensaje solo en el prompt de este turno (no se guarda ni se ve);
  * opts.proposeOnly: en este turno el IT Manager solo consulta y propone (sin escrituras directas aunque el interruptor esté encendido).
+ * opts.queueIfBusy = false: si está respondiendo, error 409 en vez de cola (lo usa «Pedir otra cosa», que lleva contexto propio).
  */
 export function sendMessage(db, runtime, conversationId, body, env = process.env, vault = null, opts = {}) {
-  const text = typeof body === 'string' ? body.trim() : '';
-  if (!text) throw new ChatError('Escribe un mensaje', 400);
-  if (text.length > MAX_MESSAGE) throw new ChatError(`El mensaje supera ${MAX_MESSAGE} caracteres`, 400);
+  const text = queueText(body);
   const conv = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(conversationId);
   if (!conv) throw new ChatError('Conversación no encontrada', 404);
-  if (conv.status === 'thinking' && activeTurns.has(conversationId)) {
-    throw new ChatError('El IT Manager todavía está respondiendo; espera un momento', 409);
+  const canQueue = opts.queueIfBusy !== false;
+  if (activeTurns.has(conversationId)) {
+    if (!canQueue) throw new ChatError('El IT Manager todavía está respondiendo; espera un momento', 409);
+    return { queued: enqueue(db, conversationId, text) };
+  }
+  // Ya había mensajes esperando (la cola quedó en pausa): este va detrás y la cola se reanuda, en orden.
+  if (canQueue && listQueue(db, conversationId).length) {
+    const item = enqueue(db, conversationId, text);
+    resumeQueue(db, runtime, conversationId, env, vault);
+    return { queued: item };
   }
   if (activeTurns.size >= MAX_CONCURRENT_TURNS) {
     throw new ChatError('Hay demasiadas conversaciones respondiéndose a la vez; inténtalo en unos segundos', 429);
   }
+  startTurn(db, runtime, conversationId, text, env, vault, opts);
+  return { queued: null };
+}
+
+/** Guarda el mensaje de la persona y pone al IT Manager a responder (en segundo plano). */
+function startTurn(db, runtime, conversationId, text, env, vault, opts = {}) {
+  const conv = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(conversationId);
   const now = Date.now();
   db.prepare("INSERT INTO chat_messages (id, conversation_id, role, body, created_at) VALUES (?, ?, 'user', ?, ?)").run(randomUUID(), conversationId, text, now);
   const title = conv.title === DEFAULT_TITLE ? (text.length > 60 ? `${text.slice(0, 57)}…` : text) : conv.title;
   db.prepare("UPDATE chat_conversations SET status = 'thinking', title = ?, updated_at = ? WHERE id = ?").run(title, now, conversationId);
   activeTurns.add(conversationId);
-  runTurn(db, runtime, conversationId, opts.context ? `${opts.context}\n\n${text}` : text, env, vault, { proposeOnly: !!opts.proposeOnly })
+  const turn = { turnId: randomUUID(), raw: '', text: '', activity: 'Pensando…', startedAt: now, controller: new AbortController(), stop: null, tools: new Map() };
+  turns.set(conversationId, turn);
+  touchLive(conversationId);
+  runTurn(db, runtime, conversationId, opts.context ? `${opts.context}\n\n${text}` : text, env, vault, { proposeOnly: !!opts.proposeOnly, turn })
     .catch((err) => console.error(err))
-    .finally(() => activeTurns.delete(conversationId));
+    .finally(() => {
+      activeTurns.delete(conversationId);
+      turns.delete(conversationId);
+      // Lo siguiente de la cola sale ya, antes de avisar: quien mira ve la respuesta terminada y la siguiente empezada a la vez.
+      drainQueue(db, runtime, conversationId, env, vault);
+      touchLive(conversationId);
+    });
 }
 
 /** Ejecuta una consulta que pidió el IT Manager, la anota y devuelve el texto que se le entrega como resultado. */
@@ -435,17 +649,40 @@ async function runQuery({ db, pool, catalog, conversationId, turnId, round, q, n
   return `[${n}] ${conn?.name ?? q.connector} › ${q.tool}(${JSON.stringify(q.arguments).slice(0, 300)})\n${status === 'ok' ? text : `NO SE PUDO: ${error}`}`;
 }
 
-async function runTurn(db, runtime, conversationId, message, env, vault, { proposeOnly = false } = {}) {
+async function runTurn(db, runtime, conversationId, message, env, vault, { proposeOnly = false, turn = null } = {}) {
   const conv = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(conversationId);
-  const turnId = randomUUID();
+  // Sin `turn` (llamada directa, p. ej. en pruebas) se trabaja igual, solo que nadie lo ve en directo ni lo puede parar.
+  turn ??= { turnId: randomUUID(), raw: '', text: '', activity: '', startedAt: Date.now(), controller: new AbortController(), stop: null, tools: new Map() };
+  const { turnId } = turn;
+  const signal = turn.controller.signal;
   const projectId = conv.project_id ?? 'general';
-  const finish = (body, isError, actions = []) => {
+  const show = (patch) => { Object.assign(turn, patch); touchLive(conversationId, { quiet: true }); };
+  // La respuesta a trozos: lo que se enseña y, en una línea, qué está haciendo (nunca el detalle de las herramientas).
+  const onStream = (e) => {
+    if (signal.aborted) return;
+    if (e.type === 'reset') turn.raw = '';
+    else if (e.type === 'text') { turn.raw += e.text; turn.activity = 'Escribiendo…'; }
+    else if (e.type === 'tool') {
+      turn.tools.set(e.id, { ...e, done: false, is_error: false, preview: '' });
+      const where = e.connector_name || 'una herramienta';
+      turn.activity = e.write ? `Haciendo un cambio en ${where}…` : `Consultando ${where}…`;
+    } else if (e.type === 'tool_result') {
+      const t = turn.tools.get(e.id);
+      if (t) Object.assign(t, { done: true, is_error: !!e.is_error, preview: String(e.preview ?? '') });
+      turn.activity = 'Pensando…';
+    }
+    show({ text: streamVisible(turn.raw) });
+  };
+  // Si el runtime no atiende a la señal, la respuesta se da por parada igualmente (lo que llegue después se descarta).
+  const stopped = new Promise((_, reject) => signal.addEventListener('abort', () => reject(abortError(signal)), { once: true }));
+  stopped.catch(() => {});
+  const finish = (body, isError, actions = [], { interrupted = false } = {}) => {
     const now = Date.now();
     db.exec('BEGIN');
     try {
       const messageId = randomUUID();
-      db.prepare('INSERT INTO chat_messages (id, conversation_id, role, body, is_error, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(messageId, conversationId, 'assistant', body, isError ? 1 : 0, now);
+      db.prepare('INSERT INTO chat_messages (id, conversation_id, role, body, is_error, interrupted, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(messageId, conversationId, 'assistant', body, isError ? 1 : 0, interrupted ? 1 : 0, now);
       const insert = db.prepare('INSERT INTO chat_actions (id, conversation_id, message_id, kind, title, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
       for (const a of actions) insert.run(randomUUID(), conversationId, messageId, a.kind, a.title, JSON.stringify(a.payload), now);
       db.prepare('UPDATE chat_tool_calls SET message_id = ? WHERE turn_id = ?').run(messageId, turnId);
@@ -462,7 +699,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
     const manager = db.prepare('SELECT * FROM agents WHERE id = ? AND retired_at IS NULL').get(MANAGER_ID);
     if (!manager) throw new Error('No hay IT Manager en el equipo');
     // El último mensaje de la persona ya está guardado: el historial es lo anterior.
-    const all = db.prepare('SELECT role, body FROM chat_messages WHERE conversation_id = ? ORDER BY created_at, rowid').all(conversationId);
+    const all = db.prepare('SELECT role, body, interrupted FROM chat_messages WHERE conversation_id = ? ORDER BY created_at, rowid').all(conversationId);
     const history = all.slice(0, -1);
     const catalog = mcpCatalog(db, projectId);
     // Con Claude Code de verdad, el IT Manager usa los conectores directamente (incluidos los de la cuenta de Claude Code).
@@ -473,8 +710,11 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
     let results = '';
     let calls = 0;
     for (let round = 1; ; round++) {
+      if (signal.aborted) throw abortError(signal);
       const canQuery = !!pool && round <= MAX_ROUNDS && calls < MAX_CALLS_PER_TURN;
-      const output = await callAgent({
+      // Cada vuelta empieza una respuesta nueva: lo de la vuelta anterior (antes de las consultas) se descarta.
+      if (round > 1) show({ raw: '', text: '', activity: 'Pensando…' });
+      const output = await Promise.race([stopped, callAgent({
         db, runtime, env, agent: manager, projectId: conv.project_id,
         text: buildChatPrompt({ db, conv, history, message, catalog, results, canQuery, native, vault }),
         runId: `chat-${conversationId}-${Date.now()}`,
@@ -482,6 +722,8 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
         maxUsd: Number(env.TEAMIT_CHAT_CALL_MAX_USD ?? 3),
         model: env.TEAMIT_CHAT_MODEL ?? null,
         mcp: native,
+        onStream,
+        signal,
         record: (u) => {
           db.prepare('INSERT INTO chat_costs (id, conversation_id, agent_id, input_tokens, output_tokens, cost_usd, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
             .run(randomUUID(), conversationId, manager.id, u.input_tokens, u.output_tokens, u.cost_usd, u.started_at);
@@ -498,7 +740,8 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
           const writes = u.tool_calls.filter((t) => t.write && t.status === 'ok');
           if (writes.length) logEvent(db, { actor: `agent:${MANAGER_ID}`, type: 'mcp_tools_used', entity_type: 'chat', entity_id: conversationId, project_id: conv.project_id, detail: { calls: u.tool_calls.length, writes: writes.map((t) => `${t.connector_name} › ${t.tool}`).slice(0, 20) } });
         },
-      });
+      })]);
+      if (signal.aborted) throw abortError(signal);
       const queries = canQuery ? parseQueries(output) : [];
       if (!queries.length) {
         try { saveLearned(db, { output, projectId, author: MANAGER_ID }); } catch { /* aprender es un extra */ }
@@ -507,12 +750,21 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
         // Los conectores se cierran antes de dar la respuesta por terminada: "libre" significa que no queda nada vivo.
         await pool?.closeAll();
         pool = null;
-        finish(visible || 'Te propongo esto:', false, actions);
+        if (signal.aborted) throw abortError(signal);
+        const body = visible || 'Te propongo esto:';
+        // Lo último que se enseña en directo es exactamente lo que queda guardado.
+        turn.text = body;
+        finish(body, false, actions);
         return;
       }
       const batch = queries.slice(0, Math.min(MAX_CALLS_PER_ROUND, MAX_CALLS_PER_TURN - calls));
       const lines = [];
-      for (const q of batch) lines.push(await runQuery({ db, pool, catalog, conversationId, turnId, round, q, n: ++calls }));
+      for (const q of batch) {
+        if (signal.aborted) throw abortError(signal);
+        const conn = catalog.find((c) => c.slug === q.connector || c.id === q.connector);
+        show({ activity: `Consultando ${conn?.name ?? q.connector}…` });
+        lines.push(await runQuery({ db, pool, catalog, conversationId, turnId, round, q, n: ++calls }));
+      }
       results += `${results ? '\n\n' : ''}${lines.join('\n\n')}`;
     }
   } catch (err) {
@@ -520,11 +772,40 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
     pool = null;
     native?.cleanup();
     native = null;
-    finish(`No he podido responder: ${String(err.message).slice(0, 300)}. Puedes volver a intentarlo.`, true);
+    if (signal.aborted) finishStopped(db, { conversationId, turnId, turn, finish });
+    else finish(`No he podido responder: ${String(err.message).slice(0, 300)}. Puedes volver a intentarlo.`, true);
   } finally {
     await pool?.closeAll();
     native?.cleanup();
   }
+}
+
+/**
+ * La persona paró la respuesta: se guarda lo que el IT Manager llevaba escrito, marcado como interrumpido. No se crea
+ * ninguna propuesta (las acciones solo se leen de una respuesta completa) ni se aprende nada de ella. Las herramientas
+ * que llegó a usar quedan anotadas; si paró mientras hacía un cambio en un sistema, se dice para que se compruebe.
+ */
+function finishStopped(db, { conversationId, turnId, turn, finish }) {
+  const now = Date.now();
+  const ins = db.prepare(
+    `INSERT INTO chat_tool_calls (id, conversation_id, turn_id, round, connector_id, connector_name, tool, arguments, status, result_preview, error, duration_ms, created_at)
+     VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+  );
+  const unsure = [];
+  for (const t of [...turn.tools.values()].slice(0, 100)) {
+    if (!String(t.name ?? '').startsWith('mcp__')) continue;
+    const ok = t.done && !t.is_error;
+    if (t.write && !t.done) unsure.push(t.connector_name || t.tool);
+    ins.run(randomUUID(), conversationId, turnId, t.connector_id ?? '', t.write ? `${t.connector_name} (cambio)` : (t.connector_name ?? ''), t.tool ?? t.name, JSON.stringify(t.arguments ?? {}).slice(0, 2000),
+      ok ? 'ok' : 'error', ok ? String(t.preview ?? '').slice(0, 500) : '', ok ? '' : (t.done ? String(t.preview ?? '').slice(0, 300) : 'Se paró antes de terminar'), now);
+  }
+  let body = streamVisible(turn.raw).trim();
+  if (unsure.length) {
+    body += `${body ? '\n\n' : ''}Se paró mientras hacía un cambio en ${[...new Set(unsure)].join(', ')}: comprueba en el sistema si llegó a hacerse antes de repetirlo.`;
+  }
+  turn.text = body;
+  finish(body, false, [], { interrupted: true });
+  logEvent(db, { actor: `agent:${MANAGER_ID}`, type: 'chat_stopped', entity_type: 'chat', entity_id: conversationId, detail: { chars: body.length, tools: turn.tools.size, unsure: unsure.length } });
 }
 
 /** Al arrancar: los turnos que quedaron a medias por un apagado se cierran con un aviso. */
@@ -536,6 +817,8 @@ export function recoverOrphanChats(db) {
       .run(randomUUID(), r.id, 'Se interrumpió mi respuesta porque el servidor se reinició. Vuelve a enviarme tu mensaje.', now);
     db.prepare("UPDATE chat_conversations SET status = 'idle', updated_at = ? WHERE id = ?").run(now, r.id);
   }
+  // Lo que quedó en cola no se envía solo tras un reinicio: espera a que la persona lo reanude o lo envíe.
+  db.prepare('UPDATE chat_conversations SET queue_paused = 1 WHERE id IN (SELECT DISTINCT conversation_id FROM chat_queue)').run();
   // Las acciones que estaban ejecutándose en un conector no se sabe cómo acabaron: se marcan como fallidas.
   db.prepare("UPDATE chat_actions SET status = 'failed', error = 'Se interrumpió por un reinicio del servidor; comprueba el sistema antes de repetirla', decided_at = ? WHERE status = 'running'").run(now);
   return rows.length;
@@ -708,7 +991,7 @@ export function redirectAction(db, runtime, actionId, user, access, rawText, env
     'Te dice qué quiere en su lugar. Estúdialo de nuevo y no hagas cambios por tu cuenta: si hace falta uno, propónlo como acción para que lo apruebe; si no hace falta, responde.]',
   ].join('\n');
   try {
-    sendMessage(db, runtime, conv.id, `En lugar de «${action.title}», quiero esto: ${text}`, env, vault, { context, proposeOnly: true });
+    sendMessage(db, runtime, conv.id, `En lugar de «${action.title}», quiero esto: ${text}`, env, vault, { context, proposeOnly: true, queueIfBusy: false });
   } catch (err) {
     // El IT Manager no puede responder ahora (está contestando otra cosa): la propuesta vuelve a quedar pendiente.
     db.prepare("UPDATE chat_actions SET status = 'proposed', note = '', decided_at = NULL, decided_by = NULL WHERE id = ? AND status = 'redirected'").run(actionId);

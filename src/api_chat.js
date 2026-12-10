@@ -1,6 +1,6 @@
 import {
-  ChatError, applyAction, canUseConversation, createConversation, deleteConversation, dismissAction,
-  getConversation, listConversations, redirectAction, sendMessage, MANAGER_ID,
+  ChatError, applyAction, canUseConversation, createConversation, deleteConversation, dismissAction, editQueued,
+  getConversation, listConversations, redirectAction, removeQueued, resumeQueue, sendMessage, sendQueuedNow, stopTurn, waitLive, MANAGER_ID,
 } from './chat.js';
 import { autoWrite, usableConnectors } from './mcp/registry.js';
 import { billingView } from './billing.js';
@@ -10,7 +10,7 @@ import { billingView } from './billing.js';
  * Devuelve true si atendió la petición.
  */
 export async function chatApi({ db, runtime, vault, settings, worker = null, req, res, url, user, parts, env, h, access }) {
-  const [resource, id, sub, subId] = parts;
+  const [resource, id, sub, subId, verb] = parts;
   if (resource !== 'chat') return false;
 
   const own = (conversationId) => {
@@ -66,12 +66,54 @@ export async function chatApi({ db, runtime, vault, settings, worker = null, req
     return true;
   }
 
+  // Si el IT Manager está respondiendo, el mensaje va a la cola (queued) y se envía solo cuando le toque.
   if (id && id !== 'actions' && sub === 'messages' && req.method === 'POST') {
     own(id);
     const body = await h.readJson(req);
-    sendMessage(db, runtime, id, body.body, env, vault);
-    h.send(res, 202, getConversation(db, id));
+    const { queued } = sendMessage(db, runtime, id, body.body, env, vault);
+    h.send(res, 202, { ...getConversation(db, id), queued });
     return true;
+  }
+
+  // La respuesta en directo: espera larga (?since=<seq>&wait=<ms>) que vuelve en cuanto hay algo nuevo.
+  if (id && id !== 'actions' && sub === 'live' && !subId && req.method === 'GET') {
+    own(id);
+    const since = Number(url.searchParams.get('since')) || 0;
+    const wait = Math.max(0, Math.min(Number(url.searchParams.get('wait')) || 0, 20_000));
+    const view = await waitLive(db, id, since, wait, (stop) => req.on('close', stop));
+    if (!res.writableEnded && !res.destroyed) h.send(res, 200, view);
+    return true;
+  }
+
+  // «Parar»: corta la respuesta en curso (se queda lo escrito, marcado como interrumpido) y deja la cola en pausa.
+  if (id && id !== 'actions' && sub === 'stop' && !subId && req.method === 'POST') {
+    own(id);
+    const stopped = stopTurn(db, id);
+    h.send(res, 200, { stopped });
+    return true;
+  }
+  if (id && id !== 'actions' && sub === 'resume' && !subId && req.method === 'POST') {
+    own(id);
+    h.send(res, 200, resumeQueue(db, runtime, id, env, vault));
+    return true;
+  }
+
+  // La cola: cambiar el texto, quitar o «Enviar ahora» (para la respuesta en curso y envía ese).
+  if (id && id !== 'actions' && sub === 'queue' && subId) {
+    own(id);
+    if (!verb && req.method === 'PATCH') {
+      const body = await h.readJson(req);
+      h.send(res, 200, { queue: editQueued(db, id, subId, body.body) });
+      return true;
+    }
+    if (!verb && req.method === 'DELETE') {
+      h.send(res, 200, { queue: removeQueued(db, id, subId) });
+      return true;
+    }
+    if (verb === 'now' && req.method === 'POST') {
+      h.send(res, 200, sendQueuedNow(db, runtime, id, subId, env, vault));
+      return true;
+    }
   }
 
   if (id && id !== 'actions' && !sub && req.method === 'DELETE') {

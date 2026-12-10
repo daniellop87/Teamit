@@ -1,5 +1,7 @@
 // Conversación con el IT Manager: a la izquierda las conversaciones, a la derecha el hilo y el cuadro para escribir.
 // El IT Manager propone (tareas, especialistas, cambios en sistemas, evaluaciones) y la persona aprueba o descarta.
+// La respuesta se ve según la escribe (espera larga a chat/<id>/live), se puede parar («Parar» o Esc) y lo que escribes
+// mientras tanto espera en una cola (en el servidor: la ve igual la barra flotante) y se envía sola al terminar.
 (function () {
   const LAST = 'teamit.chat.last';
   const MAX = 8000;
@@ -22,9 +24,12 @@
     title: 'Conversación', icon: 'chat', group: '', order: 2, full: true,
     async render(root, param, ctx) {
       const { h, ui, api, icon, state } = TM;
-      const S = { list: [], listErr: null, conv: null, messages: [], actions: [], tool_calls: [], info: null, busy: false, seq: 0, loadingConv: false, running: new Set(), q: '', sig: '', fails: 0 };
+      const S = { list: [], listErr: null, conv: null, messages: [], actions: [], tool_calls: [], info: null, busy: false, seq: 0, loadingConv: false, running: new Set(), q: '', sig: '', fails: 0,
+        live: { seq: 0, text: '', activity: '', turn_id: null }, queue: [], queuePaused: false };
       let alive = true;
-      let thinkEl = null;
+      let thinkEl = null, streamEl = null, activityEl = null;
+      let following = null; // conversación cuya respuesta se está siguiendo en directo
+      let editingQ = null; // mensaje de la cola que se está editando
 
       const thinking = () => !!(S.conv && S.conv.status === 'thinking');
       const draftKey = () => (S.conv ? S.conv.id : '');
@@ -53,6 +58,8 @@
       const input = h('textarea', { class: 'cv-input', rows: 1, maxlength: String(MAX), 'aria-label': 'Mensaje para el IT Manager',
         placeholder: 'Escribe lo que necesitas, p. ej. «Quiero montar un servidor de ficheros»' });
       const sendBtn = h('button', { class: 'cv-send', type: 'button', title: 'Enviar (Intro)', 'aria-label': 'Enviar', onclick: () => send(input.value) }, icon('send', 17, 2.1));
+      const stopBtn = h('button', { class: 'cv-stop', type: 'button', hidden: true, title: 'Parar la respuesta (Esc)', 'aria-label': 'Parar la respuesta', onclick: () => stopReply() }, icon('stop', 13, 2.2), 'Parar');
+      const queueBox = h('div', { class: 'cv-queue', hidden: true, 'aria-label': 'Mensajes en cola' });
       // Lo que preguntas hablando puede contestarse en voz alta (solo respuestas muy cortas, con ElevenLabs).
       let voiceTyped = false;
       const micBtn = h('button', { class: 'voice-btn cv-mic', type: 'button', title: 'Hablar: lo que digas se escribe aquí (vuelve a pulsar para terminar)', 'aria-label': 'Hablar',
@@ -69,9 +76,11 @@
       paintSpeak();
       if (V) V.config().then((c) => { speakBtn.hidden = !c.tts_on; }).catch(() => {});
       const counter = h('span', { class: 'cv-count' });
+      const hint = h('div', { class: 'cv-hint' });
       const composer = h('div', { class: 'cv-composer' },
-        h('div', { class: 'cv-box' }, input, h('div', { class: 'cv-box-tools' }, counter, speakBtn, micBtn, sendBtn)),
-        h('div', { class: 'cv-hint' }, 'Intro para enviar · Mayús + Intro para una línea nueva. El IT Manager propone y tú decides: no se crea nada hasta que lo apruebas.'));
+        queueBox,
+        h('div', { class: 'cv-box' }, input, h('div', { class: 'cv-box-tools' }, counter, speakBtn, micBtn, stopBtn, sendBtn)),
+        hint);
       const shell = h('div', { class: 'conv' }, side, h('section', { class: 'cv-main' }, headBox, bannerBox, thread, composer));
 
       input.addEventListener('input', () => { if (!input.value.trim()) voiceTyped = false; drafts.set(draftKey(), input.value); autogrow(); paintComposer(); });
@@ -85,10 +94,18 @@
       }
       function paintComposer() {
         const len = input.value.length;
-        sendBtn.disabled = S.busy || thinking() || !input.value.trim();
+        const busyNow = thinking();
+        // Mientras responde se puede seguir escribiendo: lo que envíes espera en la cola.
+        sendBtn.disabled = !input.value.trim();
         sendBtn.classList.toggle('busy', S.busy);
+        sendBtn.title = busyNow ? 'Añadir a la cola (Intro): se envía cuando termine' : 'Enviar (Intro)';
+        sendBtn.setAttribute('aria-label', busyNow ? 'Añadir a la cola' : 'Enviar');
+        stopBtn.hidden = !busyNow;
+        stopBtn.disabled = S.live.activity === 'Parando…';
         counter.textContent = len > MAX * 0.8 ? len + ' / ' + MAX : '';
         counter.classList.toggle('over', len >= MAX);
+        const h1 = busyNow ? 'Puedes seguir escribiendo: lo que envíes espera en la cola. Esc o «Parar» corta la respuesta.' : 'Intro para enviar · Mayús + Intro para una línea nueva. El IT Manager propone y tú decides: no se crea nada hasta que lo apruebas.';
+        if (hint.textContent !== h1) hint.textContent = h1;
       }
       function restoreDraft() {
         input.value = drafts.get(draftKey()) || '';
@@ -220,8 +237,11 @@
       /* ---------- abrir, nueva, borrar ---------- */
       function applyData(d) {
         S.conv = d.conversation; S.messages = d.messages || []; S.actions = d.actions || []; S.tool_calls = d.tool_calls || [];
-        paintHead(); paintThread(); paintComposer();
+        S.queue = d.queue || []; S.queuePaused = !!d.queue_paused;
+        if (d.live) S.live = { seq: Math.max(S.live.seq, d.live.seq || 0), text: d.live.text || '', activity: d.live.activity || '', turn_id: d.live.turn_id || null };
+        paintHead(); paintThread(); paintComposer(); paintQueue();
         speakAnswer();
+        followLive();
         let changed = listActive !== S.conv.id;
         const i = S.list.findIndex((c) => c.id === S.conv.id);
         if (i >= 0 && (S.list[i].status !== S.conv.status || S.list[i].title !== S.conv.title)) { S.list[i] = { ...S.list[i], status: S.conv.status, title: S.conv.title }; changed = true; }
@@ -254,6 +274,7 @@
         }
         if (my !== S.seq || !alive) return;
         S.loadingConv = false; S.sig = ''; S.fails = 0;
+        S.live = { seq: 0, text: '', activity: '', turn_id: null }; editingQ = null;
         applyData(d);
         localStorage.setItem(LAST, id);
         setHash(id);
@@ -266,6 +287,7 @@
       function newChat(focus) {
         S.seq++; S.loadingConv = false;
         S.conv = null; S.messages = []; S.actions = []; S.tool_calls = []; S.sig = '';
+        S.queue = []; S.queuePaused = false; S.live = { seq: 0, text: '', activity: '', turn_id: null }; paintQueue();
         shell.classList.remove('list-open');
         setHash(null);
         paintHead(); paintThread(true); paintList(); restoreDraft();
@@ -286,10 +308,17 @@
       }
 
       /* ---------- enviar ---------- */
+      // Lo que se envía mientras el anterior aún va de camino espera aquí y sale justo detrás (el servidor lo encola si toca).
+      const backlog = [];
       async function send(raw) {
         const text = String(raw || '').trim();
-        if (!text || S.busy || thinking() || S.loadingConv) return;
+        if (!text || S.loadingConv) return;
         if (text.length > MAX) { TM.toast('El mensaje es demasiado largo (máximo ' + MAX + ' caracteres)', { kind: 'bad' }); return; }
+        if (S.busy) {
+          backlog.push(text);
+          input.value = ''; drafts.delete(draftKey()); autogrow(); paintComposer();
+          return;
+        }
         S.busy = true; paintComposer();
         const my = S.seq;
         const byVoice = voiceTyped; voiceTyped = false;
@@ -308,19 +337,25 @@
             S.list = [{ id: S.conv.id, title: S.conv.title, project_id: S.conv.project_id, status: 'thinking', created_at: S.conv.created_at, updated_at: Date.now() }, ...S.list];
           }
           if (byVoice) S.speakFor = { conv: S.conv.id, from: S.messages.length };
-          S.messages = [...S.messages, { id: 'pendiente', role: 'user', body: text, created_at: Date.now() }];
-          S.conv = { ...S.conv, status: 'thinking' };
+          // Si está respondiendo, el mensaje va a la cola (lo decide el servidor): no se pinta como enviado.
+          const toQueue = thinking() || S.queue.length > 0;
+          if (!toQueue) {
+            S.messages = [...S.messages, { id: 'pendiente', role: 'user', body: text, created_at: Date.now() }];
+            S.conv = { ...S.conv, status: 'thinking' };
+            S.live = { ...S.live, text: '', activity: 'Pensando…' };
+          }
           input.value = ''; drafts.delete(S.conv.id); autogrow();
-          paintHead(); paintThread(false, true); paintComposer();
+          paintHead(); paintThread(false, !toQueue); paintComposer();
           const d = await api('chat/' + encodeURIComponent(S.conv.id) + '/messages', { method: 'POST', body: { body: text } });
           if (my !== S.seq || !alive) return;
           S.fails = 0;
           applyData(d);
-          loadList().then(() => alive && paintList());
+          if (!toQueue) loadList().then(() => alive && paintList());
         } catch (e) {
           TM.toast(e.message, { kind: 'bad' });
+          const rest = backlog.splice(0);
           if (my !== S.seq || !alive) return;
-          if (!input.value) { input.value = text; if (S.conv) drafts.set(S.conv.id, text); autogrow(); }
+          if (!input.value) { input.value = [text, ...rest].join('\n\n'); if (S.conv) drafts.set(S.conv.id, input.value); autogrow(); }
           if (S.conv) {
             const d = await api('chat/' + encodeURIComponent(S.conv.id)).catch(() => null);
             if (my !== S.seq || !alive) return;
@@ -330,8 +365,94 @@
         } finally {
           S.busy = false;
           if (alive) paintComposer();
+          if (alive && backlog.length && my === S.seq) send(backlog.shift());
         }
       }
+      /* ---------- parar y la cola ---------- */
+      async function stopReply() {
+        if (!S.conv || !thinking() || S.live.activity === 'Parando…') return;
+        const id = S.conv.id;
+        S.live = { ...S.live, activity: 'Parando…' };
+        paintLive(); paintComposer();
+        try { await api('chat/' + encodeURIComponent(id) + '/stop', { method: 'POST' }); }
+        catch (e) { TM.toast(e.message, { kind: 'bad' }); }
+      }
+      async function queueCall(path, o, okText) {
+        if (!S.conv) return;
+        const id = S.conv.id;
+        try {
+          const r = await api('chat/' + encodeURIComponent(id) + '/' + path, o);
+          if (!alive || !S.conv || S.conv.id !== id) return;
+          if (r && Array.isArray(r.queue)) { S.queue = r.queue; if ('queue_paused' in r) S.queuePaused = !!r.queue_paused; paintQueue(); }
+          if (okText) TM.toast(okText, { kind: 'ok' });
+          followLive();
+        } catch (e) {
+          TM.toast(e.message, { kind: 'bad' });
+          const d = await api('chat/' + encodeURIComponent(id)).catch(() => null);
+          if (d && alive && S.conv && S.conv.id === id) applyData(d);
+        }
+      }
+      const qPath = (q, extra) => 'queue/' + encodeURIComponent(q.id) + (extra || '');
+
+      function paintQueue() {
+        // Mientras editas uno, la cola no se redibuja (perderías lo que escribes); se pone al día al terminar.
+        if (editingQ && S.queue.some((q) => q.id === editingQ)) return;
+        editingQ = null;
+        const n = S.queue.length;
+        queueBox.hidden = !n;
+        if (!n) { queueBox.replaceChildren(); return; }
+        const head = h('div', { class: 'cv-queue-h' },
+          h('span', null, S.queuePaused
+            ? (n === 1 ? '1 mensaje en cola, en pausa: no se envía hasta que lo reanudes' : n + ' mensajes en cola, en pausa: no se envían hasta que los reanudes')
+            : thinking() ? (n === 1 ? '1 mensaje en cola: se envía cuando termine' : n + ' mensajes en cola: se envían en orden cuando termine')
+              : (n === 1 ? '1 mensaje en cola' : n + ' mensajes en cola')),
+          S.queuePaused ? h('button', { class: 'cv-q-link', type: 'button', onclick: () => queueCall('resume', { method: 'POST' }) }, 'Reanudar') : null);
+        queueBox.replaceChildren(head, ...S.queue.map((q, i) => queueChip(q, i)));
+      }
+      function queueChip(q, i) {
+        const text = h('button', { class: 'cv-q-t', type: 'button', title: 'Pulsa para cambiar el texto' }, q.body);
+        const now = h('button', { class: 'cv-q-b', type: 'button', title: thinking() ? 'Parar la respuesta y enviar este mensaje ya' : 'Enviar este mensaje ya',
+          onclick: () => queueCall(qPath(q, '/now'), { method: 'POST' }) }, 'Enviar ahora');
+        const del = h('button', { class: 'cv-q-x', type: 'button', title: 'Quitar de la cola', 'aria-label': 'Quitar de la cola',
+          onclick: () => queueCall(qPath(q), { method: 'DELETE' }) }, icon('x', 13, 2));
+        const el = h('div', { class: 'cv-q' }, h('span', { class: 'cv-q-n' }, String(i + 1)), text, now, del);
+        text.onclick = () => editChip(q, el, text);
+        return el;
+      }
+      function editChip(q, el, text) {
+        editingQ = q.id;
+        const box = h('textarea', { class: 'cv-q-in', rows: 1, maxlength: String(MAX), 'aria-label': 'Cambiar el mensaje en cola' });
+        box.value = q.body;
+        let done = false;
+        const end = async (save) => {
+          if (done) return;
+          done = true;
+          editingQ = null;
+          const v = box.value.trim();
+          if (save && v && v !== q.body) await queueCall(qPath(q), { method: 'PATCH', body: { body: v } });
+          else paintQueue();
+        };
+        box.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); end(true); }
+          else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); end(false); }
+        });
+        box.addEventListener('blur', () => end(true));
+        box.addEventListener('input', () => { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight, 140) + 'px'; });
+        text.replaceWith(box);
+        el.classList.add('editing');
+        box.focus(); box.setSelectionRange(box.value.length, box.value.length);
+        box.dispatchEvent(new Event('input'));
+      }
+
+      // Esc corta la respuesta (si no hay una ventana, un menú o un panel abiertos encima).
+      const onKey = (e) => {
+        if (e.key !== 'Escape' || e.defaultPrevented || !alive || !shell.isConnected || !thinking()) return;
+        if (document.querySelector('.modal-wrap, .palette, .menu, .drawer')) return;
+        e.preventDefault();
+        stopReply();
+      };
+      document.addEventListener('keydown', onKey);
+
       function retryLast() {
         const last = [...S.messages].reverse().find((m) => m.role === 'user');
         if (last) send(last.body);
@@ -451,6 +572,15 @@
           })));
       }
 
+      // Pinta markdown en un contenedor sin rehacer lo que no ha cambiado: al escribir solo cambia el último bloque,
+      // y así no parpadea ni se pierde lo que tengas seleccionado más arriba.
+      function patchMd(target, text) {
+        const fresh = ui.md(text);
+        const a = [...target.childNodes], b = [...fresh.childNodes];
+        b.forEach((n, i) => { if (!a[i]) target.append(n); else if (!a[i].isEqualNode(n)) a[i].replaceWith(n); });
+        for (let i = b.length; i < a.length; i++) a[i].remove();
+      }
+
       function botMsg(m, isLast) {
         const info = S.info || {};
         const mgr = info.manager || { id: 'it-manager', name: 'IT Manager' };
@@ -463,9 +593,12 @@
           col.append(h('div', { class: 'cv-bubble bad selectable' }, icon('x', 14), h('div', { class: 'grow' }, m.body)));
           if (isLast && !thinking()) col.append(h('div', { class: 'cv-acts-row' }, ui.btn('Reintentar', { small: true, icon: 'refresh', onclick: () => retryLast() })));
         } else {
-          const body = ui.md(m.body);
-          body.classList.add('cv-md');
-          col.append(body);
+          if (m.body) {
+            const body = ui.md(m.body);
+            body.classList.add('cv-md');
+            col.append(body);
+          }
+          if (m.interrupted) col.append(h('div', { class: 'cv-cut', title: 'Paraste esta respuesta antes de que terminara' }, '(interrumpido)'));
         }
         for (const a of acts) col.append(actionCard(a));
         if (!m.is_error) {
@@ -486,12 +619,31 @@
         const mgr = info.manager || { id: 'it-manager', name: 'IT Manager' };
         const live = S.tool_calls.filter((t) => !t.message_id);
         thinkEl = h('span', { class: 'cv-elapsed' });
+        // Lo que lleva escrito (a trozos) y, debajo, una línea con lo que está haciendo.
+        streamEl = h('div', { class: 'md selectable cv-md cv-stream' });
+        patchMd(streamEl, S.live.text || '');
+        streamEl.hidden = !S.live.text;
+        activityEl = h('span', null, activityText(live));
         updateElapsed();
         return h('div', { class: 'cv-msg bot thinking' }, ui.avatar(mgr),
           h('div', { class: 'cv-col' },
             h('div', { class: 'cv-name' }, h('b', null, mgr.name || 'IT Manager')),
             live.length ? toolCalls(live, true) : null,
-            h('div', { class: 'cv-typing' }, h('span', { class: 'cv-dots' }, h('i'), h('i'), h('i')), h('span', null, live.length ? 'Revisando lo que ha encontrado…' : 'Pensando…'), thinkEl)));
+            streamEl,
+            h('div', { class: 'cv-typing' }, h('span', { class: 'cv-dots' }, h('i'), h('i'), h('i')), activityEl, thinkEl)));
+      }
+      function activityText(live) {
+        return S.live.activity || ((live || []).length ? 'Revisando lo que ha encontrado…' : 'Pensando…');
+      }
+      /** Solo lo que cambia mientras escribe: el texto y la línea de actividad (sin redibujar el hilo). */
+      function paintLive() {
+        if (!streamEl || !streamEl.isConnected) { paintThread(true); return; }
+        const near = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 140;
+        patchMd(streamEl, S.live.text || '');
+        streamEl.hidden = !S.live.text;
+        const a = activityText(S.tool_calls.filter((t) => !t.message_id));
+        if (activityEl.textContent !== a) activityEl.textContent = a;
+        if (near) thread.scrollTop = thread.scrollHeight;
       }
       function updateElapsed() {
         if (!thinkEl) return;
@@ -577,33 +729,60 @@
       }
 
       /* ---------- en vivo ---------- */
-      let ticking = false;
-      async function tick() {
-        updateElapsed();
-        if (!alive || ticking || !S.conv || !thinking() || S.busy || S.loadingConv) return;
-        ticking = true;
-        const id = S.conv.id, my = S.seq;
-        try {
-          const d = await api('chat/' + encodeURIComponent(id));
-          if (!alive || my !== S.seq || !S.conv || S.conv.id !== id) return;
-          S.fails = 0;
-          const wasThinking = thinking();
-          applyData(d);
-          if (wasThinking && !thinking()) {
-            loadList().then(() => alive && paintList());
-            focusInput();
-          }
-        } catch (e) {
-          if (++S.fails === 5) TM.toast('No consigo saber si el IT Manager ha respondido: ' + e.message, { kind: 'bad' });
-        } finally { ticking = false; }
+      // Mientras responde (o queda algo en la cola), una espera larga a chat/<id>/live trae cada trozo en cuanto llega.
+      // Cuando termina una respuesta o empieza otra, se recarga la conversación guardada.
+      const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+      function followLive() {
+        if (!alive || !S.conv || following === S.conv.id) return;
+        if (!(thinking() || (S.queue.length && !S.queuePaused))) return;
+        follow(S.conv.id, S.seq);
       }
-      ctx.poll(tick, 1200);
+      async function follow(id, my) {
+        following = id;
+        const mine = () => alive && my === S.seq && S.conv && S.conv.id === id;
+        try {
+          while (mine()) {
+            let v;
+            try {
+              v = await api('chat/' + encodeURIComponent(id) + '/live?since=' + S.live.seq + '&wait=20000');
+              S.fails = 0;
+            } catch (e) {
+              if (!mine()) return;
+              if (++S.fails === 5) TM.toast('No consigo saber si el IT Manager ha respondido: ' + e.message, { kind: 'bad' });
+              await pause(Math.min(S.fails, 4) * 1500);
+              continue;
+            }
+            if (!mine()) return;
+            const was = thinking(), wasTurn = S.live.turn_id;
+            S.live = { seq: v.seq, text: v.text || '', activity: v.activity || '', turn_id: v.turn_id || null };
+            S.queue = v.queue || []; S.queuePaused = !!v.queue_paused;
+            const now = v.status === 'thinking';
+            if (was !== now || (now && wasTurn && v.turn_id && v.turn_id !== wasTurn)) {
+              // Terminó (o empezó otra): lo guardado manda. Así lo que se vio en directo pasa a ser el mensaje final.
+              const d = await api('chat/' + encodeURIComponent(id)).catch(() => null);
+              if (!mine()) return;
+              if (d) {
+                S.sig = '';
+                applyData(d);
+                if (was && !thinking()) { loadList().then(() => alive && paintList()); focusInput(); }
+              }
+            } else {
+              paintQueue(); paintLive(); paintComposer();
+            }
+            if (!thinking() && !(S.queue.length && !S.queuePaused)) return;
+          }
+        } finally {
+          if (following === id) following = null;
+        }
+      }
+      ctx.poll(updateElapsed, 1000);
       ctx.onChange(async () => {
         if (!alive) return;
         await loadList();
         if (!alive) return;
         paintList();
-        if (S.conv && !thinking() && !S.busy && !S.loadingConv) {
+        // Otra ventana (la barra flotante) pudo empezar una respuesta o tocar la cola: se pone al día y se sigue en directo.
+        if (S.conv && following !== S.conv.id && !S.busy && !S.loadingConv) {
           const id = S.conv.id, my = S.seq;
           const d = await api('chat/' + encodeURIComponent(id)).catch(() => null);
           if (d && alive && my === S.seq && S.conv && S.conv.id === id) applyData(d);
@@ -617,7 +796,7 @@
       const asked = sessionStorage.getItem('teamit.ask');
       if (asked) sessionStorage.removeItem('teamit.ask');
       await loadList();
-      if (!alive) return () => {};
+      if (!alive) return () => { document.removeEventListener('keydown', onKey); };
       paintList();
       if (asked && asked.trim()) {
         newChat(false);
@@ -629,7 +808,7 @@
         if (id && (param || S.list.some((c) => c.id === id))) await openConversation(id, { quiet: !param });
         else newChat(true);
       }
-      return () => { alive = false; };
+      return () => { alive = false; document.removeEventListener('keydown', onKey); };
     },
   });
 })();

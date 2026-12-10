@@ -49,6 +49,26 @@ button.b:disabled { opacity: .5; cursor: default; }
 .foot a { color: inherit; cursor: pointer; text-decoration: none; } .foot a:hover { color: #fff; }
 .k { display: inline-block; padding: 0 6px; border: 1px solid rgba(255,255,255,.25); border-bottom-width: 2px; border-radius: 5px; font-size: 11px; font-weight: 600; margin-right: 4px; }
 .muted { color: #6B6862; font-size: 13px; }
+/* en directo: lo que hace ahora, parar y la cola */
+.act { display: flex; align-items: center; gap: 8px; color: #6B6862; font-size: 12.5px; }
+.act .dots { display: inline-flex; gap: 3px; } .act .dots i { width: 5px; height: 5px; border-radius: 50%; background: #9A968E; animation: dot 1.2s ease-in-out infinite; }
+.act .dots i:nth-child(2) { animation-delay: .15s } .act .dots i:nth-child(3) { animation-delay: .3s }
+@keyframes dot { 0%, 80%, 100% { opacity: .25 } 40% { opacity: 1 } }
+.act .stop { margin-left: auto; height: 28px; padding: 0 11px; border-radius: 8px; border: 1px solid #E2DED6; background: #fff; color: #1B1A18; font: 600 12px inherit; font-family: inherit; cursor: pointer; }
+.act .stop:disabled { opacity: .5; cursor: default; }
+.ask { font-size: 12px; color: #6B6862; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cut { color: #6B6862; font-size: 12.5px; font-style: italic; }
+.queue { display: flex; flex-direction: column; gap: 6px; padding: 0 6px; }
+.queue[hidden] { display: none; }
+.qh { display: flex; gap: 10px; align-items: center; font-size: 12px; color: rgba(247,246,243,.55); }
+.qh a { color: #F7F6F3; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.q { display: flex; align-items: center; gap: 8px; padding: 4px 5px 4px 10px; border-radius: 10px; border: 1px solid rgba(255,255,255,.1); background: rgba(255,255,255,.04); }
+.q .t { flex: 1; min-width: 0; border: 0; background: none; padding: 3px 0; text-align: left; color: #E7E4DE; font: 400 13px inherit; font-family: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: text; }
+.q input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: #fff; font: 400 13px inherit; font-family: inherit; padding: 3px 0; }
+.q .now { flex: none; height: 26px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.16); background: transparent; color: #E7E4DE; font: 600 12px inherit; font-family: inherit; cursor: pointer; }
+.q .now:hover { background: rgba(255,255,255,.08); }
+.q .x { flex: none; width: 26px; height: 26px; border: 0; border-radius: 8px; background: transparent; color: rgba(247,246,243,.6); font: 600 15px inherit; font-family: inherit; cursor: pointer; }
+.q .x:hover { background: rgba(255,255,255,.08); color: #fff; }
 </style>
 </head>
 <body>
@@ -57,6 +77,7 @@ button.b:disabled { opacity: .5; cursor: default; }
     <button class="mic" id="mic" title="Hablar (Ctrl+Alt+Espacio)" aria-label="Hablar"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg><span class="wave"><i></i><i></i><i></i><i></i></span></button>
     <textarea id="q" rows="1" placeholder="Pide algo al IT Manager…" aria-label="Pide algo al IT Manager"></textarea>
   </div>
+  <div class="queue" id="queue" hidden></div>
   <div class="chips" id="chips"></div>
   <div class="cards" id="cards"></div>
   <div class="foot">
@@ -65,7 +86,7 @@ button.b:disabled { opacity: .5; cursor: default; }
     <a id="new">Nueva conversación</a>
     <a id="full">Seguir en Teamit</a>
     <a id="speak" class="speak"></a>
-    <span><span class="k">Esc</span>cerrar</span>
+    <span id="esc"><span class="k">Esc</span>cerrar</span>
   </div>
 </div>
 <script src="voice.js"></script>
@@ -74,7 +95,10 @@ const T = window.__TAURI__ && window.__TAURI__.core;
 const inv = (c, a) => (T ? T.invoke(c, a) : Promise.resolve());
 const $ = (id) => document.getElementById(id);
 const KEY = 'teamit.hud.chat';
-let clip = '', useClip = false, winTitle = '', useWin = false, busy = false;
+let clip = '', useClip = false, winTitle = '', useWin = false, busy = false, sending = false;
+// La conversación de la barra, en directo: lo que lleva escrito el IT Manager, qué hace y la cola (la misma que ve la pantalla).
+let cur = { id: null, seq: 0, status: 'idle', turn: null, text: '', activity: '', queue: [], paused: false };
+let following = null, editingQ = null, spokenBody = null, pending = false; // pending: se envió y aún no se ha visto la respuesta
 
 // Todo pasa por el programa (comando «api»): él habla con Teamit con el código local que le da Teamit.exe.
 async function api(path, { method = 'GET', body } = {}) {
@@ -224,51 +248,180 @@ $('mic').onclick = () => window.voiceListen();
 V.engine().then((e) => { $('mic').title = (e === 'elevenlabs' ? 'Hablar con ElevenLabs y tu micrófono elegido' : 'Hablar con el dictado de Windows') + ' (Ctrl+Alt+Espacio; vuelve a pulsar para terminar)'; });
 
 function setBusy(on) {
-  busy = on; $('mic').classList.toggle('busy', on); $('q').disabled = on;
+  // Mientras responde se puede seguir escribiendo (va a la cola); solo el micrófono espera.
+  busy = on; $('mic').classList.toggle('busy', on);
+  $('esc').lastChild.textContent = on ? 'parar' : 'cerrar';
   inv('hud_state', { level: on ? 'thinking' : (document.hidden ? null : 'listening') });
 }
 
 async function send() {
   const text = $('q').value.trim();
-  if (!text || busy) return;
+  if (!text || sending) return;
   let body = text;
   if (useWin && winTitle) body += '\n\n(Lo pido con esta ventana delante: «' + winTitle + '»)';
   if (useClip && clip) body += '\n\nTexto que tengo seleccionado:\n"""\n' + clip + '\n"""';
-  clearCards();
-  card('<div class="muted">El IT Manager está mirando tus herramientas…</div>');
-  setBusy(true);
+  sending = true;
+  const byVoice = spoken; spoken = false;
   try {
     const id = await conversation();
+    if (cur.id !== id) cur = { id, seq: 0, status: 'idle', turn: null, text: '', activity: '', queue: [], paused: false };
     const sent = await api('/api/chat/' + id + '/messages', { method: 'POST', body: { body } });
-    const mine = [...sent.messages].reverse().find((m) => m.role === 'user');
-    let data = sent;
-    for (let i = 0; i < 400 && data.conversation.status === 'thinking'; i++) {
-      await new Promise((r) => setTimeout(r, 1200));
-      data = await api('/api/chat/' + id);
-    }
-    $('q').value = ''; useClip = false; useWin = false; renderChips();
-    const answer = render(data, mine && mine.id);
-    if (spoken && answer && !answer.is_error) say(answer.body);
+    $('q').value = ''; $('q').style.height = 'auto'; useClip = false; useWin = false; renderChips();
+    if (byVoice) spokenBody = body;
+    cur.queue = sent.queue || []; cur.paused = !!sent.queue_paused;
+    renderQueue();
+    if (!sent.queued) { cur.status = 'idle'; cur.turn = null; pending = true; } // que el seguimiento vea empezar (o acabar) esta respuesta
+    follow(id);
   } catch (e) { showError(e); }
-  spoken = false;
-  setBusy(false);
+  sending = false;
   $('q').focus();
 }
 
-function render(data, mineId) {
+/** Sigue la respuesta en directo (espera larga a /live) mientras responde o queda algo en la cola. */
+async function follow(id) {
+  if (following === id) return;
+  following = id;
+  try {
+    for (let fails = 0; cur.id === id;) {
+      let v;
+      try { v = await api('/api/chat/' + id + '/live?since=' + cur.seq + '&wait=20000'); fails = 0; }
+      catch (e) { if (e.login || e.status === 404 || ++fails >= 5) { showError(e); break; } await new Promise((r) => setTimeout(r, 1500 * fails)); continue; }
+      if (cur.id !== id) break;
+      const was = cur.status, wasTurn = cur.turn;
+      Object.assign(cur, { seq: v.seq, status: v.status, turn: v.turn_id, text: v.text || '', activity: v.activity || '', queue: v.queue || [], paused: !!v.queue_paused });
+      renderQueue();
+      const started = v.status === 'thinking' && (was !== 'thinking' || (wasTurn && v.turn_id && v.turn_id !== wasTurn));
+      // Si respondió tan rápido que no se llegó a ver escribiendo, también se enseña.
+      const ended = (was === 'thinking' && (v.status !== 'thinking' || started)) || (pending && v.status !== 'thinking');
+      if (started || ended) pending = false;
+      if (ended || started) {
+        // Terminó una respuesta o empezó otra: lo guardado manda.
+        const data = await api('/api/chat/' + id);
+        if (cur.id !== id) break;
+        if (ended) { const answer = render(data); if (answer && !answer.is_error && answer.ask === spokenBody) { spokenBody = null; say(answer.body); } }
+        if (started) streamCard(data);
+      }
+      if (v.status === 'thinking') { setBusy(true); paintStream(); }
+      else setBusy(false);
+      if (v.status !== 'thinking' && (!cur.queue.length || cur.paused)) break;
+    }
+  } finally {
+    if (following === id) following = null;
+    if (cur.status !== 'thinking') setBusy(false);
+  }
+}
+
+// Pinta markdown sin rehacer lo que no ha cambiado (al escribir solo cambia el último bloque): no parpadea.
+function patchHtml(target, html) {
+  const t = document.createElement('template'); t.innerHTML = html;
+  const a = [...target.childNodes], b = [...t.content.childNodes];
+  b.forEach((n, i) => { if (!a[i]) target.append(n); else if (!a[i].isEqualNode(n)) a[i].replaceWith(n); });
+  for (let i = b.length; i < a.length; i++) a[i].remove();
+}
+
+let streamBox = null, actBox = null;
+/** La tarjeta de la respuesta que se está escribiendo: a qué responde, el texto según llega y una línea con lo que hace. */
+function streamCard(data) {
   clearCards();
-  const idx = data.messages.findIndex((m) => m.id === mineId);
-  const answer = data.messages.slice(idx + 1).reverse().find((m) => m.role === 'assistant');
+  const ask = [...((data && data.messages) || [])].reverse().find((m) => m.role === 'user');
+  const d = card((ask ? '<div class="ask">' + esc(short(ask.body.split('\n\n(Lo pido')[0].split('\n\nTexto que tengo')[0], 90)) + '</div>' : '') + '<div class="md"></div>', 'answer');
+  streamBox = d.querySelector('.md');
+  actBox = document.createElement('div'); actBox.className = 'act';
+  actBox.innerHTML = '<span class="dots"><i></i><i></i><i></i></span><span class="what"></span>';
+  const stop = document.createElement('button'); stop.className = 'stop'; stop.textContent = 'Parar'; stop.title = 'Parar la respuesta (Esc)';
+  stop.onclick = () => stopReply();
+  actBox.append(stop);
+  d.append(actBox);
+  paintStream();
+}
+function paintStream() {
+  if (!streamBox || !streamBox.isConnected) streamCard(null);
+  const box = $('cards').querySelector('.card.answer');
+  const near = box && box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  patchHtml(streamBox, md(cur.text));
+  streamBox.hidden = !cur.text;
+  const what = cur.activity || 'Pensando…';
+  const w = actBox.querySelector('.what');
+  if (w.textContent !== what) w.textContent = what;
+  actBox.querySelector('.stop').disabled = what === 'Parando…';
+  if (near) box.scrollTop = box.scrollHeight;
+}
+
+async function stopReply() {
+  if (!cur.id || cur.status !== 'thinking' || cur.activity === 'Parando…') return;
+  cur.activity = 'Parando…';
+  paintStream();
+  try { await api('/api/chat/' + cur.id + '/stop', { method: 'POST', body: {} }); } catch (e) { showError(e); }
+}
+
+/* ---------- La cola: lo que escribes mientras responde ---------- */
+async function queueCall(path, o) {
+  if (!cur.id) return;
+  const id = cur.id;
+  try {
+    const r = await api('/api/chat/' + id + '/' + path, o);
+    if (cur.id !== id) return;
+    if (r && Array.isArray(r.queue)) { cur.queue = r.queue; if ('queue_paused' in r) cur.paused = !!r.queue_paused; renderQueue(); }
+    follow(id);
+  } catch (e) { showError(e); }
+}
+function renderQueue() {
+  if (editingQ && cur.queue.some((q) => q.id === editingQ)) return; // no se pierde lo que estás cambiando
+  editingQ = null;
+  const box = $('queue');
+  box.innerHTML = '';
+  const n = cur.queue.length;
+  box.hidden = !n;
+  if (!n) return;
+  const head = document.createElement('div'); head.className = 'qh';
+  head.append(cur.paused ? (n === 1 ? '1 en cola, en pausa' : n + ' en cola, en pausa') : (n === 1 ? '1 en cola: se envía cuando termine' : n + ' en cola: se envían en orden cuando termine'));
+  if (cur.paused) { const a = document.createElement('a'); a.textContent = 'Reanudar'; a.onclick = () => queueCall('resume', { method: 'POST', body: {} }); head.append(a); }
+  box.append(head);
+  for (const q of cur.queue) {
+    const row = document.createElement('div'); row.className = 'q';
+    const t = document.createElement('button'); t.className = 't'; t.textContent = q.body; t.title = 'Pulsa para cambiarlo';
+    const now = document.createElement('button'); now.className = 'now'; now.textContent = 'Enviar ahora';
+    now.title = cur.status === 'thinking' ? 'Parar la respuesta y enviar este ya' : 'Enviar este ya';
+    now.onclick = () => queueCall('queue/' + q.id + '/now', { method: 'POST', body: {} });
+    const x = document.createElement('button'); x.className = 'x'; x.textContent = '×'; x.title = 'Quitar de la cola'; x.setAttribute('aria-label', 'Quitar de la cola');
+    x.onclick = () => queueCall('queue/' + q.id, { method: 'DELETE' });
+    t.onclick = () => {
+      editingQ = q.id;
+      const inp = document.createElement('input'); inp.value = q.body; inp.maxLength = 8000; inp.setAttribute('aria-label', 'Cambiar el mensaje en cola');
+      let done = false;
+      const end = (save) => {
+        if (done) return; done = true; editingQ = null;
+        const v = inp.value.trim();
+        if (save && v && v !== q.body) queueCall('queue/' + q.id, { method: 'PATCH', body: { body: v } }); else renderQueue();
+      };
+      inp.onkeydown = (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); end(true); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); end(false); }
+      };
+      inp.onblur = () => end(true);
+      t.replaceWith(inp); inp.focus();
+    };
+    row.append(t, now, x);
+    box.append(row);
+  }
+}
+
+function render(data) {
+  clearCards();
+  const msgs = data.messages;
+  const idx = msgs.map((m) => m.role).lastIndexOf('user');
+  const mine = idx >= 0 ? msgs[idx] : null;
+  const answer = msgs.slice(idx + 1).reverse().find((m) => m.role === 'assistant');
   if (!answer) { card('<div class="muted">Sin respuesta todavía. Ábrelo en Teamit para seguir.</div>'); return null; }
-  const ids = new Set([mineId, answer.id]);
+  const ids = new Set([mine && mine.id, answer.id]);
   const calls = data.tool_calls.filter((t) => ids.has(t.message_id));
   if (calls.length) {
     card('<div class="label">Lo que ha consultado</div><div class="tools">' + calls.map((t) =>
       '<span class="tool' + (t.status === 'error' ? ' err' : '') + '">' + esc(t.connector_name || '') + ' › ' + esc(t.tool) + '</span>').join('') + '</div>');
   }
-  card(md(answer.body), 'answer' + (answer.is_error ? ' err' : ''));
+  card(md(answer.body) + (answer.interrupted ? '<div class="cut">(interrumpido)</div>' : ''), 'answer' + (answer.is_error ? ' err' : ''));
   for (const a of data.actions.filter((x) => x.message_id === answer.id && x.status === 'proposed')) actionCard(a);
-  return answer;
+  return { ...answer, ask: mine ? mine.body : null };
 }
 
 function actionCard(a) {
@@ -295,12 +448,18 @@ $('q').addEventListener('keydown', (e) => {
 });
 $('q').addEventListener('input', () => { $('q').style.height = 'auto'; $('q').style.height = $('q').scrollHeight + 'px'; });
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
+  if (e.key !== 'Escape' || e.defaultPrevented) return;
   if (listening) { V.stop(); return; }
   if (speechSynthesis.speaking || V.speaking()) { speechSynthesis.cancel(); V.silence(); return; }
+  // Mientras responde, Esc la para; la siguiente vez, cierra.
+  if (cur.status === 'thinking') { e.preventDefault(); stopReply(); return; }
   inv('hide_window', { label: 'hud' });
 });
-$('new').onclick = () => { localStorage.removeItem(KEY); clearCards(); $('q').focus(); };
+$('new').onclick = () => {
+  localStorage.removeItem(KEY); clearCards();
+  cur = { id: null, seq: 0, status: 'idle', turn: null, text: '', activity: '', queue: [], paused: false };
+  renderQueue(); setBusy(false); $('q').focus();
+};
 $('full').onclick = () => inv('open_teamit', { path: '/#/inicio' });
 
 // Lo llama la app cada vez que aparece la barra.
@@ -313,6 +472,15 @@ window.hudOpen = async () => {
     if ((c.title || '') !== winTitle) { winTitle = c.title || ''; useWin = false; }
   } catch { clip = ''; winTitle = ''; }
   renderChips();
+  // Si la conversación de la barra está respondiendo (o tiene cola), por ejemplo porque se escribió desde la pantalla, se sigue.
+  const id = localStorage.getItem(KEY);
+  if (id && following !== id) {
+    api('/api/chat/' + id + '/live').then((v) => {
+      if (cur.id !== id) cur = { id, seq: 0, status: 'idle', turn: null, text: '', activity: '', queue: [], paused: false };
+      cur.queue = v.queue || []; cur.paused = !!v.queue_paused; renderQueue();
+      if (v.status === 'thinking' || (cur.queue.length && !cur.paused)) follow(id);
+    }).catch(() => {});
+  }
   // Si falta la sesión, se dice al abrir y no después de escribir.
   if (!busy) { try { await api('/api/auth/me'); if ($('cards').querySelector('.login')) clearCards(); } catch (e) { if (e.login) { showError(e); $('cards').lastChild.classList.add('login'); } } }
 };

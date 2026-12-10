@@ -33,6 +33,7 @@ import { AuditError, assertCanClose, publicProject } from './audit.js';
 import { auditApi } from './api_audit.js';
 import { reviewsApi } from './api_reviews.js';
 import { chatApi } from './api_chat.js';
+import { onChatChange } from './chat.js';
 import { mcpApi } from './api_mcp.js';
 import { browserApi } from './api_browser.js';
 import { voiceApi } from './api_voice.js';
@@ -881,6 +882,9 @@ export function createApp({
       send(res, status, { error: status === 500 ? 'Error interno' : err.message });
     }
   });
+  // Lo que cambia en el chat sin pasar por una petición (termina una respuesta, sale el siguiente de la cola) también se avisa.
+  const offChat = onChatChange((id) => events.emit('event', { type: 'changed', resource: 'chat', id }));
+  server.on('close', offChat);
   server.worker = jobs;
   server.labTests = labTests;
   server.bus = events;

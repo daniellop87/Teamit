@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -71,8 +71,125 @@ function mockChatReply(prompt) {
   return demo + 'Para ayudarte necesito saber:\n\n1. ¿Qué quieres conseguir exactamente?\n2. ¿Cuántas personas lo van a usar?\n3. ¿Tienes un presupuesto o una fecha límite?\n\nPuedes probar a escribir «quiero planificar un proyecto» o «quiero diseñar una solución».';
 }
 
+/** Error de una llamada parada a propósito (botón «Parar», apagado…). */
+export const abortError = (signal) => Object.assign(new Error(String(signal?.reason ?? 'Parada')), { name: 'AbortError', code: 'ABORT_ERR' });
+
+/**
+ * La respuesta de demostración, a trozos (unos 40, con TEAMIT_MOCK_STREAM_MS de pausa entre uno y otro; 20 ms por defecto)
+ * y respetando ctx.signal, para que el modo demostración enseñe la respuesta en directo y el botón «Parar».
+ */
+async function mockStream(text, ctx) {
+  const delay = Math.max(0, Number(process.env.TEAMIT_MOCK_STREAM_MS ?? 20));
+  const size = Math.max(4, Math.ceil(text.length / 40));
+  ctx.onStream({ type: 'reset' });
+  for (let i = 0; i < text.length; i += size) {
+    if (ctx.signal?.aborted) throw abortError(ctx.signal);
+    ctx.onStream({ type: 'text', text: text.slice(i, i + size) });
+    if (delay) await new Promise((r) => setTimeout(r, delay));
+  }
+  if (ctx.signal?.aborted) throw abortError(ctx.signal);
+  return text;
+}
+
+/**
+ * Para un proceso y todo lo que haya arrancado (los conectores de Claude Code son procesos hijos suyos). En Windows un
+ * hijo no muere con su padre: hace falta `taskkill /T`. En el resto basta con la señal al proceso.
+ */
+export function killTree(child, { platform = process.platform } = {}) {
+  if (!child?.pid || child.exitCode !== null) return;
+  if (platform === 'win32') {
+    const direct = () => { if (child.exitCode === null) { try { child.kill(); } catch { /* ya había terminado */ } } };
+    try {
+      const k = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      k.on('error', direct);
+      // Si taskkill no pudo (o tarda mucho con el equipo cargado), al menos se cierra el proceso principal.
+      k.on('close', (code) => { if (code !== 0) direct(); });
+      setTimeout(direct, 5000).unref();
+    } catch { direct(); }
+    return;
+  }
+  // Fuera de Windows no hay taskkill /T: se buscan los descendientes con ps y se cierran todos (los hijos primero).
+  for (const pid of [...descendants(child.pid), child.pid]) { try { process.kill(pid, 'SIGTERM'); } catch { /* ya había terminado */ } }
+}
+
+/** Los pids que cuelgan de `root` (hijos, nietos…), según `ps`. Si ps no está, ninguno. */
+export function descendants(root, { run = spawnSync } = {}) {
+  const r = run('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: 5000 });
+  if (r.status !== 0 || typeof r.stdout !== 'string') return [];
+  const kids = new Map();
+  for (const line of r.stdout.split('\n')) {
+    const [pid, ppid] = line.trim().split(/\s+/).map(Number);
+    if (!pid || !Number.isInteger(ppid)) continue;
+    if (!kids.has(ppid)) kids.set(ppid, []);
+    kids.get(ppid).push(pid);
+  }
+  const out = [];
+  const walk = (p) => { for (const k of kids.get(p) ?? []) { if (!out.includes(k)) { walk(k); out.push(k); } } };
+  walk(Number(root));
+  return out;
+}
+
+/**
+ * Lee la salida de `claude -p --output-format stream-json --include-partial-messages` según llega y la reduce a lo que le
+ * sirve a quien enseña la respuesta en directo: { type: 'reset' } (empieza otro mensaje del agente: lo anterior no será la
+ * respuesta), { type: 'text', text } (un trozo más), { type: 'tool', … } (usa una herramienta de un conector) y
+ * { type: 'tool_result', id, is_error }. Devuelve la función que recibe cada trozo de stdout.
+ */
+export function claudeStreamReader(onStream, mcp = null) {
+  let rest = '';
+  let current = null; // mensaje del agente que se está escribiendo
+  const withDeltas = new Set(); // mensajes que ya llegaron a trozos (su mensaje completo no se repite)
+  const emit = (e) => { try { onStream(e); } catch { /* quien escucha nunca rompe la llamada */ } };
+  const begin = (id) => { if (id && id === current) return; current = id ?? null; emit({ type: 'reset' }); };
+  const line = (raw) => {
+    if (!raw.startsWith('{')) return;
+    let d;
+    try { d = JSON.parse(raw); } catch { return; }
+    if (d.type === 'stream_event') {
+      const ev = d.event ?? {};
+      if (ev.type === 'message_start') begin(ev.message?.id ?? `m${Math.random()}`);
+      else if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta' && ev.delta.text) {
+        if (current) withDeltas.add(current);
+        emit({ type: 'text', text: ev.delta.text });
+      }
+      return;
+    }
+    const content = Array.isArray(d.message?.content) ? d.message.content : [];
+    if (d.type === 'assistant') {
+      const id = d.message?.id ?? null;
+      const text = content.filter((c) => c?.type === 'text').map((c) => c.text).join('');
+      // Sin trozos (Claude Code antiguo o sin --include-partial-messages): el mensaje entero de una vez.
+      if (text && !(id && withDeltas.has(id))) { begin(id ?? `m${Math.random()}`); emit({ type: 'text', text }); }
+      for (const c of content) {
+        if (c?.type !== 'tool_use' || typeof c.name !== 'string') continue;
+        const known = mcp?.index?.get(c.name);
+        const isMcp = c.name.startsWith('mcp__');
+        emit({
+          type: 'tool', id: c.id, name: c.name, write: !!known?.write,
+          connector_id: known?.connector_id ?? '', connector_name: known?.connector_name ?? (isMcp ? c.name.split('__')[1] ?? '' : c.name),
+          tool: known?.tool ?? (isMcp ? c.name.split('__').slice(2).join('__') : c.name), arguments: c.input ?? {},
+        });
+      }
+    } else if (d.type === 'user') {
+      for (const c of content) {
+        if (c?.type !== 'tool_result') continue;
+        const text = Array.isArray(c.content) ? c.content.map((x) => (x?.type === 'text' ? x.text : '')).join('\n') : String(c.content ?? '');
+        emit({ type: 'tool_result', id: c.tool_use_id, is_error: !!c.is_error, preview: text.slice(0, 500) });
+      }
+    }
+  };
+  return (chunk) => {
+    rest += String(chunk);
+    const parts = rest.split('\n');
+    rest = parts.pop();
+    for (const p of parts) line(p.trim());
+  };
+}
+
 /** Runtime de pruebas: no llama a ningun modelo ni gasta tokens. */
 export async function mockRuntime(prompt, agent, _ctx) {
+  // Chat con quien escucha (onStream): la respuesta de demostración llega a trozos, como la de verdad, y se puede parar.
+  if (String(prompt).startsWith('[[CHAT]]') && _ctx?.onStream) return mockStream(mockChatReply(String(prompt)), _ctx);
   // Evaluacion de disenos: devuelve el JSON que espera cada dimension (y un resumen de texto para el IT Manager).
   const dim = String(prompt).match(/^\[\[DIMENSION:(\w+)\]\]/);
   if (dim) {
@@ -156,6 +273,8 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
     ...(ctx.model ? ['--model', ctx.model] : []),
     ...(ctx.effort && ctx.passEffort ? ['--effort', ctx.effort] : []),
     ...(capUsd ? ['--max-budget-usd', capUsd.toFixed(4)] : []),
+    // Quien enseña la respuesta en directo (el chat) la recibe a trozos según la escribe el modelo.
+    ...(ctx.onStream ? ['--include-partial-messages'] : []),
     // Expertos: solo pueden leer la web en los dominios de sus fuentes oficiales (y buscar si esta activado).
     ...(tools.length ? ['--allowedTools', tools.join(',')] : []),
   ];
@@ -165,11 +284,13 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
   // Plan agotado: no se arranca nada hasta que se renueve (cada intento fallaría igual).
   const hold = subscriptionHold();
   if (hold) throw new RunError(holdMessage(hold), 429);
+  if (ctx.signal?.aborted) throw abortError(ctx.signal);
   if (cfg.mode === 'none') {
     // Sin contenedor: el agente corre en el servidor, pero SIN heredar el entorno del servidor (claves, contrasenas, vault...).
     let brokerDir = null;
     let callDir = null;
     let child = null;
+    let onAbort = null;
     // Con conectores, Claude Code tiene que esperar a que arranquen antes de dar paso al modelo: por defecto los conecta en
     // segundo plano y, si uno tarda (la CMDB tarda varios segundos), el agente empieza sin sus herramientas y se inventa la respuesta.
     const extra = { ...(ctx.env ?? {}), ...(mcp?.env ?? {}), ...(mcp ? { MCP_CONNECTION_NONBLOCKING: 'false' } : {}) };
@@ -201,13 +322,21 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
       }
       const claudeArgs = ['-p', ...fileArgs, ...flags];
       // windowsHide: en Windows no se abre una ventana de consola por cada llamada.
-      const options = { timeout: timeoutMs, signal: ctx.signal, maxBuffer: CLAUDE_MAX_BUFFER, cwd: workdir, env, windowsHide: true };
-      const failure = (err) => claudeFailure(err, { timeoutMs, signal: ctx.signal, mcp, cwd: workdir });
+      // La señal de parada no se le pasa a Node: él solo mataría a Claude Code y dejaría vivos sus conectores (en Windows,
+      // los hijos no mueren con su padre). Al parar se cierra el árbol entero (killTree).
+      const options = { timeout: timeoutMs, maxBuffer: CLAUDE_MAX_BUFFER, cwd: workdir, env, windowsHide: true };
+      const failure = (err) => (ctx.signal?.aborted ? abortError(ctx.signal) : claudeFailure(err, { timeoutMs, signal: ctx.signal, mcp, cwd: workdir }));
       let running;
       // Algunos fallos al arrancar el proceso (EINVAL, EPERM... en Windows) no llegan como promesa rechazada: se lanzan aquí.
       try { running = execFileAsync(bin.file, [...bin.args, ...claudeArgs], options); } catch (err) { throw failure(err); }
       child = running.child ?? null;
       if (child) liveClaude.add(child);
+      if (child && ctx.onStream) child.stdout?.on('data', claudeStreamReader(ctx.onStream, mcp));
+      if (child && ctx.signal) {
+        onAbort = () => killTree(child);
+        ctx.signal.addEventListener('abort', onAbort, { once: true });
+        if (ctx.signal.aborted) onAbort();
+      }
       // Si Claude Code termina antes de leerlo todo, escribir en su entrada da EPIPE: ese fallo ya llega por la promesa.
       running.child?.stdin?.on('error', () => {});
       running.child?.stdin?.end(prompt);
@@ -218,6 +347,7 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
       if (brokerDir) rmSync(brokerDir, { recursive: true, force: true });
       if (callDir) rmSync(callDir, { recursive: true, force: true });
       if (child) liveClaude.delete(child);
+      if (onAbort) ctx.signal.removeEventListener('abort', onAbort);
     }
   }
   // Con contenedor: la carpeta del proyecto se monta de solo lectura salvo que haya un plan aprobado; la red sale por el proxy filtrado.
@@ -944,7 +1074,7 @@ export function abortAll(reason = 'apagado del servidor') {
     if (!controller.signal.aborted) { controller.abort(reason); n += 1; }
   }
   // Lo que no es un ticket (chat, vigilancias, evaluaciones) no tiene controlador propio: se para aquí.
-  for (const c of liveClaude) { try { c.kill(); } catch { /* ya había terminado */ } }
+  for (const c of liveClaude) killTree(c);
   return n;
 }
 
