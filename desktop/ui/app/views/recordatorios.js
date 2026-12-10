@@ -79,7 +79,7 @@
     } }, icon('check', 13, 2.4));
     const meta = [
       h('span', { class: 'rm-when ' + tone }, icon(r.due_at == null ? 'list' : 'clock', 12), r.when),
-      r.repeat !== 'none' ? h('span', { class: 'rm-meta', title: REPEAT[r.repeat] }, icon('repeat', 12), REPEAT[r.repeat]) : null,
+      r.repeat !== 'none' ? h('span', { class: 'rm-meta', title: REPEAT[r.repeat], 'aria-label': REPEAT[r.repeat] }, icon('repeat', 12)) : null,
       r.important ? h('span', { class: 'rm-meta imp' }, icon('flag', 12), 'Importante') : null,
       r.source !== 'manual' ? h('span', { class: 'rm-meta', title: r.reason || '' }, icon(r.source === 'email' ? 'inbox' : r.source === 'chat' ? 'chat' : r.source === 'ticket' ? 'board' : 'eye', 12), r.source_label || SOURCE[r.source]) : null,
     ];
@@ -152,7 +152,9 @@
   /* ---------- calendario ---------- */
 
   function chip(r) {
-    return h('button', { class: 'rm-cal-chip' + (r.overdue ? ' bad' : '') + (r.status === 'done' ? ' done' : '') + (r.repeated ? ' rep' : ''), type: 'button', title: r.title + ' · ' + r.when,
+    // Vencido solo si esta fecha concreta ya pasó (las siguientes repeticiones no).
+    const late = r.status !== 'done' && r.occurrence_at < Date.now();
+    return h('button', { class: 'rm-cal-chip' + (late ? ' bad' : '') + (r.status === 'done' ? ' done' : '') + (r.repeated ? ' rep' : ''), type: 'button', title: r.title + ' · ' + r.when,
       onclick: (e) => { e.stopPropagation(); editModal(r); } },
     h('span', { class: 't' }, r.all_day ? '' : hm(r.occurrence_at)), h('span', { class: 'n' }, r.title));
   }
@@ -171,6 +173,7 @@
       const last = new Date(first); last.setMonth(last.getMonth() + 1, 0);
       to = addDays(monday(last.getTime()), 7);
       label = first.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
+      label = label.charAt(0).toUpperCase() + label.slice(1);
     }
     const data = await api('reminders/calendar?from=' + from + '&to=' + to);
     const byDay = new Map();
@@ -268,7 +271,7 @@
           : ui.card({ body: ui.empty('Nada pendiente', 'Escribe arriba lo que no quieras olvidar. Teamit te avisará a su hora.', { icon: 'bell' }) });
       }
       const done = !cal && data.done.length ? h('details', { class: 'rm-done' }, h('summary', null, 'Hecho esta semana · ' + data.done.length), h('div', { class: 'card rm-list' }, data.done.slice(0, 30).map((r) => row(r)))) : null;
-      root.replaceChildren(head, quickAdd(), stats, suggestionsCard(data.suggestions), main, done);
+      root.replaceChildren(head, quickAdd(), stats, cal ? null : suggestionsCard(data.suggestions), main, done);
       if (focusId) { const el = root.querySelector('.rm-row.focus'); if (el) el.scrollIntoView({ block: 'center' }); }
       ctx.onChange(() => { if (!document.querySelector('.modal-wrap, .menu') && !root.querySelector('input:focus')) TM.refresh(); });
       ctx.poll(() => { if (!document.querySelector('.modal-wrap, .menu') && !root.querySelector('input:focus')) TM.refresh(); }, 60000);
