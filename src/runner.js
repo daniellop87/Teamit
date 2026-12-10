@@ -13,6 +13,7 @@ import { logEvent } from './events.js';
 import { noteToolHealth } from './mcp/registry.js';
 import { createMemory, maintainMemory, memoryLines, retrieve, touch } from './memory.js';
 import { peopleContextLines } from './people.js';
+import { agentReminders, ticketOwner } from './reminders.js';
 import { WORK_RULES, learnToolUse, toolMemoryLines } from './toolmemory.js';
 import { pickConnectors, rankConnectors, toolBudget, toolSearchEnv, toolSearchOn } from './toolbudget.js';
 import { resolveConsulta, sendMessages, takeNotices, ticketDepth } from './messaging.js';
@@ -588,7 +589,7 @@ export { RunError };
 const MAX_SUBTICKETS = 10;
 const MAX_DEPTH = 2;
 const MAX_HISTORY = 10; // comentarios que se envian al modelo (ahorra tokens)
-const BLOCK_RE = /```(?:delegar|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios)[ \t]*\r?\n[\s\S]*?```/gi;
+const BLOCK_RE = /```(?:delegar|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios|recordatorios)[ \t]*\r?\n[\s\S]*?```/gi;
 
 /** Quita los bloques del protocolo del texto que se guarda como comentario. */
 export const stripBlocks = (text) => String(text ?? '').replace(BLOCK_RE, '').trim();
@@ -683,6 +684,8 @@ function buildPrompt({ ticket, comments, reports, project, connectors, agent, me
     '- habilidades: ["tema", ...] los temas que has ejercitado.',
     '- mensaje: [{"to":"persona","body","options":["respuesta corta", ...]}] para preguntar a la persona responsable un dato o una decision que solo ella puede dar (el ticket espera su respuesta y luego continuas). Usalo poco y con una pregunta concreta; si puedes averiguarlo tu, hazlo.'
       + (peers.length ? ` Tambien a otro agente: {"to":"id","body","kind":"consulta|aviso","wait":true} (consulta = te responde y continuas). Agentes: ${peers.map((p) => `${p.id} (${p.title})`).join('; ')}.` : ''),
+    // Recordatorios: lo apuntado va a la persona responsable del ticket (ver ticketOwner en reminders.js), sugerido.
+    '- recordatorios: [{"titulo","cuando":"el jueves a las 10" o AAAA-MM-DD HH:MM,"nota","persona","cliente"}] cosas con fecha que la persona responsable debe recordar o hacer (una visita a un cliente, un seguimiento, algo prometido). Maximo 5; solo se apuntan en sus Recordatorios: no crean incidencias ni escriben en Gestion.',
     canSpawn
       ? '- subagente: [{"name","role","skills":[...],"task":{"title","description","priority"}}] crea un subagente temporal para una tarea concreta (max. 2 por respuesta; si un agente existente ya sirve, delega en el).'
       : '',
@@ -962,7 +965,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
 
   // Protocolo: lo que el agente pide que ocurra a partir de su respuesta.
   const actor = `agent:${agent.id}`;
-  const made = { subtickets: [], improvements: [], memories: [], messages: [], subagents: [], skills: [], findings: [], inventory: [], approval: null, changes: [] };
+  const made = { subtickets: [], improvements: [], memories: [], messages: [], subagents: [], skills: [], findings: [], inventory: [], approval: null, changes: [], reminders: [] };
   if (ok) {
     if (proposable.length) made.changes = recordProposals(db, { output, ticket, agent, projectId });
     made.subtickets = createSubtickets(db, ticket, agent, parseDelegation(output));
@@ -1000,6 +1003,11 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       db.prepare('UPDATE runs SET skills = ? WHERE id = ?').run(JSON.stringify([...merged]), runId);
     }
     made.messages = sendMessages(db, { ticket, agent, plan: parseMessages(output) });
+    // Lo que el agente quiere que una persona recuerde: a los Recordatorios de quien pidió el ticket (sugerido).
+    try {
+      const owner = ticketOwner(db, ticket);
+      if (owner) made.reminders = agentReminders(db, owner.user, output, { origin: `ticket:${ticketId}`, label: `Ticket «${String(ticket.title).slice(0, 60)}»`, link: `#/tickets/${ticketId}`, reason: `Lo apuntó ${agent.name} trabajando en un ticket.` });
+    } catch { made.reminders = []; }
     for (const m of made.messages) logEvent(db, { actor, type: m.kind === 'pregunta' ? 'question_asked' : m.kind === 'consulta' ? 'consulta_sent' : 'aviso_sent', entity_type: 'message', entity_id: m.id, project_id: projectId, detail: { to: m.to } });
     if (canSpawn) {
       made.subagents = createSubagents(db, { ticket, agent, plan: parseSubagents(output) });
@@ -1032,6 +1040,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   if (made.messages.length) notes.push(`Mensajes enviados: ${made.messages.map((m) => `${m.kind} a ${m.to}`).join(', ')}.`);
   if (made.subagents.length) notes.push(`Subagentes creados: ${made.subagents.map((s) => s.agent_id).join(', ')}.`);
   if (made.memories.length) notes.push(`Memoria actualizada (${made.memories.length}).`);
+  if (made.reminders?.length) notes.push(`Apuntados ${made.reminders.length} ${made.reminders.length === 1 ? 'recordatorio' : 'recordatorios'} para la persona responsable.`);
   if (toolCalls.length) {
     const used = [...new Set(toolCalls.filter((c) => c.status === 'ok').map((c) => c.connector_name))];
     const writes = toolCalls.filter((c) => c.write && c.status === 'ok');

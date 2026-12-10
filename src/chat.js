@@ -19,7 +19,7 @@ import { applyChatAssignment, parseAssignAction, peopleContextLines } from './pe
 import { connectorCaller } from './timetrack.js';
 import { estimateTokens, isTooLong, pickConnectors, rankConnectors, toolBudget, toolSearchOn } from './toolbudget.js';
 import { ContextError, KEEP_RECENT, RECENT_CHARS, RECENT_MESSAGES, clearContext, compactConversation, contextView, costView, historyLine, listMarkers, modelHistory, needsCompaction, saveContext, setModel } from './chat_context.js';
-import { chatReminder } from './reminders.js';
+import { chatReminder, chatReminderBlock, reminderChatLines } from './reminders.js';
 
 export const MANAGER_ID = 'it-manager';
 export const MAX_MESSAGE = 8000;
@@ -72,12 +72,12 @@ function touchLive(id, { quiet = false } = {}) {
   if (!quiet) for (const fn of changeFns) { try { fn(id); } catch { /* quien escucha nunca rompe el chat */ } }
 }
 
-const BLOCK_KINDS = '(?:acciones|consultas|memoria)';
+const BLOCK_KINDS = '(?:acciones|consultas|memoria|recordatorios)';
 const DONE_BLOCKS = new RegExp('```' + BLOCK_KINDS + '[ \\t]*\\r?\\n[\\s\\S]*?```', 'gi');
 const OPEN_BLOCK = new RegExp('```' + BLOCK_KINDS, 'i');
 
 /**
- * Lo que se enseña de una respuesta que se está escribiendo: sin los bloques de acciones, consultas y memoria (se quitan
+ * Lo que se enseña de una respuesta que se está escribiendo: sin los bloques de acciones, consultas, memoria y recordatorios (se quitan
  * enteros y, si uno está a medias, desde donde empieza) y sin la última línea si podría ser el principio de uno. Así lo
  * que se enseña solo crece, y al terminar coincide con el mensaje guardado.
  */
@@ -463,6 +463,8 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     ...team,
     // Equipo humano: resumen corto con tope de tamaño, más la ficha de quien se nombre (people.js).
     ...peopleContextLines(db, { query: message, chat: true }),
+    // Recordatorios de la persona: cuándo apuntarlos, cómo gestionarlos y un resumen de los próximos días (reminders.js).
+    ...reminderChatLines(db, conv.created_by),
     '',
     `Proyecto actual: ${project ? project.name : projectId}`,
     open.length ? 'Tickets abiertos en el proyecto (no los dupliques):' : 'No hay tickets abiertos en el proyecto.',
@@ -551,7 +553,7 @@ export function parseQueries(output) {
  * se descarta todo lo que no cumpla el formato, se limitan tamaños y el agente o la herramienta deben existir.
  */
 export function parseActions(db, output, catalog = [], { projectId = 'general' } = {}) {
-  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```memoria[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
+  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```(?:memoria|recordatorios)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
   const valid = new Set(db.prepare('SELECT id FROM agents WHERE retired_at IS NULL').all().map((a) => a.id));
   const actions = [];
   const seenAccess = new Set();
@@ -864,12 +866,15 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
         if (!queries.length) {
           try { saveLearned(db, { output, projectId, author: MANAGER_ID }); } catch { /* aprender es un extra */ }
           const { visible, actions } = parseActions(db, output, catalog, { projectId });
-          if (!visible && !actions.length) throw new Error('El IT Manager devolvió una respuesta vacía');
+          // Lo que apunta o cambia en los recordatorios de la persona: se hace ya (son suyos y ella lo ha pedido) y se dice con su enlace.
+          let noted = [];
+          try { noted = chatReminderBlock(db, conv, output); } catch { /* los recordatorios nunca rompen la respuesta */ }
+          if (!visible && !actions.length && !noted.length) throw new Error('El IT Manager devolvió una respuesta vacía');
           // Los conectores se cierran antes de dar la respuesta por terminada: "libre" significa que no queda nada vivo.
           await pool?.closeAll();
           pool = null;
           if (signal.aborted) throw abortError(signal);
-          const body = visible || 'Te propongo esto:';
+          const body = [visible || (actions.length ? 'Te propongo esto:' : ''), noted.join('\n')].filter(Boolean).join('\n\n');
           // Lo último que se enseña en directo es exactamente lo que queda guardado.
           turn.text = body;
           finish(body, false, actions);
