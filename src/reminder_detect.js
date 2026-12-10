@@ -171,7 +171,7 @@ export function teamVisitFindings(tickets, { now = Date.now(), days = 7, selfNam
     const who = t.assignee || 'Alguien del equipo';
     out.push({
       kind: 'team_visit', title: clip(`Visita de ${who} a ${t.client || `la incidencia #${t.ref}`}`, 200),
-      note: clip([t.title, `Gestión #${t.ref}`].filter(Boolean).join('\n'), 600),
+      note: clip(t.title, 600),
       due_at: withTime ? visit : atHour(visit, 9), all_day: !withTime, lead_min: withTime ? VISIT_LEAD_MIN : 0,
       person: t.assignee, client: t.client, source_ref: t.ref, source_label: ticketLabel(t), source_link: /^https:\/\//.test(t.link) ? t.link : '',
       reason: `Visita programada en Gestión${withTime ? ` a las ${hm(visit)}` : ''}.`,
