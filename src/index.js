@@ -15,6 +15,7 @@ import { recoverOrphanWatchRuns, startWatcher } from './watch.js';
 import { recoverOrphanActions } from './connector_actions.js';
 import { recoverOrphanAssignments } from './people.js';
 import { recoverOrphanEntries, startTimeRetention } from './timetrack.js';
+import { startReminders } from './reminder_detect.js';
 import { seedToolUsage } from './toolmemory.js';
 import { fillDefaults, refreshStale } from './mcp/registry.js';
 import { actionMode } from './approvals.js';
@@ -174,6 +175,8 @@ if (runtimeName === 'claude' && sandboxCfg.mode === 'none') {
 // Vigilancias proactivas: el IT Manager revisa el correo, los tickets o lo que se le haya pedido, cada cierto tiempo.
 // Mi tiempo: la actividad de más de 30 días se borra sola (al arrancar y cada hora).
 const stopTimeRetention = startTimeRetention(db);
+// Recordatorios: avisa cuando llega la hora y, en horario de trabajo, busca lo que pide seguimiento (TEAMIT_REMINDERS_DETECT=0 lo apaga).
+const stopReminders = startReminders(db, { runtime, vault });
 const stopWatcher = process.env.TEAMIT_WATCH_DISABLED === '1' ? () => {} : startWatcher(db, runtime, vault, { intervalMs: Number(process.env.TEAMIT_WATCH_TICK_MS ?? 60_000) });
 
 let shutdown = () => {};
@@ -236,6 +239,7 @@ shutdown = async (reason, code = 0) => {
   stopWatchdog();
   stopWatcher();
   stopTimeRetention();
+  stopReminders();
   server.close();
   server.closeAllConnections();
   process.exit(code);

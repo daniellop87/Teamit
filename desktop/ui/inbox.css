@@ -150,3 +150,14 @@ button.it-chip.link:hover, button.it-chip.link:focus-visible { background: rgba(
 /* Opciones de una acción en la misma tarjeta (Conceder: 1 hora, hoy, 7 días, siempre). */
 .it-choices { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; border-radius: 12px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); }
 .it-choices-q { font-size: 12px; color: rgba(247,246,243,.7); margin-right: 4px; }
+
+/* Recordatorios: su propio aspecto, más tranquilo que un aviso. Campana en un círculo con borde (sin brillo), la etiqueta
+   «Recordatorio» y un acento verde azulado propio. Solo lo importante que ya ha vencido se pone en rojo. */
+.rem-bell { flex: none; display: grid; place-items: center; border-radius: 50%; color: #46B9B0; background: transparent; box-shadow: inset 0 0 0 1.5px rgba(70,185,176,.7); }
+.item.k-reminder.sev-urgent .rem-bell { color: #FF6B5A; box-shadow: inset 0 0 0 1.5px rgba(255,107,90,.8); }
+.it-rem-tag { flex: none; font-size: 10.5px; font-weight: 600; letter-spacing: .02em; color: #46B9B0; padding: 1px 7px; border-radius: 999px; border: 1px solid rgba(70,185,176,.45); white-space: nowrap; }
+.item.k-reminder.sev-urgent .it-rem-tag { color: #FF6B5A; border-color: rgba(255,107,90,.5); }
+.item.k-reminder .it-tldr { color: #8FD6CF; }
+.item.k-reminder .btn.primary { background: #2F8F88; border-color: #2F8F88; color: #fff; }
+.item.k-reminder .btn.primary:hover { background: #36A39B; }
+.it-top .rem-bell { margin-left: -1px; }

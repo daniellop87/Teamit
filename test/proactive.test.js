@@ -210,8 +210,11 @@ test('lo que recibe Claude Code de verdad: configuración estricta, solo lo perm
   assert.equal(arg('--permission-mode'), 'default', 'en -p, lo que no está permitido se deniega');
   assert.equal(arg('--output-format'), 'stream-json');
   assert.ok(seen.args.includes('--strict-mcp-config'));
-  assert.equal(arg('--tools'), '', 'el chat y las vigilancias no tienen herramientas de ficheros ni de sistema');
-  assert.deepEqual(arg('--allowedTools').split(',').sort(), ['mcp__cmdb__buscar', 'mcp__cmdb__eco']);
+  // Ni ficheros ni sistema: solo ToolSearch, para que Claude Code difiera las definiciones de los conectores (sin ella,
+  // las manda todas y con muchos conectores no cabían: «Prompt is too long»).
+  assert.equal(arg('--tools'), 'ToolSearch', 'el chat y las vigilancias no tienen herramientas de ficheros ni de sistema');
+  assert.deepEqual(arg('--allowedTools').split(',').sort(), ['ToolSearch', 'mcp__cmdb__buscar', 'mcp__cmdb__eco']);
+  assert.equal(seen.env.ENABLE_TOOL_SEARCH, 'true', 'la búsqueda de herramientas se pide expresamente');
   assert.ok(!seen.args.join(' ').includes(SECRET), 'la credencial no va en los argumentos');
   assert.equal(seen.env.TMCP_0_CMDB_TOKEN, SECRET, 'va como variable de entorno, para que Claude Code se la pase al conector');
   assert.deepEqual(Object.keys(seen.env).filter((k) => k.startsWith('TEAMIT_')), [], 'nada del servidor llega al agente');

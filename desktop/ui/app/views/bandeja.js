@@ -8,6 +8,7 @@ TM.view('bandeja', {
     const TABS = [
       { id: 'todo', label: 'Todo' },
       { id: 'urgente', label: 'Urgente', test: (i) => i.severity === 'urgent' },
+      { id: 'recordatorios', label: 'Recordatorios', test: (i) => i.kind === 'reminder' },
       { id: 'preguntas', label: 'Te preguntan', test: (i) => i.kind === 'question' },
       { id: 'reuniones', label: 'Reuniones', test: (i) => i.kind === 'meeting' },
       { id: 'decisiones', label: 'Decisiones', test: (i) => DECIDE.has(i.kind) },
@@ -21,6 +22,7 @@ TM.view('bandeja', {
       reuniones: ['Sin reuniones a la vista', 'Con la vigilancia «Mis reuniones», cada reunión llega preparada aquí antes de empezar.'],
       decisiones: ['Nada que decidir', 'Planes, cambios en sistemas, máquinas y propuestas que esperan tu sí aparecerán aquí.'],
       revisar: ['Nada que revisar', 'El trabajo terminado o atascado aparecerá aquí.'],
+      recordatorios: ['Ningún recordatorio ahora', 'Cuando llegue la hora de algo que apuntaste, aparecerá aquí con su campana.'],
     };
     const SEV = { urgent: ['Urgente', 'bad'], normal: ['Requiere atención', 'warn'], info: ['Para tu información', 'blue'] };
     const TPL_ICON = { correo: 'inbox', tickets: 'board', tecnicos: 'team', reuniones: 'calendar', proyectos: 'flag' };
@@ -351,7 +353,7 @@ TM.view('bandeja', {
         view: false,
         noTask: !!o.noTask,
         extra: extraFor(it),
-        open: it.kind === 'notice' || it.kind === 'meeting' ? () => openAviso(it.id) : it.kind === 'access' || it.kind === 'reauth' ? () => { location.hash = it.link; } : it.ticket_id ? () => TM.go('tablero', it.ticket_id) : null,
+        open: it.kind === 'reminder' ? () => TM.go('recordatorios', it.id === 'suggestions' ? null : it.id) : it.kind === 'notice' || it.kind === 'meeting' ? () => openAviso(it.id) : it.kind === 'access' || it.kind === 'reauth' ? () => { location.hash = it.link; } : it.ticket_id ? () => TM.go('tablero', it.ticket_id) : null,
         later: it.kind === 'notice' ? (e) => snoozeMenu(e.currentTarget, watchItem(it.id) || it) : null,
         onDone: () => {
           const c = cards.get(it.key); if (c) c.done = true;
@@ -367,7 +369,7 @@ TM.view('bandeja', {
           h('div', { class: 'inbox-v-when' }, h('b', null, new Date(it.starts_at).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })), h('span', { dataset: { at: String(it.starts_at) } }, Inbox.until(it.starts_at))),
           h('div', { class: 'inbox-v-mbody' }, view));
       } else {
-        node = h('div', { class: 'card item-card' + (it.severity === 'urgent' ? ' inbox-v-urgent' : '') }, view);
+        node = h('div', { class: 'card item-card' + (it.severity === 'urgent' ? ' inbox-v-urgent' : '') + (it.kind === 'reminder' ? ' inbox-v-reminder' : '') }, view);
       }
       return node;
     }
@@ -483,6 +485,8 @@ TM.view('bandeja', {
       const rest = items.filter((i) => i.severity !== 'urgent');
       const groups = [
         ['urgente', 'Urgente', urgent],
+        // Los recordatorios que tocan, en su propio grupo arriba.
+        ['recordatorios', 'Recordatorios', rest.filter((i) => i.kind === 'reminder')],
         ['reuniones', 'Reuniones', rest.filter((i) => i.kind === 'meeting')],
         ['preguntas', 'Te preguntan', rest.filter((i) => i.kind === 'question')],
         ['decisiones', 'Decisiones', rest.filter((i) => DECIDE.has(i.kind))],

@@ -6,10 +6,12 @@ import { logEvent } from './events.js';
 import { parseBlock } from './protocol.js';
 import { slaHours } from './runner.js';
 import { nativeMcp, nativePromptLines } from './mcp/native.js';
+import { pickConnectors, rankConnectors, toolBudget, toolSearchOn } from './toolbudget.js';
 import { cleanLink, normOrigin, webLinkLines } from './mcp/weblinks.js';
 import { fixedModelOf } from './router.js';
 import { WORK_RULES, learnToolUse, saveLearned, taskMemoryLines, toolMemoryLines } from './toolmemory.js';
 import { recordUndo } from './undo.js';
+import { agentReminders } from './reminders.js';
 
 /**
  * Vigilancia proactiva. Cada cierto tiempo el IT Manager revisa lo que se le ha pedido (el correo, los tickets...),
@@ -321,7 +323,7 @@ export function buildWatchPrompt({ db, watch, native = null, known = [], now = D
     '',
     `Fecha y hora actual: ${new Date(now).toISOString()}. ${since ? `Última revisión: ${since}; céntrate en lo que ha llegado o cambiado desde entonces.` : 'Es la primera revisión: céntrate en lo de las últimas 24 horas y en lo que siga pendiente.'}`,
     '',
-    ...nativePromptLines(native),
+    ...nativePromptLines(native, { first: native ? rankConnectors(db, native.servers, { text: `${watch.name} ${watch.instructions}` }) : null }),
     '',
     'Cómo trabajas:',
     '1. Consulta con tus herramientas qué hay nuevo o pendiente.',
@@ -347,6 +349,7 @@ export function buildWatchPrompt({ db, watch, native = null, known = [], now = D
     ...OWNER_RULES.map((l) => `- ${l}`),
     ...selfLines(knownSelves(db, watch.created_by)),
     'Si el aviso es una reunión o algo con hora (una llamada, una visita, un vencimiento de hoy), añade "starts_at": fecha y hora de inicio en ISO 8601 con zona: Teamit te lo recuerda justo antes.',
+    'Si ves algo que la persona debe recordar o hacer con fecha (una visita a un cliente, un seguimiento, algo prometido por correo), añade además un bloque ```recordatorios con un array JSON (máximo 5): [{"titulo", "cuando": "AAAA-MM-DD HH:MM" o «el jueves a las 10», "nota", "persona", "cliente"}]. Se le sugieren en Recordatorios; no crean incidencias ni escriben en ningún sistema.',
     'La persona lee los avisos de un vistazo y no se para a leer párrafos: "title", "tldr", "facts", "decide", "who", "ask" y "action" deben entenderse en tres segundos, sin jerga ni detalles (los detalles van en summary, research y proposal).',
     `"tickets" es opcional (máximo ${MAX_TICKETS_PER_ITEM} por aviso). "missing" es opcional (máximo 3). Fuera del bloque, escribe solo una línea de resumen y, si has aprendido algo de las herramientas, el bloque memoria.`,
     '',
@@ -417,6 +420,12 @@ export async function runWatch(db, runtime, vault, watchId, { env = process.env 
     // Solo consulta (write: false), esté como esté el interruptor de escritura.
     if (runtime.nativeMcp) {
       native = runtime.nativeMcp() ? await nativeMcp({ db, vault, projectId, runId: `watch-${runId}`, write: false }) : null;
+      // Sin búsqueda de herramientas (p. ej. con un proxy propio) no caben todas las definiciones: solo las que encajan con la vigilancia.
+      if (native && !toolSearchOn() && native.est_tokens > toolBudget()) {
+        const only = pickConnectors(db, native.servers, { text: `${watch.name} ${watch.instructions}`, budget: toolBudget() });
+        native.cleanup();
+        native = await nativeMcp({ db, vault, projectId, runId: `watch-${runId}`, write: false, only });
+      }
       if (!native) throw new Error('No hay ningún sistema conectado que se pueda consultar. Conecta el correo o la herramienta de tickets en Integraciones y marca qué herramientas puede usar.');
     }
     const known = db.prepare('SELECT source_key FROM watch_items WHERE watch_id = ? ORDER BY created_at DESC LIMIT 150').all(watchId).map((r) => r.source_key);
@@ -449,6 +458,11 @@ export async function runWatch(db, runtime, vault, watchId, { env = process.env 
       }
     }
     try { saveLearned(db, { output: redact(output), projectId, author: manager.id }); } catch { /* aprender es un extra */ }
+    // Lo que hay que recordar: a los Recordatorios de quien creó la vigilancia (sugerido, salvo «Apuntar solo»).
+    try {
+      const owner = db.prepare('SELECT id, username FROM users WHERE username = ? AND disabled = 0').get(watch.created_by);
+      if (owner) agentReminders(db, owner, redact(output), { origin: `watch:${watchId}`, label: `Vigilancia «${String(watch.name).slice(0, 60)}»`, link: '#/avisos', reason: 'Lo apuntó el IT Manager en una revisión de tu vigilancia.' });
+    } catch { /* los recordatorios son un extra */ }
   } catch (err) {
     status = 'failed';
     error = (native?.redact ?? ((t) => t))(String(err.message)).slice(0, 400);

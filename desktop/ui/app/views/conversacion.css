@@ -171,6 +171,38 @@
 .conv .cv-q-x { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--tx3); cursor: pointer; }
 .conv .cv-q-x:hover { background: var(--s2); color: var(--tx); }
 
+/* contexto: medidor, menú «⋯», marcas en el hilo y órdenes con «/» */
+.conv .cv-head { position: relative; z-index: 4; }
+.conv .cv-meter { gap: 8px; cursor: pointer; background: transparent; font-variant-numeric: tabular-nums; max-width: none; }
+.conv .cv-meter:hover { border-color: var(--line3); color: var(--tx); }
+.conv .cv-meter-bar { width: 34px; height: 5px; border-radius: 3px; background: var(--s3); overflow: hidden; flex: none; }
+.conv .cv-meter-bar i { display: block; height: 100%; border-radius: 3px; background: var(--ac2); }
+.conv .cv-meter.warn .cv-meter-bar i { background: var(--warn); }
+.conv .cv-menu { position: absolute; z-index: 20; top: calc(100% - 6px); right: 16px; width: 290px; max-width: calc(100vw - 32px); padding: 6px; border-radius: 14px; border: 1px solid var(--line2); background: var(--s1); box-shadow: 0 18px 50px rgba(0,0,0,.45); display: flex; flex-direction: column; gap: 2px; animation: cv-in .15s var(--ease); }
+.conv .cv-menu-i { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 0; border-radius: 9px; background: transparent; color: var(--tx2); text-align: left; font: inherit; cursor: pointer; }
+.conv .cv-menu-i:hover, .conv .cv-menu-i:focus-visible { background: var(--s2); color: var(--tx); outline: none; }
+.conv .cv-menu-i b { display: block; font-weight: 600; font-size: 13px; color: var(--tx); }
+.conv .cv-menu-i .grow > span { font: 500 11.5px var(--mono); color: var(--tx4); }
+.conv .cv-menu-ic { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: var(--s3); color: var(--ac2); flex: none; }
+.conv .cv-mark { display: flex; align-items: center; gap: 12px; color: var(--tx3); font-size: 12px; }
+.conv .cv-mark::before, .conv .cv-mark::after { content: ''; flex: 1; height: 1px; background: var(--line2); }
+.conv .cv-mark.clear::before, .conv .cv-mark.clear::after { background: var(--line3); }
+.conv .cv-mark-t { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--s1); white-space: nowrap; }
+.conv .cv-slash { position: absolute; left: 8px; right: 8px; bottom: calc(100% + 8px); z-index: 5; padding: 6px; border-radius: 14px; border: 1px solid var(--line2); background: var(--s1); box-shadow: 0 14px 40px rgba(0,0,0,.4); display: flex; flex-direction: column; gap: 2px; }
+.conv .cv-slash[hidden] { display: none; }
+.conv .cv-slash-i { display: flex; align-items: baseline; gap: 10px; padding: 7px 10px; border: 0; border-radius: 9px; background: transparent; color: var(--tx2); text-align: left; font: 13px var(--font); cursor: pointer; }
+.conv .cv-slash-i.on, .conv .cv-slash-i:hover { background: var(--s2); color: var(--tx); }
+.conv .cv-slash-i code { font: 600 12.5px var(--mono); color: var(--ac2); }
+.conv .cv-slash-a { font: 12px var(--mono); color: var(--tx4); }
+.cv-kvs { display: flex; flex-direction: column; gap: 10px; }
+.cv-kv { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: baseline; }
+.cv-kv > span:first-child { color: var(--tx2); }
+.cv-kv > b { font-variant-numeric: tabular-nums; text-align: right; }
+.cv-kv > .muted { grid-column: 1 / -1; }
+.cv-meter-big { height: 8px; border-radius: 4px; background: var(--s3); overflow: hidden; margin-bottom: 4px; }
+.cv-meter-big i { display: block; height: 100%; background: var(--ac2); border-radius: 4px; }
+.cv-meter-big.warn i { background: var(--warn); }
+
 /* ventanas estrechas: la lista se abre encima */
 @media (max-width: 980px) {
   .conv { grid-template-columns: minmax(0, 1fr); }

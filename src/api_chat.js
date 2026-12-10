@@ -1,7 +1,8 @@
 import {
-  ChatError, applyAction, canUseConversation, createConversation, deleteConversation, dismissAction, editQueued,
-  getConversation, listConversations, redirectAction, removeQueued, resumeQueue, sendMessage, sendQueuedNow, stopTurn, waitLive, MANAGER_ID,
+  ChatError, applyAction, canUseConversation, clearNow, compactNow, contextReport, createConversation, deleteConversation, dismissAction, editQueued,
+  getConversation, listConversations, redirectAction, removeQueued, resumeQueue, sendMessage, sendQueuedNow, setConversationModel, stopTurn, waitLive, MANAGER_ID,
 } from './chat.js';
+import { MODEL_CHOICES } from './chat_context.js';
 import { autoWrite, usableConnectors } from './mcp/registry.js';
 import { billingView } from './billing.js';
 
@@ -28,7 +29,8 @@ export async function chatApi({ db, runtime, vault, settings, worker = null, req
     const real = (settings?.runtime ?? 'mock') === 'claude';
     // Si Claude Code dijo que no tiene sesión, el chat lo avisa con un botón para entrar (en vez de fallar en cada mensaje).
     const loginNeeded = real && billingView(env).auth?.logged_in === false;
-    h.send(res, 200, { manager: manager ?? null, demo: !real, login_needed: loginNeeded, connectors, auto_write: connectors.length > 0 && autoWrite(db) });
+    // /model: con agentes reales se puede elegir el modelo de cada conversación (en demostración no cambia nada).
+    h.send(res, 200, { manager: manager ?? null, demo: !real, login_needed: loginNeeded, connectors, auto_write: connectors.length > 0 && autoWrite(db), models: MODEL_CHOICES, models_enabled: real });
     return true;
   }
 
@@ -114,6 +116,32 @@ export async function chatApi({ db, runtime, vault, settings, worker = null, req
       h.send(res, 200, sendQueuedNow(db, runtime, id, subId, env, vault));
       return true;
     }
+  }
+
+  // Órdenes del chat, como en Claude Code: /compact [instrucciones], /clear, /context (y /cost), /model.
+  if (id && id !== 'actions' && sub === 'compact' && !subId && req.method === 'POST') {
+    own(id);
+    const body = await h.readJson(req);
+    const r = await compactNow(db, runtime, id, typeof body.instructions === 'string' ? body.instructions : '', env);
+    h.send(res, 200, { ...r, ...getConversation(db, id) });
+    return true;
+  }
+  if (id && id !== 'actions' && sub === 'clear' && !subId && req.method === 'POST') {
+    own(id);
+    clearNow(db, id);
+    h.send(res, 200, getConversation(db, id));
+    return true;
+  }
+  if (id && id !== 'actions' && sub === 'context' && !subId && req.method === 'GET') {
+    own(id);
+    h.send(res, 200, contextReport(db, id, env));
+    return true;
+  }
+  if (id && id !== 'actions' && sub === 'model' && !subId && req.method === 'PUT') {
+    own(id);
+    const body = await h.readJson(req);
+    h.send(res, 200, setConversationModel(db, id, body.model));
+    return true;
   }
 
   if (id && id !== 'actions' && !sub && req.method === 'DELETE') {

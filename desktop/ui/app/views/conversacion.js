@@ -13,6 +13,16 @@
     { icon: 'audit', title: 'Evaluar un diseño que ya tengo', hint: 'Seguridad, coste, arquitectura, fiabilidad e infraestructura.', text: 'Tengo un diseño y quiero que lo evalúen los especialistas. Aquí está:\n\n' },
     { icon: 'bolt', title: 'Resolver un problema', hint: 'Lo analiza y propone los pasos para resolverlo.', text: 'Tengo este problema: ' },
   ];
+  // Órdenes del chat, como en Claude Code: se escriben con «/» (con autocompletado) o se eligen en el menú «⋯».
+  const COMMANDS = [
+    { name: 'compact', args: '[instrucciones]', label: 'Resumir la conversación', hint: 'Resume lo anterior para seguir el hilo con menos contexto. Puedes decir en qué centrarse.', icon: 'list' },
+    { name: 'clear', label: 'Contexto nuevo', hint: 'El IT Manager deja de ver lo anterior; aquí se sigue viendo, con una raya.', icon: 'refresh' },
+    { name: 'context', label: 'Ver el contexto', hint: 'Cuánto ocupa la conversación y en qué.', icon: 'activity' },
+    { name: 'model', label: 'Elegir modelo', hint: 'El modelo que usa el IT Manager en esta conversación.', icon: 'spark' },
+    { name: 'cost', label: 'Tokens y coste', hint: 'Lo que lleva gastado esta conversación.', icon: 'clock' },
+    { name: 'help', label: 'Ayuda: órdenes del chat', hint: 'Qué órdenes hay y para qué sirve cada una.', icon: 'chat' },
+  ];
+  const fmtN = (n) => Number(n || 0).toLocaleString('es-ES', { useGrouping: 'always' });
   const KIND = {
     create_tickets: { icon: 'board', label: 'Tareas para el equipo', go: 'Encargar al equipo' },
     create_agent: { icon: 'users', label: 'Nuevo especialista', go: 'Dar de alta' },
@@ -26,7 +36,7 @@
     async render(root, param, ctx) {
       const { h, ui, api, icon, state } = TM;
       const S = { list: [], listErr: null, conv: null, messages: [], actions: [], tool_calls: [], info: null, busy: false, seq: 0, loadingConv: false, running: new Set(), q: '', sig: '', fails: 0,
-        live: { seq: 0, text: '', activity: '', turn_id: null }, queue: [], queuePaused: false };
+        live: { seq: 0, text: '', activity: '', turn_id: null }, queue: [], queuePaused: false, markers: [], ctxv: null };
       let alive = true;
       let thinkEl = null, streamEl = null, activityEl = null;
       let following = null; // conversación cuya respuesta se está siguiendo en directo
@@ -84,8 +94,15 @@
         hint);
       const shell = h('div', { class: 'conv' }, side, h('section', { class: 'cv-main' }, headBox, bannerBox, thread, composer));
 
-      input.addEventListener('input', () => { if (!input.value.trim()) voiceTyped = false; drafts.set(draftKey(), input.value); autogrow(); paintComposer(); });
+      input.addEventListener('input', () => { if (!input.value.trim()) voiceTyped = false; drafts.set(draftKey(), input.value); autogrow(); paintComposer(); slashIdx = 0; paintSlash(); });
+      input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) slashBox.hidden = true; }, 120));
       input.addEventListener('keydown', (e) => {
+        // Con la lista de órdenes abierta: flechas para elegir, Tab o Intro para usarla, Esc para cerrarla.
+        if (!slashBox.hidden && slashList.length) {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); slashIdx = (slashIdx + (e.key === 'ArrowDown' ? 1 : -1) + slashList.length) % slashList.length; paintSlash(); return; }
+          if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); slashBox.hidden = true; return; }
+          if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !COMMANDS.some((c) => '/' + c.name === input.value.trim()))) { e.preventDefault(); pickSlash(slashList[slashIdx]); return; }
+        }
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(input.value); }
       });
 
@@ -140,7 +157,8 @@
 
       let headKey = null, headInfo = null, listActive;
       function paintHead() {
-        const key = (S.conv ? S.conv.id + '|' + S.conv.title : '') + '|' + convPid();
+        const cv = S.ctxv || {};
+        const key = (S.conv ? S.conv.id + '|' + S.conv.title + '|' + (S.conv.model || '') : '') + '|' + convPid() + '|' + cv.percent + '|' + cv.tokens + '|' + (cv.breakdown ? cv.breakdown.conversation : '');
         if (key === headKey && headInfo === S.info) return;
         headKey = key; headInfo = S.info;
         const info = S.info || {};
@@ -158,8 +176,176 @@
           h('span', { class: 'cv-chip', title: 'Proyecto de esta conversación' }, icon('flag', 13), pid ? TM.projectName(pid) : 'General'),
           conns.length ? h('span', { class: 'cv-chip opt', title: 'Puede consultar: ' + conns.map((c) => c.name).join(', ') }, icon('plug', 13), conns.length === 1 ? conns[0].name : conns.length + ' sistemas') : null,
           conns.length && info.auto_write ? h('span', { class: 'cv-chip warn opt', title: 'El IT Manager puede hacer cambios en estos sistemas' }, icon('bolt', 13), 'Puede hacer cambios') : null,
+          S.conv ? meter() : null,
+          menuBtn(),
           S.conv ? ui.iconBtn('trash', { title: 'Borrar esta conversación', onclick: () => removeConv(S.conv) }) : null,
         ].filter(Boolean));
+      }
+
+      /* ---------- contexto: medidor, menú «⋯» y órdenes ---------- */
+      // «Contexto: 42 %»: lo que ocupó la última respuesta (tokens reales de la llamada) frente a la ventana del modelo.
+      function ctxTooltip(cv) {
+        if (!cv || cv.percent == null) return 'Cuánto ocupa la conversación en la memoria de trabajo del IT Manager. Se sabrá con la primera respuesta.';
+        const b = cv.breakdown || {};
+        return [
+          'Contexto: ' + fmtN(cv.tokens) + ' de ' + fmtN(cv.window) + ' tokens (' + cv.percent + ' %)' + (cv.estimated ? ', estimado' : ''),
+          '· Instrucciones del IT Manager: ' + fmtN(b.system),
+          '· Herramientas y Claude Code: ' + fmtN(b.tools),
+          '· Conversación: ' + fmtN(b.conversation) + (cv.summarized ? ' (con lo antiguo resumido)' : ''),
+          cv.warn ? 'Casi lleno: al pasar del 70 % se resume solo lo antiguo. Puedes hacerlo ya con /compact.' : 'Al pasar del 70 % se resume solo lo antiguo para seguir el hilo.',
+        ].join('\n');
+      }
+      function meter() {
+        const cv = S.ctxv || {};
+        const pct = cv.percent;
+        const bar = h('span', { class: 'cv-meter-bar' }, h('i', { style: 'width:' + Math.max(0, Math.min(100, pct || 0)) + '%' }));
+        return h('button', { type: 'button', class: 'cv-chip cv-meter' + (cv.warn ? ' warn' : ''), title: ctxTooltip(cv), 'aria-label': 'Contexto: ' + (pct == null ? 'sin datos todavía' : pct + ' %') + '. Ver el desglose',
+          onclick: () => runCommand('context') }, bar, 'Contexto: ' + (pct == null ? '—' : pct + ' %'));
+      }
+      let menuEl = null;
+      function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; document.removeEventListener('mousedown', outside, true); } }
+      function outside(e) { if (menuEl && !menuEl.contains(e.target) && !(e.target.closest && e.target.closest('.cv-menu-btn'))) closeMenu(); }
+      function menuBtn() {
+        const b = ui.iconBtn('more', { title: 'Más: resumir, contexto nuevo, modelo, coste…', onclick: () => toggleMenu(b) });
+        b.classList.add('cv-menu-btn');
+        b.setAttribute('aria-haspopup', 'menu');
+        return b;
+      }
+      function toggleMenu(b) {
+        if (menuEl) { closeMenu(); return; }
+        menuEl = h('div', { class: 'cv-menu', role: 'menu', onkeydown: (e) => {
+          if (e.key === 'Escape') { e.stopPropagation(); closeMenu(); b.focus(); }
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            const items = [...menuEl.querySelectorAll('button')];
+            const i = items.indexOf(document.activeElement);
+            items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+          }
+        } }, COMMANDS.map((c) => h('button', { type: 'button', class: 'cv-menu-i', role: 'menuitem', title: c.hint,
+          onclick: () => { closeMenu(); runCommand(c.name, '', { ask: true }); } }, h('span', { class: 'cv-menu-ic' }, icon(c.icon, 15)), h('span', { class: 'grow' }, h('b', null, c.label), h('span', null, '/' + c.name)))));
+        headBox.append(menuEl);
+        document.addEventListener('mousedown', outside, true);
+        const first = menuEl.querySelector('button');
+        if (first) first.focus();
+      }
+
+      const needConv = () => {
+        if (S.conv) return true;
+        TM.toast('Esta conversación aún no ha empezado: escribe primero un mensaje', { kind: 'bad' });
+        return false;
+      };
+      const convApi = (path, o) => api('chat/' + encodeURIComponent(S.conv.id) + '/' + path, o);
+      /** Ejecuta una orden («compact», «clear»…). `arg`: lo que va detrás (p. ej. las instrucciones de /compact). */
+      async function runCommand(name, arg = '', o = {}) {
+        closeMenu();
+        if (name === 'help') return showHelp();
+        if (!needConv()) return;
+        const id = S.conv.id;
+        const busyMsg = 'El IT Manager está respondiendo: espera a que termine o páralo';
+        try {
+          if (name === 'compact') {
+            if (thinking()) { TM.toast(busyMsg, { kind: 'bad' }); return; }
+            // Escrita («/compact» o «/compact céntrate en…») se hace ya; desde el menú se puede decir en qué centrarse.
+            const focus = arg || (!o.ask ? '' : await TM.ask('En qué centrarse (opcional)', { title: 'Resumir la conversación', sub: 'Lo antiguo se resume para seguir el hilo con menos contexto. Los mensajes siguen aquí; al IT Manager le llega su resumen.', placeholder: 'Por ejemplo: las decisiones sobre Intune', required: false, ok: 'Resumir' }));
+            if (focus === null) return;
+            TM.toast('Resumiendo la conversación…');
+            const d = await convApi('compact', { method: 'POST', body: { instructions: focus || '' } });
+            if (!alive || !S.conv || S.conv.id !== id) return;
+            S.sig = ''; applyData(d);
+            TM.toast(d.compacted ? 'Conversación resumida para seguir el hilo' : 'Todavía no hay nada que resumir', { kind: d.compacted ? 'ok' : '' });
+          } else if (name === 'clear') {
+            if (thinking()) { TM.toast(busyMsg, { kind: 'bad' }); return; }
+            if (!(await TM.confirm('El IT Manager dejará de ver lo anterior de esta conversación y empezará de cero. Los mensajes se siguen viendo aquí, con una raya.', { title: 'Contexto nuevo', ok: 'Empezar de cero' }))) return;
+            const d = await convApi('clear', { method: 'POST' });
+            if (!alive || !S.conv || S.conv.id !== id) return;
+            S.sig = ''; applyData(d);
+            TM.toast('Contexto nuevo: el IT Manager empieza de cero', { kind: 'ok' });
+          } else if (name === 'context' || name === 'cost') {
+            const r = await convApi('context');
+            if (!alive) return;
+            if (name === 'context') showContext(r); else showCost(r);
+          } else if (name === 'model') {
+            await chooseModel();
+          }
+        } catch (e) { TM.toast(e.message, { kind: 'bad' }); }
+      }
+      function kv(label, value, note) {
+        return h('div', { class: 'cv-kv' }, h('span', null, label), h('b', null, value), note ? h('span', { class: 'muted small' }, note) : null);
+      }
+      function showContext(r) {
+        const cv = r.context || {};
+        const b = cv.breakdown || {};
+        const parts = cv.percent == null ? h('p', { class: 'muted' }, 'Aún no hay datos: se sabrá con la primera respuesta del IT Manager.') : h('div', { class: 'cv-kvs' },
+          h('div', { class: 'cv-meter-big' + (cv.warn ? ' warn' : '') }, h('i', { style: 'width:' + cv.percent + '%' })),
+          kv('Ocupado', fmtN(cv.tokens) + ' de ' + fmtN(cv.window) + ' tokens', cv.percent + ' %' + (cv.estimated ? ' · estimado' : ' · de la última respuesta')),
+          kv('Instrucciones del IT Manager', fmtN(b.system)),
+          kv('Herramientas y Claude Code', fmtN(b.tools), cv.mcp_tools != null ? cv.mcp_tools + ' herramientas de sistemas cargadas' : null),
+          kv('Conversación', fmtN(b.conversation), cv.summarized ? 'lo antiguo va resumido' : cv.recent_messages + ' mensajes'));
+        return TM.modal({ title: 'Contexto de la conversación', sub: 'Lo que el IT Manager tiene delante al responder. Al pasar del 70 % se resume solo lo antiguo.', cancel: false,
+          body: h('div', null, parts, cv.cleared ? h('p', { class: 'muted small' }, 'Esta conversación tiene un contexto nuevo (/clear): lo anterior no cuenta.') : null),
+          actions: [{ label: 'Resumir ahora', run: () => { setTimeout(() => runCommand('compact', '', { ask: true }), 0); return true; } }, { label: 'Cerrar', primary: true, run: () => true }] });
+      }
+      function showCost(r) {
+        const c = r.cost || {};
+        const sub = c.billing === 'subscription' ? 'Con la suscripción de Claude no se paga por llamada: el coste es el equivalente en pago por uso.' : 'Lo que llevan gastado las respuestas y los resúmenes de esta conversación.';
+        return TM.modal({ title: 'Tokens y coste', sub, cancel: false, body: h('div', { class: 'cv-kvs' },
+          kv('Llamadas al modelo', fmtN(c.calls)),
+          kv('Tokens de entrada', fmtN(c.input_tokens)),
+          kv('Tokens de salida', fmtN(c.output_tokens)),
+          kv('Coste', (c.cost_usd || 0).toLocaleString('es-ES', { style: 'currency', currency: 'USD', maximumFractionDigits: 4 }))),
+        actions: [{ label: 'Cerrar', primary: true, run: () => true }] });
+      }
+      async function chooseModel() {
+        const info = S.info || (await loadInfo(convPid()));
+        const models = info.models || [{ id: '', label: 'El de la instalación' }];
+        const sel = ui.select(models.map((m) => ({ value: m.id, label: m.label })), S.conv.model || '');
+        const r = await TM.modal({ title: 'Modelo de esta conversación', sub: info.models_enabled ? 'Solo para esta conversación. Los demás chats y los agentes no cambian.' : 'En modo demostración no cambia nada: hace falta tener agentes reales.',
+          body: ui.field('Modelo', sel), actions: [{ label: 'Guardar', primary: true, run: () => sel.value }] });
+        if (r === null || r === undefined || !S.conv) return;
+        const d = await convApi('model', { method: 'PUT', body: { model: r } });
+        S.conv = { ...S.conv, model: d.model };
+        paintHead();
+        TM.toast(d.model ? 'Esta conversación usará ' + d.model : 'Esta conversación usará el modelo de la instalación', { kind: 'ok' });
+      }
+      function showHelp() {
+        return TM.modal({ title: 'Órdenes del chat', sub: 'Escribe «/» en el cuadro de mensaje para verlas, o usa el menú «⋯» de arriba.', cancel: false,
+          body: h('div', { class: 'cv-kvs' }, COMMANDS.map((c) => kv('/' + c.name + (c.args ? ' ' + c.args : ''), c.label, c.hint))),
+          actions: [{ label: 'Cerrar', primary: true, run: () => true }] });
+      }
+
+      /* autocompletado al escribir «/» */
+      const slashBox = h('div', { class: 'cv-slash', role: 'listbox', hidden: true, 'aria-label': 'Órdenes del chat' });
+      composer.querySelector('.cv-box').append(slashBox);
+      let slashIdx = 0, slashList = [];
+      function slashMatches() {
+        const v = input.value;
+        const m = /^\/(\S*)$/.exec(v);
+        if (!m) return [];
+        const q = m[1].toLowerCase();
+        return COMMANDS.filter((c) => c.name.startsWith(q) || c.label.toLowerCase().includes(q));
+      }
+      function paintSlash() {
+        slashList = slashMatches();
+        slashBox.hidden = !slashList.length;
+        if (!slashList.length) { slashBox.replaceChildren(); return; }
+        slashIdx = Math.min(slashIdx, slashList.length - 1);
+        slashBox.replaceChildren(...slashList.map((c, i) => h('button', { type: 'button', class: 'cv-slash-i' + (i === slashIdx ? ' on' : ''), role: 'option', 'aria-selected': String(i === slashIdx),
+          onmousedown: (e) => e.preventDefault(), onclick: () => pickSlash(c) },
+        h('code', null, '/' + c.name), c.args ? h('span', { class: 'cv-slash-a' }, c.args) : null, h('span', { class: 'grow' }, c.label))));
+      }
+      function pickSlash(c) {
+        slashBox.hidden = true;
+        if (c.args) { input.value = '/' + c.name + ' '; drafts.set(draftKey(), input.value); autogrow(); paintComposer(); input.focus(); return; }
+        input.value = ''; drafts.delete(draftKey()); autogrow(); paintComposer();
+        runCommand(c.name);
+      }
+      /** ¿Es una orden? Devuelve { name, arg } o null (un texto que empieza por «/» pero no es una orden se envía tal cual). */
+      function parseCommand(text) {
+        const m = /^\/([a-záéíóú]+)(?:\s+([\s\S]*))?$/i.exec(text.trim());
+        if (!m) return null;
+        const c = COMMANDS.find((x) => x.name === m[1].toLowerCase());
+        if (c) return { name: c.name, arg: (m[2] || '').trim() };
+        return m[2] ? null : { unknown: m[1] };
       }
 
       function paintBanners() {
@@ -239,6 +425,7 @@
       function applyData(d) {
         S.conv = d.conversation; S.messages = d.messages || []; S.actions = d.actions || []; S.tool_calls = d.tool_calls || [];
         S.queue = d.queue || []; S.queuePaused = !!d.queue_paused;
+        S.markers = d.markers || []; S.ctxv = d.context || null;
         if (d.live) S.live = { seq: Math.max(S.live.seq, d.live.seq || 0), text: d.live.text || '', activity: d.live.activity || '', turn_id: d.live.turn_id || null };
         paintHead(); paintThread(); paintComposer(); paintQueue();
         speakAnswer();
@@ -287,7 +474,7 @@
 
       function newChat(focus) {
         S.seq++; S.loadingConv = false;
-        S.conv = null; S.messages = []; S.actions = []; S.tool_calls = []; S.sig = '';
+        S.conv = null; S.messages = []; S.actions = []; S.tool_calls = []; S.sig = ''; S.markers = []; S.ctxv = null;
         S.queue = []; S.queuePaused = false; S.live = { seq: 0, text: '', activity: '', turn_id: null }; paintQueue();
         shell.classList.remove('list-open');
         setHash(null);
@@ -314,6 +501,15 @@
       async function send(raw) {
         const text = String(raw || '').trim();
         if (!text || S.loadingConv) return;
+        // «/compact», «/clear»…: se ejecutan aquí, no se envían al IT Manager.
+        const cmd = text.startsWith('/') ? parseCommand(text) : null;
+        if (cmd) {
+          slashBox.hidden = true;
+          if (cmd.unknown) { TM.toast('No conozco la orden /' + cmd.unknown + '. Escribe /help para ver las que hay.', { kind: 'bad' }); return; }
+          input.value = ''; drafts.delete(draftKey()); autogrow(); paintComposer();
+          runCommand(cmd.name, cmd.arg);
+          return;
+        }
         if (text.length > MAX) { TM.toast('El mensaje es demasiado largo (máximo ' + MAX + ' caracteres)', { kind: 'bad' }); return; }
         if (S.busy) {
           backlog.push(text);
@@ -514,7 +710,7 @@
       /* ---------- el hilo ---------- */
       function signature() {
         return [S.conv ? S.conv.id : '', S.conv ? S.conv.status : '', S.messages.map((m) => m.id).join(','), S.actions.map((a) => a.id + ':' + a.status).join(','),
-          S.tool_calls.map((t) => t.id + ':' + (t.message_id || '')).join(','), [...S.running].join(','), S.info ? 1 : 0].join('|');
+          S.tool_calls.map((t) => t.id + ':' + (t.message_id || '')).join(','), [...S.running].join(','), S.info ? 1 : 0, S.markers.map((x) => x.id).join(',')].join('|');
       }
 
       function paintThread(force, toBottom) {
@@ -527,7 +723,13 @@
         const kids = [];
         if (!S.messages.length && !thinking()) kids.push(welcome());
         const lastIdx = S.messages.length - 1;
-        S.messages.forEach((m, i) => kids.push(m.role === 'user' ? userMsg(m) : botMsg(m, i === lastIdx)));
+        // Las marcas (dónde se resumió o se empezó un contexto nuevo) van entre los mensajes, por su hora.
+        const marks = [...S.markers];
+        S.messages.forEach((m, i) => {
+          while (marks.length && marks[0].created_at <= m.created_at) kids.push(markEl(marks.shift()));
+          kids.push(m.role === 'user' ? userMsg(m) : botMsg(m, i === lastIdx));
+        });
+        for (const x of marks) kids.push(markEl(x));
         thinkEl = null;
         if (thinking()) kids.push(thinkingMsg());
         inner.replaceChildren(...kids);
@@ -551,6 +753,18 @@
             input.value = x.text; drafts.set(draftKey(), input.value); autogrow(); paintComposer();
             input.focus(); input.setSelectionRange(input.value.length, input.value.length);
           } }, h('span', { class: 'cv-sug-i' }, icon(x.icon, 16)), h('span', { class: 'grow' }, h('b', null, x.title), h('span', null, x.hint))))));
+      }
+
+      function markEl(x) {
+        const d = x.detail || {};
+        const compact = x.kind === 'compact';
+        const text = compact ? 'Conversación resumida para seguir el hilo' : 'Contexto nuevo: el IT Manager no ve lo de arriba';
+        const why = compact
+          ? (d.auto ? (d.reason === 'demasiado_largo' ? 'Se resumió sola porque no cabía todo.' : 'Se resumió sola porque la conversación ocupaba mucho.') : 'La resumiste con /compact' + (d.focus ? ', centrada en «' + d.focus + '»' : '') + '.')
+            + ' Los mensajes de arriba siguen aquí; al IT Manager le llega su resumen.'
+          : 'Con /clear: lo de arriba se sigue viendo, pero el IT Manager empieza de cero.';
+        return h('div', { class: 'cv-mark ' + x.kind, role: 'separator', title: why + ' (' + timeOf(x.created_at) + ')' },
+          h('span', { class: 'cv-mark-t' }, icon(compact ? 'list' : 'refresh', 13), text));
       }
 
       function userMsg(m) {

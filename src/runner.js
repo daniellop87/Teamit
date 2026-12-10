@@ -13,7 +13,9 @@ import { logEvent } from './events.js';
 import { noteToolHealth } from './mcp/registry.js';
 import { createMemory, maintainMemory, memoryLines, retrieve, touch } from './memory.js';
 import { peopleContextLines } from './people.js';
+import { agentReminders, ticketOwner } from './reminders.js';
 import { WORK_RULES, learnToolUse, toolMemoryLines } from './toolmemory.js';
+import { pickConnectors, rankConnectors, toolBudget, toolSearchEnv, toolSearchOn } from './toolbudget.js';
 import { resolveConsulta, sendMessages, takeNotices, ticketDepth } from './messaging.js';
 import {
   parseBlock, parseDelegation, parseImprovements, parseMemories, parseMessages, parseSkillsUsed, parseSubagents,
@@ -187,6 +189,33 @@ export function claudeStreamReader(onStream, mcp = null) {
   };
 }
 
+/**
+ * Cuánto contexto ocupó la última petición al modelo de una llamada a Claude Code (lo que el modelo tenía delante al
+ * responder): entrada + caché de la última respuesta, la ventana del modelo y cuántas herramientas había cargadas.
+ * null si la salida no lo dice (otro runtime, salida antigua…).
+ */
+export function contextUsage(stdout) {
+  let last = null, window = 0, model = '', tools = null, mcpTools = null;
+  for (const line of String(stdout ?? '').split('\n')) {
+    if (!line.startsWith('{')) continue;
+    let d;
+    try { d = JSON.parse(line); } catch { continue; }
+    if (d.type === 'system' && d.subtype === 'init' && Array.isArray(d.tools)) {
+      tools = d.tools.length;
+      mcpTools = d.tools.filter((t) => String(t).startsWith('mcp__')).length;
+      model = String(d.model ?? model);
+    } else if (d.type === 'assistant' && d.message?.usage) last = d.message.usage;
+    else if (d.type === 'result') {
+      for (const [name, m] of Object.entries(d.modelUsage ?? {})) {
+        if (Number(m?.contextWindow) > window) { window = Number(m.contextWindow); model ||= name; }
+      }
+    }
+  }
+  if (!last) return null;
+  const input = Number(last.input_tokens ?? 0), cacheRead = Number(last.cache_read_input_tokens ?? 0), cacheWrite = Number(last.cache_creation_input_tokens ?? 0);
+  return { tokens: input + cacheRead + cacheWrite, input_tokens: input, cache_read: cacheRead, cache_write: cacheWrite, window: window || null, model: model || null, tools, mcp_tools: mcpTools };
+}
+
 /** Runtime de pruebas: no llama a ningun modelo ni gasta tokens. */
 export async function mockRuntime(prompt, agent, _ctx) {
   // Chat con quien escucha (onStream): la respuesta de demostración llega a trozos, como la de verdad, y se puede parar.
@@ -210,6 +239,11 @@ export async function mockRuntime(prompt, agent, _ctx) {
     return JSON.stringify(out);
   }
   if (String(prompt).startsWith('[[SUMMARY]]')) return '[mock] Resumen ejecutivo simulado de la evaluacion.';
+  // Resumen de una conversación del chat (/compact): en demostración, el principio de lo que pidió la persona.
+  if (String(prompt).startsWith('[[COMPACT]]')) {
+    const asked = [...String(prompt).matchAll(/^Persona: (.{0,140})/gm)].map((m) => `- La persona pidió: ${m[1]}`);
+    return ['Resumen (demostración):', ...asked.slice(-12)].join('\n');
+  }
   if (String(prompt).startsWith('[[CHAT]]')) return mockChatReply(String(prompt));
   if (String(prompt).startsWith('[[WATCH]]') && /calendario/i.test(String(prompt).split('\n').slice(0, 8).join(' '))) {
     return 'Revisión de ejemplo: 1 reunión.\n\n```avisos\n' + JSON.stringify([{
@@ -251,6 +285,11 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
   // El chat, las vigilancias y las evaluaciones solo piensan y responden: sin herramientas internas de Claude Code. Cargarlas
   // (decenas de miles de tokens en cada llamada) gastaba el uso del plan, o el dinero, en algo que no pueden usar.
   const noBuiltins = ctx.builtinTools === 'none';
+  // Las definiciones de las herramientas de los conectores no caben todas en el contexto (un solo conector puede traer
+  // cientos). Claude Code las difiere y el modelo carga solo las que busca con su herramienta ToolSearch; pero con
+  // `--tools ""` esa herramienta desaparece, Claude Code desactiva la búsqueda («ToolSearchTool is not available») y
+  // manda TODAS las definiciones: así fallaba el chat con «Prompt is too long». Sin herramientas internas, se deja ToolSearch.
+  const toolSearch = noBuiltins && !!mcp?.allowedTools?.length;
   const restricted = !!ctx.broker || !!mcp || noBuiltins;
   // Los conectores de la cuenta de Claude Code solo se cargan cuando el agente va a usarlos. En modo plan, además, Claude Code
   // no deja usar ninguno que no esté permitido expresamente, así que cargarlos solo ocupaba contexto.
@@ -261,6 +300,7 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
     ...(ctx.tools ?? []),
     ...(ctx.broker ? ['Bash(tvm:*)'] : []),
     ...(restricted && mode === 'plan' && !noBuiltins ? ['Read', 'Grep', 'Glob'] : []),
+    ...(toolSearch ? ['ToolSearch'] : []),
     ...(mcp?.allowedTools ?? []),
   ];
   const cliMode = restricted && mode === 'plan' ? 'default' : mode;
@@ -270,7 +310,7 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
     // Siempre en modo "stream": además del resultado, Claude Code cuenta ahí el uso del plan y qué herramientas se usaron.
     '--output-format', 'stream-json', '--verbose',
     ...(strictMcp ? ['--strict-mcp-config'] : []),
-    ...(noBuiltins ? ['--tools', ''] : []),
+    ...(noBuiltins ? ['--tools', toolSearch ? 'ToolSearch' : ''] : []),
     ...(ctx.model ? ['--model', ctx.model] : []),
     ...(ctx.effort && ctx.passEffort ? ['--effort', ctx.effort] : []),
     ...(capUsd ? ['--max-budget-usd', capUsd.toFixed(4)] : []),
@@ -294,7 +334,7 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
     let onAbort = null;
     // Con conectores, Claude Code tiene que esperar a que arranquen antes de dar paso al modelo: por defecto los conecta en
     // segundo plano y, si uno tarda (la CMDB tarda varios segundos), el agente empieza sin sus herramientas y se inventa la respuesta.
-    const extra = { ...(ctx.env ?? {}), ...(mcp?.env ?? {}), ...(mcp ? { MCP_CONNECTION_NONBLOCKING: 'false' } : {}) };
+    const extra = { ...(ctx.env ?? {}), ...(mcp?.env ?? {}), ...(mcp ? { MCP_CONNECTION_NONBLOCKING: 'false', ...toolSearchEnv(process.env) } : {}) };
     try {
       if (ctx.broker) {
         brokerDir = mkdtempSync(join(tmpdir(), 'teamit-broker-'));
@@ -342,7 +382,7 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
       running.child?.stdin?.on('error', () => {});
       running.child?.stdin?.end(prompt);
       const { stdout } = await running.catch((err) => { throw failure(err); });
-      return { ...parseClaudeStream(stdout, mcp), sandbox: 'none' };
+      return { ...parseClaudeStream(stdout, mcp), context: contextUsage(stdout), sandbox: 'none' };
     } finally {
       await ctx.broker?.close();
       if (brokerDir) rmSync(brokerDir, { recursive: true, force: true });
@@ -359,7 +399,7 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
     runId: ctx.runId ?? 'run', claudeArgs, workdir, writable, env: ctx.env ?? {}, secretsDir: ctx.secretsDir,
     egressAllow: ctx.egressAllow ?? [], broker: ctx.broker ?? null, signal: ctx.signal, timeoutMs, maxBuffer: CLAUDE_MAX_BUFFER,
   }).catch((err) => { throw Object.assign(claudeFailure(err, { timeoutMs, signal: ctx.signal }), { sandbox: cfg.mode, egress: err.egress ?? null }); });
-  return { ...parseClaudeStream(r.stdout), egress: r.egress, sandbox: cfg.mode };
+  return { ...parseClaudeStream(r.stdout), context: contextUsage(r.stdout), egress: r.egress, sandbox: cfg.mode };
 }
 
 /**
@@ -549,7 +589,7 @@ export { RunError };
 const MAX_SUBTICKETS = 10;
 const MAX_DEPTH = 2;
 const MAX_HISTORY = 10; // comentarios que se envian al modelo (ahorra tokens)
-const BLOCK_RE = /```(?:delegar|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios)[ \t]*\r?\n[\s\S]*?```/gi;
+const BLOCK_RE = /```(?:delegar|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios|recordatorios)[ \t]*\r?\n[\s\S]*?```/gi;
 
 /** Quita los bloques del protocolo del texto que se guarda como comentario. */
 export const stripBlocks = (text) => String(text ?? '').replace(BLOCK_RE, '').trim();
@@ -644,6 +684,8 @@ function buildPrompt({ ticket, comments, reports, project, connectors, agent, me
     '- habilidades: ["tema", ...] los temas que has ejercitado.',
     '- mensaje: [{"to":"persona","body","options":["respuesta corta", ...]}] para preguntar a la persona responsable un dato o una decision que solo ella puede dar (el ticket espera su respuesta y luego continuas). Usalo poco y con una pregunta concreta; si puedes averiguarlo tu, hazlo.'
       + (peers.length ? ` Tambien a otro agente: {"to":"id","body","kind":"consulta|aviso","wait":true} (consulta = te responde y continuas). Agentes: ${peers.map((p) => `${p.id} (${p.title})`).join('; ')}.` : ''),
+    // Recordatorios: lo apuntado va a la persona responsable del ticket (ver ticketOwner en reminders.js), sugerido.
+    '- recordatorios: [{"titulo","cuando":"el jueves a las 10" o AAAA-MM-DD HH:MM,"nota","persona","cliente"}] cosas con fecha que la persona responsable debe recordar o hacer (una visita a un cliente, un seguimiento, algo prometido). Maximo 5; solo se apuntan en sus Recordatorios: no crean incidencias ni escriben en Gestion.',
     canSpawn
       ? '- subagente: [{"name","role","skills":[...],"task":{"title","description","priority"}}] crea un subagente temporal para una tarea concreta (max. 2 por respuesta; si un agente existente ya sirve, delega en el).'
       : '',
@@ -836,6 +878,13 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   if (!audit && mode === 'plan') {
     try {
       if (runtime.nativeMcp?.()) mcp = await nativeMcp({ db, vault: opts.vault ?? null, projectId, runId, agentId: agent.id, write: !proposeOnly });
+      // Sin búsqueda de herramientas (p. ej. con un proxy propio), Claude Code manda todas las definiciones: si no caben,
+      // solo entran los conectores que encajan con la tarea (y Gestión).
+      if (mcp && !toolSearchOn() && mcp.est_tokens > toolBudget()) {
+        const only = pickConnectors(db, mcp.servers, { text: query, budget: toolBudget() });
+        mcp.cleanup();
+        mcp = await nativeMcp({ db, vault: opts.vault ?? null, projectId, runId, agentId: agent.id, write: !proposeOnly, only });
+      }
       const direct = new Set([...(mcp?.index.values() ?? [])].map((v) => `${v.connector_id}:${v.tool}`)); // con el interruptor encendido ya las usa directamente
       proposable = proposableCatalog(db, projectId).map((c) => ({ ...c, tools: c.tools.filter((t) => !direct.has(`${c.id}:${t.name}`)) })).filter((c) => c.tools.length);
     } catch (err) {
@@ -856,7 +905,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       }
     }
   }
-  const mcpLines = [...nativePromptLines(mcp), ...(browser?.promptLines ?? []), ...proposalPromptLines(proposable)];
+  const mcpLines = [...nativePromptLines(mcp, { first: mcp ? rankConnectors(db, mcp.servers, { text: query }) : null }), ...(browser?.promptLines ?? []), ...proposalPromptLines(proposable)];
   const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...WORK_RULES, ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
   db.prepare(
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)
@@ -916,7 +965,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
 
   // Protocolo: lo que el agente pide que ocurra a partir de su respuesta.
   const actor = `agent:${agent.id}`;
-  const made = { subtickets: [], improvements: [], memories: [], messages: [], subagents: [], skills: [], findings: [], inventory: [], approval: null, changes: [] };
+  const made = { subtickets: [], improvements: [], memories: [], messages: [], subagents: [], skills: [], findings: [], inventory: [], approval: null, changes: [], reminders: [] };
   if (ok) {
     if (proposable.length) made.changes = recordProposals(db, { output, ticket, agent, projectId });
     made.subtickets = createSubtickets(db, ticket, agent, parseDelegation(output));
@@ -954,6 +1003,11 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       db.prepare('UPDATE runs SET skills = ? WHERE id = ?').run(JSON.stringify([...merged]), runId);
     }
     made.messages = sendMessages(db, { ticket, agent, plan: parseMessages(output) });
+    // Lo que el agente quiere que una persona recuerde: a los Recordatorios de quien pidió el ticket (sugerido).
+    try {
+      const owner = ticketOwner(db, ticket);
+      if (owner) made.reminders = agentReminders(db, owner.user, output, { origin: `ticket:${ticketId}`, label: `Ticket «${String(ticket.title).slice(0, 60)}»`, link: `#/tickets/${ticketId}`, reason: `Lo apuntó ${agent.name} trabajando en un ticket.` });
+    } catch { made.reminders = []; }
     for (const m of made.messages) logEvent(db, { actor, type: m.kind === 'pregunta' ? 'question_asked' : m.kind === 'consulta' ? 'consulta_sent' : 'aviso_sent', entity_type: 'message', entity_id: m.id, project_id: projectId, detail: { to: m.to } });
     if (canSpawn) {
       made.subagents = createSubagents(db, { ticket, agent, plan: parseSubagents(output) });
@@ -986,6 +1040,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   if (made.messages.length) notes.push(`Mensajes enviados: ${made.messages.map((m) => `${m.kind} a ${m.to}`).join(', ')}.`);
   if (made.subagents.length) notes.push(`Subagentes creados: ${made.subagents.map((s) => s.agent_id).join(', ')}.`);
   if (made.memories.length) notes.push(`Memoria actualizada (${made.memories.length}).`);
+  if (made.reminders?.length) notes.push(`Apuntados ${made.reminders.length} ${made.reminders.length === 1 ? 'recordatorio' : 'recordatorios'} para la persona responsable.`);
   if (toolCalls.length) {
     const used = [...new Set(toolCalls.filter((c) => c.status === 'ok').map((c) => c.connector_name))];
     const writes = toolCalls.filter((c) => c.write && c.status === 'ok');

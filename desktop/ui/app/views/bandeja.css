@@ -40,6 +40,8 @@
 /* tarjetas */
 /* la gravedad la pinta el propio elemento (borde e icono); la tarjeta solo se tiñe un poco si es urgente */
 .item-card.inbox-v-urgent { border-color: rgba(255,90,74,.35); }
+.item-card.inbox-v-reminder { border-color: rgba(70,185,176,.4); }
+.item-card.inbox-v-reminder.inbox-v-urgent { border-color: rgba(255,90,74,.35); }
 .item-card .acts .btn { height: 30px; }
 .inbox-v-meet { display: grid; grid-template-columns: 60px minmax(0, 1fr); gap: 12px; align-items: stretch; }
 .inbox-v-when { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 6px 4px; border-radius: 12px; background: var(--bluebg); color: #8AB4FF; text-align: center; }

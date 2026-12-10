@@ -262,6 +262,7 @@
       setCount('bandeja', c.waiting, c.urgent ? 'urgent' : c.waiting ? 'hot' : '');
       const decide = (box.items || []).filter((i) => ['approval', 'change', 'vm'].includes(i.kind)).length;
       setCount('aprobaciones', decide, decide ? 'hot' : '');
+      setCount('recordatorios', c.reminders || 0, '');
       $('#logo').classList.toggle('live', (box.running || []).length > 0);
       TM.emit('inbox', box);
     } catch { /* sin conexión: lo dice cada pantalla */ }

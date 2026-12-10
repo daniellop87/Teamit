@@ -42,6 +42,9 @@ TM.view('hoy', {
 
     const right = h('div', { class: 'col', style: 'gap:14px' });
     // Mi tiempo: lo de hoy, en pequeño (solo si hay algo registrado).
+    // Recordatorios: lo de hoy y lo vencido, en pequeño.
+    const remCard = TM.remindersToday ? await TM.remindersToday().catch(() => null) : null;
+    if (remCard) right.append(remCard);
     const timeCard = TM.timeToday ? await TM.timeToday().catch(() => null) : null;
     if (timeCard) right.append(timeCard);
     if (meetings.length) {

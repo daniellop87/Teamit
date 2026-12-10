@@ -26,6 +26,7 @@ html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
 .badge.urgent .n { background: #FF4D3A; color: #fff; box-shadow: 0 0 12px rgba(255,77,58,.8); animation: beat 1.3s ease-in-out infinite; }
 @keyframes beat { 50% { transform: scale(1.14); box-shadow: 0 0 18px rgba(255,77,58,.95) } }
 @keyframes bin { from { transform: scale(.6); opacity: 0 } }
+.badge.rem .n { background: transparent; color: #46B9B0; box-shadow: inset 0 0 0 1.5px #46B9B0; }
 .badge.on ~ .ask .k { display: none; }
 .txt:empty { display: none; }
 /* Mi tiempo: un punto pequeño y discreto; hueco si el seguimiento está en pausa. */
@@ -76,8 +77,10 @@ async function tick() {
     const badge = $('badge');
     badge.classList.toggle('on', n > 0);
     badge.classList.toggle('urgent', (c.urgent || 0) > 0);
+    // Si todo lo que espera son recordatorios, el contador va con su acento tranquilo (no el naranja de lo que pide acción).
+    badge.classList.toggle('rem', !c.urgent && (c.reminders || 0) > 0 && c.reminders === n);
     $('n').textContent = n;
-    $('bl').textContent = c.urgent && c.urgent === n ? (n === 1 ? 'urgente' : 'urgentes') : c.questions ? (c.questions === 1 ? 'pregunta' : 'preguntas') : n === 1 ? 'te espera' : 'te esperan';
+    $('bl').textContent = c.urgent && c.urgent === n ? (n === 1 ? 'urgente' : 'urgentes') : c.reminders && c.reminders === n ? (n === 1 ? 'recordatorio' : 'recordatorios') : c.questions ? (c.questions === 1 ? 'pregunta' : 'preguntas') : n === 1 ? 'te espera' : 'te esperan';
     badge.title = 'Lo que te espera' + (s.quiet ? ' (No molestar: solo sube lo urgente)' : '') + '. Clic para verlo.';
     const tr = $('track');
     tr.hidden = !s.tracking || s.tracking === 'off';
