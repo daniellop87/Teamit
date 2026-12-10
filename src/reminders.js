@@ -25,10 +25,10 @@ import { REPEATS, describeDue, foldKeep, nextOccurrence, parseWhen, toolDate } f
 
 export class ReminderError extends RunError {}
 
-export const SOURCES = ['manual', 'ticket', 'email', 'connector', 'chat', 'agent'];
+export const SOURCES = ['manual', 'ticket', 'email', 'connector', 'chat', 'agent', 'teams'];
 export const STATUSES = ['suggested', 'active', 'done', 'dismissed'];
 // Orígenes con modo (sugerir, apuntar solo o nada): lo que detecta Teamit y lo que apuntan los agentes.
-export const DETECT_SOURCES = ['ticket', 'email', 'connector', 'agent'];
+export const DETECT_SOURCES = ['ticket', 'email', 'teams', 'connector', 'agent'];
 export const SOURCE_MODES = ['suggest', 'auto', 'off'];
 export const TITLE_MAX = 200;
 export const NOTE_MAX = 2000;
@@ -356,7 +356,7 @@ export function calendarRange(db, user, from, to, { now = Date.now(), filter = {
 
 /* ---------- ajustes ---------- */
 
-const DEFAULT_SOURCES = { ticket: 'suggest', email: 'suggest', connector: 'suggest', agent: 'suggest' };
+const DEFAULT_SOURCES = { ticket: 'suggest', email: 'suggest', teams: 'suggest', connector: 'suggest', agent: 'suggest' };
 
 /**
  * «Visitas del equipo» encendido de entrada para quien organiza al equipo: los administradores (los que llevan Personas)
@@ -380,6 +380,8 @@ export function getSettings(db, user, now = Date.now()) {
     visit_days: s.visit_days, agenda: !!s.agenda, agenda_hour: s.agenda_hour,
     self_name: s.self_name, last_detect_at: s.last_detect_at ?? null, last_status: s.last_status, last_error: s.last_error,
     spent_day: s.spent_day, spent_usd: s.spent_usd, spent_calls: s.spent_calls,
+    // Cómo fue la última búsqueda de cada origen ({ status, note }): la pantalla avisa si Teams no está conectado o le falta permiso.
+    last_sources: Object.fromEntries(Object.entries(json(s.last_sources, {}) ?? {}).map(([k, v]) => [k, { status: clip(v?.status, 20), note: clip(v?.note, 300) }])),
   };
 }
 
@@ -658,7 +660,8 @@ export function reminderChatLines(db, username, { now = Date.now(), tag = `rec_$
   ).all(user.id, startOf(now) + 8 * DAY).filter((r) => r.status === 'active' || r.due_at >= now - DAY);
   const lines = rows.slice(0, DIGEST_LINES).map((r) => {
     const p = publicReminder(r, now);
-    return `- ${r.id.slice(0, 8)} · ${p.when} · ${clip(r.title, 120)}${r.person ? ` · ${r.person}` : ''}${r.client ? ` · ${r.client}` : ''}${r.status === 'suggested' ? ' · sugerido' : ''}${p.overdue ? ' · vencido' : ''}`;
+    const teams = r.source === 'teams' ? teamsSnippet(r) : '';
+    return `- ${r.id.slice(0, 8)} · ${p.when} · ${clip(r.title, 120)}${r.person ? ` · ${r.person}` : ''}${r.client ? ` · ${r.client}` : ''}${r.status === 'suggested' ? ' · sugerido' : ''}${p.overdue ? ' · vencido' : ''}${teams ? ` · ${teams}` : ''}`;
   });
   if (rows.length > DIGEST_LINES) lines.push(`- (y ${rows.length - DIGEST_LINES} más en #/recordatorios)`);
   return [
@@ -716,6 +719,13 @@ export function ticketOwner(db, ticket) {
 
 /* ---------- «Prepárame esto» ---------- */
 
+/** De un recordatorio de Teams: dónde y el mensaje («Teams, Chat con Ana: «¿me miras…?»»), corto, para el resumen del IT Manager. */
+export function teamsSnippet(r) {
+  const quote = (/«([^»]{1,400})»/.exec(r.note ?? '') ?? [])[1] ?? '';
+  const where = String(r.source_label ?? '').replace(/^Teams\s*·\s*/, '');
+  return clip(`Teams${where ? `, ${where}` : ''}${quote ? `: «${clip(quote, 140)}»` : ''}`, 220);
+}
+
 /**
  * El mensaje con el que se abre la conversación de «Prepárame esto» (lo ve la persona) y el encargo para el IT Manager
  * (solo en el prompt de ese turno): resumen de la incidencia y su hilo, lo del cliente y, si es una visita, una checklist.
@@ -731,9 +741,12 @@ export function prepareText(r) {
     r.note ? `- Nota: ${clip(r.note, 600)}` : null,
     r.source_label && !ref ? `- De: ${r.source_label}${r.source_link ? ` (${r.source_link})` : ''}` : null,
   ].filter(Boolean).join('\n');
+  const teams = r.source === 'teams';
   const context = [
     'La persona ha pulsado «Prepárame esto» en uno de sus recordatorios. Prepara lo que necesita, breve y ordenado:',
-    ref ? `- Un resumen de la incidencia ${ref} y de su hilo (ver_ticket y ver_hilo_ticket de Gestión): qué se pidió, qué se ha hecho, qué falta.` : '- De qué va y qué falta por hacer.',
+    ref ? `- Un resumen de la incidencia ${ref} y de su hilo (ver_ticket y ver_hilo_ticket de Gestión): qué se pidió, qué se ha hecho, qué falta.`
+      : teams ? '- Sale de un mensaje de Teams (está en la nota, entre comillas): qué le piden o qué prometió, a quién y para cuándo, y qué falta por hacer.' : '- De qué va y qué falta por hacer.',
+    teams ? '- Si hay que contestar, un borrador corto de respuesta para que la persona lo envíe ella. Tú nunca escribes ni envías nada en Teams.' : null,
     r.client ? `- Lo que conviene saber del cliente ${r.client}: otras incidencias abiertas, contactos, sedes o inventario si están en los sistemas.` : null,
     visit ? '- Una checklist para la visita: qué comprobar, qué llevar y qué dejar hecho antes de irse.' : '- Los siguientes pasos, en una lista corta.',
     'Solo consultas: no cambies nada en ningún sistema. Si algo hay que cambiarlo, propónlo para que la persona lo apruebe.',
