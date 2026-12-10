@@ -64,7 +64,6 @@
 .adm-secret.off { opacity: .6; }
 .adm-key { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: var(--s2); color: var(--tx2); flex: none; align-self: flex-start; }
 .adm-secret-meta { padding-left: 44px; display: flex; flex-direction: column; gap: 2px; }
-.adm-req { border-color: rgba(245,181,68,.3); background: linear-gradient(90deg, var(--warnbg), var(--s1) 40%); }
 .adm-reveal { gap: 12px; }
 .adm-reveal-row { display: flex; flex-direction: column; gap: 6px; }
 .adm-audit .table td { padding: 8px 12px; }

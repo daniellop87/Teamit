@@ -800,7 +800,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
           : []),
         ...(secrets.errors.length ? [`Credenciales con problemas (no disponibles; avisa para que un administrador las revise): ${secrets.errors.map((e) => e.name).join(', ')}.`] : []),
         ...(secrets.withheld.length ? [`Credenciales de escritura que tendras solo cuando una persona apruebe tu plan: ${secrets.withheld.map((w) => w.name).join(', ')}.`] : []),
-        'Si necesitas una credencial que no tienes, pidela con un bloque ```acceso ([{"secret":"nombre o descripcion","reason":"para que"}]); una persona decide. Nunca pidas ni escribas valores.',
+        'Si necesitas una credencial que no tienes, pidela con un bloque ```acceso ([{"secret":"nombre de la credencial o del servicio","reason":"una frase corta: para que la necesitas"}]); una persona decide y le llega a la Bandeja. Nunca pidas ni escribas valores.',
         '',
       ]
     : [];
@@ -1155,10 +1155,12 @@ export function watchdogOnce(db, now = Date.now(), { vault = null } = {}) {
   if (vault) {
     // Caducidades y credenciales sin rotar: un aviso por secreto y dia (nunca con valores).
     const h = vault.health(now);
-    for (const [type, names] of [['secret_expired', h.expired], ['secret_expiring', h.expiring], ['secret_stale', h.stale]]) {
+    for (const [type, names] of [['secret_expired', h.expired], ['secret_expiring', h.expiring], ['secret_stale', h.stale], ['secret_reauth', h.reauth ?? []]]) {
       for (const name of names) logEvent(db, { actor: 'system', type, entity_type: 'secret', entity_id: name, detail: { secret: name }, dedupeMs: 86_400_000 });
     }
     try { vault.sweep(); } catch { /* limpieza best-effort */ }
+    // Inicios de sesion (OAuth) en uso: se renuevan antes de caducar; si el proveedor ya no los acepta, la Bandeja lo avisa.
+    if (typeof vault.refreshDue === 'function') vault.refreshDue({ within: 600_000 }).catch(() => {});
   }
   if (now - lastMaintenance > 6 * 3_600_000) {
     lastMaintenance = now;

@@ -8,12 +8,12 @@ import { assertSafeUrl, canSendSecret } from '../netsafe.js';
  *  - `params`: la configuracion NO secreta (servidor, usuario, URL, ambito...), sin cifrar y visible.
  */
 
-export const SECRET_TYPES = ['token', 'password', 'ssh', 'ssh_key', 'certificate', 'oauth_client', 'connection_string', 'http_basic', 'api_key', 'web_login', 'proxmox', 'service_key', 'generic'];
+export const SECRET_TYPES = ['token', 'password', 'ssh', 'ssh_key', 'certificate', 'oauth_client', 'connection_string', 'http_basic', 'api_key', 'web_login', 'proxmox', 'service_key', 'oauth2', 'generic'];
 // Tipos de uso INTERNO: los usa Teamit (intermediario) y nunca se entregan a un agente, ni como variable ni como fichero.
 // 'service_key': la clave de un servicio que usa el propio Teamit (por ejemplo ElevenLabs para la voz).
 export const INTERNAL_TYPES = new Set(['proxmox', 'service_key']);
 // Tipos cuyas variables se generan solas a partir de sus campos y parametros (no se pueden renombrar).
-export const AUTO_TYPES = new Set(['ssh', 'http_basic', 'api_key', 'web_login']);
+export const AUTO_TYPES = new Set(['ssh', 'http_basic', 'api_key', 'web_login', 'oauth2']);
 export const FILE_FIELDS = new Set(['private_key', 'certificate']);
 
 const HOST_RE = /^[A-Za-z0-9]([A-Za-z0-9._:-]{0,251}[A-Za-z0-9])?$/;
@@ -30,6 +30,22 @@ const KNOWN = {
   oauth_client: ['grant', 'token_url', 'auth_url', 'scopes', 'audience', 'inject', 'client_auth', 'public_client', 'auth_params'],
   proxmox: ['url', 'token_id', 'fingerprint', 'node', 'insecure_tls'],
   service_key: ['service'],
+  oauth2: ['provider', 'flow', 'tenant', 'scopes', 'device_url', 'token_url', 'auth_url', 'client_auth', 'auth_params'],
+};
+
+/**
+ * Inicio de sesion OAuth 2.0 de una persona ('oauth2'). Microsoft 365 / Entra ID primero: con el codigo de dispositivo Teamit
+ * ensena un codigo y la direccion https://microsoft.com/devicelogin, la persona entra en su navegador y Teamit guarda los tokens.
+ * Direcciones comprobadas con la documentacion de Microsoft (identity platform, v2.0):
+ *   https://login.microsoftonline.com/{tenant}/oauth2/v2.0/devicecode | /token | /authorize
+ * {tenant}: organizations, common, consumers, o el id (GUID) o nombre (contoso.onmicrosoft.com) del inquilino.
+ */
+export const MS_AUTHORITY = 'https://login.microsoftonline.com';
+export const MS_DEFAULT_SCOPES = 'offline_access openid profile https://graph.microsoft.com/.default';
+const TENANT_RE = /^(common|organizations|consumers|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[A-Za-z0-9][A-Za-z0-9-]{0,62}(\.[A-Za-z0-9][A-Za-z0-9-]{0,62})+)$/;
+export const msEndpoints = (tenant) => {
+  const base = `${MS_AUTHORITY}/${encodeURIComponent(tenant)}/oauth2/v2.0`;
+  return { device_url: `${base}/devicecode`, token_url: `${base}/token`, auth_url: `${base}/authorize` };
 };
 
 const bad = (m) => { throw new VaultError(m); };
@@ -91,6 +107,26 @@ export function normalizeParams(type, raw) {
   } else if (type === 'service_key') {
     need('service');
     if (!/^[a-z0-9][a-z0-9_-]{1,39}$/.test(p.service)) bad('service no valido (minusculas, numeros, guion o guion bajo)');
+  } else if (type === 'oauth2') {
+    p.provider ??= 'microsoft';
+    if (!['microsoft', 'generic'].includes(p.provider)) bad('provider debe ser "microsoft" o "generic"');
+    if (p.provider === 'microsoft') {
+      p.tenant ??= 'organizations';
+      if (!TENANT_RE.test(p.tenant)) bad('tenant no valido: organizations, common, consumers, el id del inquilino (GUID) o su dominio (contoso.onmicrosoft.com)');
+      Object.assign(p, msEndpoints(p.tenant)); // las direcciones de Microsoft no se escriben a mano
+      p.scopes ??= MS_DEFAULT_SCOPES;
+    }
+    p.flow ??= p.device_url ? 'device_code' : 'authorization_code';
+    if (!['device_code', 'authorization_code'].includes(p.flow)) bad('flow debe ser "device_code" o "authorization_code"');
+    for (const k of ['device_url', 'token_url', 'auth_url']) if (p[k]) p[k] = safeUrl(k, p[k], { https: true });
+    need('token_url');
+    if (p.flow === 'device_code') need('device_url');
+    if (p.flow === 'authorization_code') need('auth_url');
+    if (!p.scopes || !/^[\x21-\x7e ]+$/.test(p.scopes)) bad('scopes no valido (permisos separados por espacios)');
+    // Sin offline_access no hay refresh token y habria que volver a entrar cada hora.
+    if (p.provider === 'microsoft' && !p.scopes.split(/\s+/).includes('offline_access')) p.scopes = `offline_access ${p.scopes}`;
+    if (p.client_auth && !['post', 'basic'].includes(p.client_auth)) bad('client_auth debe ser "post" o "basic"');
+    if (p.auth_params && !/^[A-Za-z0-9_.=&-]+$/.test(p.auth_params)) bad('auth_params no valido (pares clave=valor unidos por &)');
   } else if (type === 'oauth_client') {
     p.grant ??= 'client_credentials';
     if (!['client_credentials', 'refresh_token', 'authorization_code'].includes(p.grant)) bad('grant debe ser client_credentials, refresh_token o authorization_code');
@@ -121,6 +157,7 @@ export function requiredFields(type, params, present) {
     case 'api_key': return ['key'];
     case 'proxmox': return ['secret'];
     case 'service_key': return ['key'];
+    case 'oauth2': return ['client_id']; // el refresh token llega al iniciar sesion; el secreto del cliente es opcional
     case 'ssh': return present.includes('private_key') || present.includes('password') ? [] : ['private_key'];
     case 'oauth_client': {
       const grant = params.grant ?? 'client_credentials';
@@ -166,6 +203,11 @@ export function envPlan(type, name, fieldNames, params) {
     add('PASSWORD', { field: 'password' });
     add('USERNAME_FIELD', { param: 'username_field' });
     add('PASSWORD_FIELD', { param: 'password_field' });
+  } else if (type === 'oauth2') {
+    // El agente solo recibe el token de acceso (de corta duracion). Nunca el refresh token ni el secreto del cliente.
+    add('ACCESS_TOKEN', { computed: 'access_token' });
+    add('AUTH_HEADER', { computed: 'bearer_header' });
+    add('TOKEN_EXPIRES_AT', { computed: 'token_expires_at' });
   } else if (type === 'oauth_client') {
     const inject = params.inject ?? 'client';
     if (inject === 'token' || inject === 'both') {
@@ -190,6 +232,7 @@ export function usageHint(type, name, envs, params) {
     case 'http_basic': return `curl -H "Authorization: ${e('AUTH_HEADER')}" <url>${params.url ? ` (base ${e('URL')})` : ''}`;
     case 'api_key': return `curl -H "${e('AUTH_HEADER_NAME')}: ${e('AUTH_HEADER')}" <url>`;
     case 'web_login': return `inicia sesion en ${e('LOGIN_URL')} enviando ${e('USERNAME_FIELD')}=${e('USERNAME')} y ${e('PASSWORD_FIELD')}=${e('PASSWORD')}`;
+    case 'oauth2': return `curl -H "Authorization: ${e('AUTH_HEADER')}" <url> (token de acceso de corta duracion; lo renueva Teamit)`;
     case 'oauth_client': return envs.includes(`${P}_ACCESS_TOKEN`) ? `curl -H "Authorization: ${e('AUTH_HEADER')}" <url> (token de corta duracion que renueva el vault)` : '';
     default: return '';
   }
@@ -201,6 +244,8 @@ export function hostsOf(type, params) {
   if (type === 'ssh') return params.host ? [`${params.host}:${params.port || 22}`] : [];
   if (type === 'http_basic' || type === 'api_key') return [fromUrl(params.url)].filter(Boolean);
   if (type === 'web_login') return [fromUrl(params.login_url)].filter(Boolean);
+  // OAuth: los servidores de las APIs que aparecen en los permisos (https://graph.microsoft.com/.default -> graph.microsoft.com).
+  if (type === 'oauth2') return [...new Set(String(params.scopes ?? '').split(/\s+/).filter((x) => /^https:\/\//.test(x)).map(fromUrl).filter(Boolean))];
   return [];
 }
 

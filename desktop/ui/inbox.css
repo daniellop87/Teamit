@@ -146,3 +146,6 @@ button.it-chip.link:hover, button.it-chip.link:focus-visible { background: rgba(
 .ix-batch-head button:hover { color: #fff; }
 /* En un cambio la frase es lo que va a pasar: se lee entera (hasta tres líneas), no se corta a una. */
 .item.k-change .it-tldr, .item.k-proposal .it-tldr { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; color: rgba(247,246,243,.82); }
+/* Opciones de una acción en la misma tarjeta (Conceder: 1 hora, hoy, 7 días, siempre). */
+.it-choices { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; border-radius: 12px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); }
+.it-choices-q { font-size: 12px; color: rgba(247,246,243,.7); margin-right: 4px; }
