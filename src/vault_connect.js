@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { CONNECT_PROVIDERS, connectProvider, connectScopes, publicProvider } from './vault/catalog.js';
+import { CONNECT_PROVIDERS, connectProvider, connectScopes, grantedScopes, presetStatus, publicProvider } from './vault/catalog.js';
 import { accountFromIdToken, VaultError } from './vault/vault.js';
 import { canSendSecret } from './netsafe.js';
 import { logEvent } from './events.js';
@@ -242,14 +242,17 @@ export function createConnectFlows({ db, vault, fetch = globalThis.fetch, env = 
   function finish(f) {
     const P = f.provider;
     const cred = vault.get(f.credential.id);
-    const labels = P.presets.filter((p) => f.options.presets.includes(p.id)).map((p) => p.label);
-    const config = {
-      api: P.connector.api, org: f.info.org, tenant_id: f.info.tenant_id, app_name: f.info.app_name, app_id: f.info.app_id,
-      audience: f.info.audience, permissions: labels, write: !!f.options.write, credential: cred.name, secret_id: cred.id,
-      usage: `curl -H "Authorization: $${prefixOf(cred.name)}_AUTH_HEADER" ${P.connector.api}/users`,
-    };
     const rows = connectorRows(P.connector.type);
     let conn = rows.find((c) => c.config?.app_id === f.info.app_id);
+    // Volver a conectar suma permisos (la aplicación y el consentimiento se suman, nunca se quitan): se guarda lo que hay de
+    // verdad, para saber después si a una conexión le falta algo nuevo (por ejemplo, leer los canales de Teams).
+    const scopes = [...new Set([...(conn ? grantedScopes(P, conn.config) : []), ...f.scopes])];
+    const labels = P.presets.filter((p) => f.options.presets.includes(p.id) || p.read.every((x) => scopes.includes(x))).map((p) => p.label);
+    const config = {
+      api: P.connector.api, org: f.info.org, tenant_id: f.info.tenant_id, app_name: f.info.app_name, app_id: f.info.app_id,
+      audience: f.info.audience, permissions: labels, scopes, write: !!f.options.write || !!conn?.config?.write, credential: cred.name, secret_id: cred.id,
+      usage: `curl -H "Authorization: $${prefixOf(cred.name)}_AUTH_HEADER" ${P.connector.api}/users`,
+    };
     if (conn) {
       db.prepare('UPDATE connectors SET config = ?, enabled = 1 WHERE id = ?').run(JSON.stringify({ ...conn.config, ...config }), conn.id);
     } else {
@@ -278,7 +281,14 @@ export function createConnectFlows({ db, vault, fetch = globalThis.fetch, env = 
 
   // ------------------------------------------------------------------ API
   const api = {
-    providers: () => CONNECT_PROVIDERS.filter((p) => DRIVERS[p.id]).map(publicProvider),
+    /**
+     * Los proveedores y, de cada uno, las conexiones que ya hay con lo que tiene cada grupo de permisos: la pantalla avisa de
+     * «Volver a conectar» cuando a una le falta algo nuevo (p. ej. leer los canales de Teams para Recordatorios).
+     */
+    providers: () => CONNECT_PROVIDERS.filter((p) => DRIVERS[p.id]).map((p) => ({
+      ...publicProvider(p),
+      connections: connectorRows(p.connector.type).map((c) => ({ id: c.id, name: c.name, org: c.config?.org ?? '', enabled: !!c.enabled, presets: presetStatus(p, c.config) })),
+    })),
 
     /** Empieza: valida lo elegido y pide el primer código. Devuelve lo que hay que enseñar. */
     async start(providerId, options = {}, actor) {
