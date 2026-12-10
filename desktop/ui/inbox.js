@@ -20,7 +20,7 @@
   const VERB = {
     question: 'te pregunta', approval: 'pide permiso', change: 'quiere cambiar algo', vm: 'pide una máquina',
     proposal: 'te propuso', notice: 'ha visto algo', blocked: 'se ha atascado', review: 'ha terminado', meeting: 'te prepara una reunión', time: 'te recuerda',
-    access: 'pide una credencial', reauth: 'necesita que vuelvas a entrar',
+    access: 'pide una credencial', reauth: 'necesita que vuelvas a entrar', reminder: '',
   };
 
   /** «en 12 min», «ahora», «hace 5 min»: para lo que tiene hora (reuniones). */
@@ -70,7 +70,7 @@
 
   const DONE = {
     answer: 'Respuesta enviada', approve: 'Aprobado', reject: 'Rechazado', apply: 'Hecho', dismiss: 'Descartado',
-    redirect: 'Se lo he pasado: lo vuelve a estudiar', accept: 'Encargado al equipo', grant: 'Acceso concedido', snooze: 'Vuelve en 1 hora', done: 'Dado por bueno', redo: 'Vuelve a la cola', retry: 'Reintentando', open: 'Abierto',
+    redirect: 'Se lo he pasado: lo vuelve a estudiar', accept: 'Encargado al equipo', grant: 'Acceso concedido', snooze: 'Vuelve en 1 hora', done: 'Dado por bueno', redo: 'Vuelve a la cola', retry: 'Reintentando', open: 'Abierto', complete: 'Hecho', postpone: 'Pospuesto',
   };
 
   /* ---------- de un vistazo ----------
@@ -264,6 +264,7 @@
     if (kind === 'vm' && it.proposal) chips.push({ kind: 'status', icon: 'status', label: '', value: String(it.proposal), tone: '' });
     if (kind === 'proposal' && it.body) { const n = String(it.body).split('\n').filter((l) => l.trim()).length; if (n) chips.push({ kind: 'count', icon: 'count', label: '', value: n + (n === 1 ? ' tarea' : ' tareas'), tone: '' }); }
     if (it.source && SOURCES[it.source]) chips.push({ kind: 'source', icon: 'source', label: '', value: SOURCES[it.source], tone: '' });
+    if (kind === 'reminder' && it.source_label) chips.push({ kind: 'source', icon: 'source', label: '', value: String(it.source_label), tone: '' });
     return { tldr, decide, facts, chips: chips.slice(0, 4), dates, owner: own };
   }
 
@@ -293,7 +294,7 @@
     info: '<path d="M12 11v6M12 7h.01"/>',
   };
   // En la tarjeta compacta, cada acción secundaria es un icono (con su nombre al pasar el ratón y para el lector de pantalla).
-  const ACT_ICON = { grant: 'check', create: 'key', pick: 'eye', login: 'out', redirect: 'chat', snooze: 'clock', dismiss: 'x', reject: 'x', redo: 'undo', retry: 'undo', open: 'out', done: 'check', apply: 'check', approve: 'check', accept: 'check' };
+  const ACT_ICON = { grant: 'check', create: 'key', pick: 'eye', login: 'out', redirect: 'chat', snooze: 'clock', dismiss: 'x', reject: 'x', redo: 'undo', retry: 'undo', open: 'out', done: 'check', apply: 'check', approve: 'check', accept: 'check', complete: 'check', postpone: 'clock' };
   const svg = (name, size = 12) => '<svg class="it-ic" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICON[name] || ICON.status) + '</svg>';
   function chipHtml(c) {
     const title = c.tip || [c.label, c.value, c.title].filter(Boolean).join(' · ');
@@ -426,21 +427,24 @@
     const box = el('<div class="item sev-' + sev + ' k-' + esc(item.kind || 'notice') + (compact ? ' compact' : '') + (g.owner && !g.owner.mine ? ' not-mine' : '') + '" style="--h:' + hue(item.who && item.who.id) + '"></div>');
     const who = item.who || {};
     const meta = [item.reminder ? 'vuelve' : '', item.starts_at ? '' : ago(item.created_at)].filter(Boolean).join(' · ');
-    const sevIcon = '<span class="it-sev" role="img" title="' + SEV[sev][0] + '" aria-label="' + SEV[sev][0] + '">' + (SEV[sev][1] ? svg(SEV[sev][1], 11) : '') + '</span>';
+    // Un recordatorio no lo pide nadie: campana en vez de la cara, y la etiqueta «Recordatorio» en vez de la gravedad.
+    const rem = item.kind === 'reminder';
+    const avatar = (size, cls = '') => (rem ? '<span class="rem-bell' + (cls ? ' ' + cls : '') + '" style="width:' + size + 'px;height:' + size + 'px" aria-hidden="true">' + svg('bell', Math.round(size * 0.56)) + '</span>' : orb(who, size));
+    const sevIcon = rem ? '<span class="it-rem-tag">Recordatorio</span>' : '<span class="it-sev" role="img" title="' + SEV[sev][0] + '" aria-label="' + SEV[sev][0] + '">' + (SEV[sev][1] ? svg(SEV[sev][1], 11) : '') + '</span>';
     const ttl = el(opts.open ? '<button class="ttl link"></button>' : '<div class="ttl"></div>');
     ttl.textContent = item.title || '';
     ttl.title = item.title || '';
     if (opts.open) { ttl.setAttribute('aria-label', 'Ver el detalle: ' + (item.title || '')); ttl.onclick = () => opts.open(); }
     if (compact) {
       // Una sola línea arriba: gravedad, título, quién (su orbe) y cuándo.
-      const row = el('<div class="it-top">' + sevIcon + '</div>');
+      const row = el('<div class="it-top">' + (rem ? avatar(18) : sevIcon) + '</div>');
       row.append(ttl);
       const whoText = (who.name || 'Teamit') + ' ' + (VERB[item.kind] || '');
-      row.append(el('<span class="it-who" title="' + esc(whoText) + '">' + orb(who, 18) + (meta ? '<span class="meta">' + meta + '</span>' : '') + '</span>'));
+      row.append(el('<span class="it-who" title="' + esc(whoText) + '">' + (rem ? sevIcon : orb(who, 18)) + (meta ? '<span class="meta">' + meta + '</span>' : '') + '</span>'));
       if (opts.head) row.append(el('<span>' + opts.head + '</span>'));
       box.append(row);
     } else {
-      box.append(el('<div class="head">' + orb(who, opts.orbSize || 26).replace('class="orb"', 'class="orb' + (opts.live ? ' live' : '') + '"') +
+      box.append(el('<div class="head">' + avatar(opts.orbSize || 26).replace('class="orb"', 'class="orb' + (opts.live ? ' live' : '') + '"') +
         '<div class="who"><b>' + esc(who.name || 'Teamit') + '</b> ' + esc(VERB[item.kind] || '') + (meta ? '<span class="meta"> · ' + meta + '</span>' : '') + '</div>' +
         sevIcon + (opts.head || '') + '</div>'));
       box.append(ttl);

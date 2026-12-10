@@ -150,8 +150,8 @@ fn poll(app: &AppHandle) {
             let seen = seen.get_or_insert_with(HashSet::new);
             for (k, urgent) in &keys {
                 if seen.insert(k.clone()) && (!quiet || *urgent) && !hand.contains(k) {
-                    // Al arrancar solo sube lo urgente y las preguntas, de golpe; luego, cada cosa nueva.
-                    if !first || *urgent || k.starts_with("question:") || k.starts_with("meeting:") { hand.push(k.clone()); }
+                    // Al arrancar solo sube lo urgente, las preguntas, las reuniones y los recordatorios que tocan; luego, cada cosa nueva.
+                    if !first || *urgent || k.starts_with("question:") || k.starts_with("meeting:") || k.starts_with("reminder:") { hand.push(k.clone()); }
                 }
             }
             seen.retain(|k| live.contains(k.as_str()));
