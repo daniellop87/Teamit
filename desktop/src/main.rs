@@ -35,7 +35,7 @@ const HUD_W: f64 = 760.0;
 const PANEL_W: f64 = 440.0;
 const STRIP_W: f64 = 340.0;
 const HAND_W: f64 = 420.0;
-const AHORA_W: f64 = 360.0; // «Ahora»: confirmar o corregir lo que estás haciendo, encima de la tira
+const AHORA_W: f64 = 400.0; // «Ahora»: confirmar o corregir lo que estás haciendo, encima de la tira
 const HAND_MAX: usize = 6; // lo que sube de una vez; el resto queda contado en la tira
 
 #[derive(Default)]
@@ -707,16 +707,18 @@ fn toggle_ahora(app: &AppHandle) {
     let Some(w) = app.get_webview_window("ahora") else { return };
     if w.is_visible().unwrap_or(false) { return hide(app, "ahora"); }
     if app.state::<Shared>().ahora_hidden_at.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_millis(350)) { return; }
-    place_ahora(app);
+    place_ahora(app, None);
     let _ = w.show();
     let _ = w.set_focus();
     let _ = w.eval("window.ahoraOpen && window.ahoraOpen()");
 }
 
-fn place_ahora(app: &AppHandle) {
+/// `height` (lógica) es la altura que se acaba de pedir: outer_size() aún puede dar la anterior y la ventana quedaría
+/// desplazada (o metida bajo la barra de tareas).
+fn place_ahora(app: &AppHandle, height: Option<f64>) {
     let Some(w) = app.get_webview_window("ahora") else { return };
     let Some((mx, my, _mw, mh, sc)) = monitor_rect(&w) else { return };
-    let h = w.outer_size().map(|s| s.height as i32).unwrap_or((420.0 * sc) as i32);
+    let h = match height { Some(v) => (v * sc) as i32, None => w.outer_size().map(|s| s.height as i32).unwrap_or((420.0 * sc) as i32) };
     let strip = app.get_webview_window("strip").filter(|s| s.is_visible().unwrap_or(false));
     let (x, bottom) = match strip.and_then(|s| s.outer_position().ok()) {
         Some(p) => (p.x, p.y),
@@ -1033,7 +1035,7 @@ fn fit(app: AppHandle, label: String, height: f64) {
         let _ = w.set_size(LogicalSize::new(width, height.clamp(60.0, 900.0)));
     }
     if label == "hand" { place_hand(&app); }
-    if label == "ahora" { place_ahora(&app); }
+    if label == "ahora" { place_ahora(&app, Some(height.clamp(60.0, 900.0))); }
 }
 
 /// Lo que la mano tiene que enseñarte, con todos sus datos, y cuántas cosas te esperan en total.

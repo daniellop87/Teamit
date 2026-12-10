@@ -17,7 +17,7 @@
     return n;
   };
   const fmt = (min) => { min = Math.max(0, Math.round(min || 0)); if (min < 60) return min + ' min'; const h = Math.floor(min / 60), m = min % 60; return h + ' h' + (m ? ' ' + m + ' min' : ''); };
-  const SOURCE = { title: 'por el título', rule: 'lo aprendió de ti', meeting: 'por la reunión', teamit: 'por lo que hiciste en Teamit', client: 'por el cliente', model: 'sugerido', user: 'confirmado' };
+  const SOURCE = { title: 'por el título de la ventana', rule: 'de lo que le corregiste antes', meeting: 'por la reunión', teamit: 'por lo que hiciste en Teamit', client: 'por el cliente', model: 'con IA, sin seguridad', user: 'porque lo dijiste tú' };
   const altText = (a) => '#' + a.ticket_ref + (a.ticket_title ? ' · ' + a.ticket_title : '') + (a.client ? ' · ' + a.client : '');
 
   /**
@@ -52,8 +52,9 @@
       const chip = (label, fn) => el('button', { class: 'ah-chip', type: 'button', onclick: () => { st.sel = Math.max(0, Math.min(960, fn(st.sel))); draw(); } }, label);
       const changed = st.sel !== cur.minutes;
       return el('div', { class: 'ah-time' },
-        el('div', { class: 'ah-took' }, 'Llevas ~', el('b', null, fmt(st.sel)), changed ? el('span', { class: 'ah-mut' }, ' (medido: ' + fmt(cur.measured_min) + ')') : null),
-        el('div', { class: 'ah-chips' }, chip('−15', (v) => v - 15), chip('+15', (v) => v + 15), chip('30 min', () => 30), chip('1 h', () => 60), input, el('span', { class: 'ah-mut' }, 'min')));
+        el('div', { class: 'ah-lab' }, 'Tiempo dedicado'),
+        el('div', { class: 'ah-took' }, el('b', null, '~' + fmt(st.sel)), changed ? el('span', { class: 'ah-mut' }, '  (Teamit midió ' + fmt(cur.measured_min) + ')') : el('span', { class: 'ah-mut' }, '  ¿No cuadra? Ajústalo:')),
+        el('div', { class: 'ah-chips' }, chip('−15 min', (v) => v - 15), chip('+15 min', (v) => v + 15), chip('30 min', () => 30), chip('1 h', () => 60), input, el('span', { class: 'ah-mut' }, 'min')));
     }
 
     function pickList(list, emptyText) {
@@ -103,11 +104,14 @@
       if (!cur) {
         return root.replaceChildren(el('div', { class: 'ah' + (st.compact ? ' compact' : '') }, el('div', { class: 'ah-mut' + (st.compact ? '' : ' ah-pad') }, 'Ahora mismo no hay actividad registrada.')));
       }
+      const where = [cur.app, cur.title].filter(Boolean).join(' · ');
+      const kicker = cur.personal ? 'Marcado como personal' : cur.confirmed ? 'Apuntado en' : cur.guess ? 'Teamit cree que es' : 'Todavía sin ticket';
       const head = el('div', { class: 'ah-head' },
         el('span', { class: 'ah-dot' + (cur.confirmed ? ' ok' : cur.ask ? ' ask' : '') }),
         el('div', { class: 'ah-what' },
-          el('div', { class: 'ah-t' }, cur.text || '¿Sin asignar?'),
-          el('div', { class: 'ah-s' }, cur.confirmed ? (cur.personal ? 'No cuenta ni se imputa' : 'Confirmado') : cur.guess ? 'Suposición, ' + (SOURCE[cur.guess.match_source] || 'sin confirmar') : (cur.app ? cur.app + ' · ' : '') + (cur.title || ''))));
+          st.compact ? null : el('div', { class: 'ah-lab' }, kicker),
+          el('div', { class: 'ah-t' }, cur.guess || cur.confirmed ? (cur.text || 'Sin ticket') : 'No sé a qué ticket va'),
+          el('div', { class: 'ah-s' }, cur.personal ? 'No cuenta ni se imputa' : cur.confirmed ? 'Confirmado por ti' + (where ? ' · ' + where : '') : cur.guess ? 'Lo deduce ' + (SOURCE[cur.guess.match_source] || 'sin confirmar') + (where ? ' · ' + where : '') : where ? 'Estás en ' + where : '')));
       if (st.compact) {
         return root.replaceChildren(el('div', { class: 'ah compact' }, el('div', { class: 'ah-line' }, el('span', { class: 'ah-mut' }, 'Ahora:'), head,
           el('span', { class: 'ah-mut ah-nw' }, '~' + fmt(cur.minutes)),
@@ -120,11 +124,11 @@
         cur.personal ? null : timeRow(cur),
         el('div', { class: 'ah-acts' },
           cur.guess && !cur.personal ? el('button', { class: 'ah-btn primary', type: 'button', disabled: st.busy || (cur.confirmed && st.sel === cur.minutes), onclick: () => send({ action: 'confirm' }, cur.confirmed ? 'Tiempo guardado' : 'Confirmado. Lo recordaré.') }, cur.confirmed ? 'Guardar tiempo' : '✓ Sí, es esto') : null,
-          cur.personal ? null : el('button', { class: 'ah-btn ghost', type: 'button', disabled: st.busy, onclick: () => send({ action: 'personal' }, 'Fuera: no cuenta ni se imputa.') }, 'Nada / personal')),
+          cur.personal ? null : el('button', { class: 'ah-btn ghost', type: 'button', disabled: st.busy, title: 'No cuenta como trabajo y no se imputa', onclick: () => send({ action: 'personal' }, 'Fuera: no cuenta ni se imputa.') }, 'No es trabajo')),
         st.done ? el('div', { class: 'ah-ok' }, st.done) : null,
         st.err ? el('div', { class: 'ah-err' }, st.err) : null,
         suggestion(d.suggestion),
-        el('div', { class: 'ah-lab' }, cur.guess ? '¿Es otra cosa?' : '¿A qué va?'),
+        el('div', { class: 'ah-lab' }, cur.guess ? '¿No es eso? Elige el ticket' : '¿A qué ticket va? Elígelo'),
         pickList(d.alternatives, 'Aún no hay tickets de hoy ni recientes.'),
         q, results);
       root.replaceChildren(body);

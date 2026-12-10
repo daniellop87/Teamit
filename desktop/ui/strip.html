@@ -93,7 +93,8 @@ async function nowTick() {
   try {
     const r = tracking === 'on' ? await inv('api', { method: 'GET', path: '/api/time/now', body: null }) : null;
     const cur = r && r.status === 200 && r.data ? r.data.current : null;
-    const text = cur ? (cur.text || '¿Sin asignar?') : '';
+    // Sin ticket: una pregunta que se entiende sola (al pulsarla se elige el ticket).
+    const text = cur ? (cur.guess || cur.confirmed ? (cur.text || 'Sin ticket') : '¿En qué estás?') : '';
     const ask = !!(cur && cur.ask && cur.text);
     const key = text + '|' + ask;
     if (key === nowKey) return;
@@ -101,7 +102,7 @@ async function nowTick() {
     $('now').hidden = !cur;
     $('nt').textContent = text;
     $('nq').hidden = !ask;
-    $('now').title = cur ? 'Ahora: ' + text + (cur.confirmed ? ' (confirmado)' : ' (suposición)') + '\nClic para confirmar o corregir. Solo lo ves tú.' : '';
+    $('now').title = cur ? 'Ahora: ' + text + (cur.confirmed ? ' (confirmado)' : ' (suposición)') + '\nPulsa para decir en qué ticket estás y cuánto llevas. Solo lo ves tú.' : '';
   } catch { /* la siguiente vuelta */ }
 }
 $('now').onclick = () => inv('show_surface', { name: 'ahora' });
