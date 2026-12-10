@@ -17,6 +17,7 @@ const SECTIONS = [
   ['memoria', 'Memoria del equipo', 'lo que el equipo ha aprendido y recuerda entre conversaciones.'],
   ['actividad', 'Actividad y gasto', 'qué ha hecho cada agente y cuánto ha costado.'],
   ['equipo', 'Agentes', 'los especialistas del equipo, su modelo de IA y su configuración.'],
+  ['personas', 'Personas', 'el equipo humano: qué sabe cada técnico, su nivel, su carga en Gestión y si está hoy. Una ficha: #/personas/<id>; sugerir a quién dar algo y lo pendiente de asignar: #/personas/sugerencias.'],
   ['integraciones', 'Integraciones', 'conexiones con los sistemas de la empresa (Microsoft 365, Gestión, CMDB, BookStack…): activarlas, pegar sus credenciales y elegir qué herramientas puede usar el equipo. Una concreta: #/integraciones/<nombre-corto>, y su pestaña: /credenciales, /herramientas o /detalles.'],
 ];
 const ADMIN_SECTIONS = [
