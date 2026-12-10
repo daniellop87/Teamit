@@ -6,7 +6,7 @@ import { describedRequests, describedSecrets } from './vault_view.js';
  * defecto, exige motivo y queda en el registro. El vault no conoce la base principal: aqui se comprueba que el
  * proyecto, el conector y los agentes a los que se refiere un secreto existen.
  */
-export async function vaultApi({ db, vault, req, res, url, user, parts, h }) {
+export async function vaultApi({ db, vault, connect = null, req, res, url, user, parts, h }) {
   const [resource, area, id, action] = parts;
   if (resource !== 'vault') return false;
   if (!vault) throw new h.HttpError(409, 'El vault de secretos no esta activo en este servidor');
@@ -82,6 +82,26 @@ export async function vaultApi({ db, vault, req, res, url, user, parts, h }) {
       h.send(res, 200, { fields: vault.reveal(id, actor, b.reason) });
       return true;
     }
+  }
+
+  // «Conectar Microsoft 365» con un clic: Teamit crea la aplicación, da los permisos, guarda la credencial y crea el conector.
+  //   GET  vault/connect                 proveedores que sabe conectar solo (pasos y permisos a elegir)
+  //   POST vault/connect                 {provider, presets, write, audience, request_id?, duration?} -> primer código
+  //   GET  vault/connect/<id>            cómo va · POST vault/connect/<id>/poll  un paso de la espera
+  //   POST vault/connect/<id>/continue   seguir cuando un administrador ya ha aprobado (o pedir otro código)
+  //   DELETE vault/connect/<id>          cancelar (se tira todo lo que había en memoria)
+  if (area === 'connect') {
+    if (!connect) throw new h.HttpError(409, 'Conectar con un clic no está disponible en este servidor');
+    if (!id && req.method === 'GET') { h.send(res, 200, { providers: connect.providers() }); return true; }
+    if (!id && req.method === 'POST') {
+      const b = await h.readJson(req);
+      h.send(res, 200, await connect.start(String(b.provider ?? ''), b, actor));
+      return true;
+    }
+    if (id && !action && req.method === 'GET') { h.send(res, 200, connect.get(id, actor)); return true; }
+    if (id && action === 'poll' && req.method === 'POST') { h.send(res, 200, await connect.poll(id, actor)); return true; }
+    if (id && action === 'continue' && req.method === 'POST') { h.send(res, 200, await connect.continue(id, actor)); return true; }
+    if (id && !action && req.method === 'DELETE') { h.send(res, 200, connect.cancel(id, actor)); return true; }
   }
 
   if (area === 'requests') {

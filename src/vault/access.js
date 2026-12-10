@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { VaultError } from './crypto.js';
-import { assertSafeUrl, canSendSecret } from '../netsafe.js';
+import { assertSafeUrl, canSendSecret, isLoopback } from '../netsafe.js';
 
 /**
  * Tipos de acceso que acepta el vault y su validacion. Cada credencial tiene dos partes:
@@ -41,10 +41,25 @@ const KNOWN = {
  * {tenant}: organizations, common, consumers, o el id (GUID) o nombre (contoso.onmicrosoft.com) del inquilino.
  */
 export const MS_AUTHORITY = 'https://login.microsoftonline.com';
+export const MS_GRAPH = 'https://graph.microsoft.com';
 export const MS_DEFAULT_SCOPES = 'offline_access openid profile https://graph.microsoft.com/.default';
 const TENANT_RE = /^(common|organizations|consumers|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[A-Za-z0-9][A-Za-z0-9-]{0,62}(\.[A-Za-z0-9][A-Za-z0-9-]{0,62})+)$/;
-export const msEndpoints = (tenant) => {
-  const base = `${MS_AUTHORITY}/${encodeURIComponent(tenant)}/oauth2/v2.0`;
+export const isTenant = (t) => TENANT_RE.test(String(t ?? ''));
+/**
+ * Solo para pruebas y desarrollo: un Microsoft simulado en este mismo equipo (TEAMIT_MS_LOGIN_URL y TEAMIT_MS_GRAPH_URL).
+ * Únicamente se acepta una dirección de loopback (localhost, 127.0.0.1, ::1): nunca puede desviar tokens a otro equipo.
+ */
+export function loopbackOverride(value) {
+  if (!value) return null;
+  try {
+    const u = new URL(value);
+    return ['http:', 'https:'].includes(u.protocol) && isLoopback(u.hostname) ? u.href.replace(/\/+$/, '') : null;
+  } catch { return null; }
+}
+export const msAuthority = (env = process.env) => loopbackOverride(env.TEAMIT_MS_LOGIN_URL) ?? MS_AUTHORITY;
+export const msGraph = (env = process.env) => loopbackOverride(env.TEAMIT_MS_GRAPH_URL) ?? MS_GRAPH;
+export const msEndpoints = (tenant, authority = msAuthority()) => {
+  const base = `${authority}/${encodeURIComponent(tenant)}/oauth2/v2.0`;
   return { device_url: `${base}/devicecode`, token_url: `${base}/token`, auth_url: `${base}/authorize` };
 };
 
