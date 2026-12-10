@@ -255,6 +255,8 @@ export function toolDate(v) {
   if (v == null || v === '') return null;
   if (typeof v === 'number') return v > 1e11 ? v : v > 1e9 ? v * 1000 : null;
   const s = String(v).trim();
+  // Gestión da las fechas como segundos desde 1970 en texto, a veces con decimales: «1796928570.815831».
+  if (/^\d{9,13}(\.\d+)?$/.test(s)) return toolDate(Math.round(Number(s) * (Number(s) > 1e11 ? 1 : 1000)));
   let m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(s);
   if (m) {
     if (s.length > 10 && /Z|[+-]\d{2}:?\d{2}$/.test(s)) { const t = Date.parse(s); return Number.isFinite(t) ? t : null; }
