@@ -294,7 +294,7 @@
     info: '<path d="M12 11v6M12 7h.01"/>',
   };
   // En la tarjeta compacta, cada acción secundaria es un icono (con su nombre al pasar el ratón y para el lector de pantalla).
-  const ACT_ICON = { grant: 'check', create: 'key', pick: 'eye', login: 'out', redirect: 'chat', snooze: 'clock', dismiss: 'x', reject: 'x', redo: 'undo', retry: 'undo', open: 'out', done: 'check', apply: 'check', approve: 'check', accept: 'check', complete: 'check', postpone: 'clock' };
+  const ACT_ICON = { grant: 'check', create: 'key', pick: 'eye', login: 'out', redirect: 'chat', snooze: 'clock', dismiss: 'x', reject: 'x', redo: 'undo', retry: 'undo', open: 'out', done: 'check', apply: 'check', approve: 'check', accept: 'check', complete: 'check', postpone: 'clock', prepare: 'chat' };
   const svg = (name, size = 12) => '<svg class="it-ic" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICON[name] || ICON.status) + '</svg>';
   function chipHtml(c) {
     const title = c.tip || [c.label, c.value, c.title].filter(Boolean).join(' · ');

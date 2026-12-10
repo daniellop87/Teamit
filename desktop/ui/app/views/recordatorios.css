@@ -16,7 +16,12 @@
 .linkbtn { border: 0; background: none; color: var(--blue); font: inherit; font-size: 12.5px; cursor: pointer; padding: 0; }
 .linkbtn:hover { text-decoration: underline; }
 
-.rm-stats { display: flex; gap: 14px; margin: 4px 4px 14px; }
+.rm-stats { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin: 4px 4px 14px; min-height: 32px; }
+.rm-filters { gap: 8px; color: var(--tx3); }
+.rm-filters .select { width: auto; min-width: 150px; max-width: 220px; height: 30px; font-size: 12.5px; }
+/* Quién y dónde: etiquetas pequeñas, sin color propio (el acento es para el recordatorio, no para la persona). */
+.rm-tag { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; padding: 0 6px; height: 18px; border-radius: 9px; background: var(--s2); color: var(--tx2); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rm-tag > span:first-child { color: var(--tx3); }
 .rm-groups { display: flex; flex-direction: column; }
 .rm-group .section { margin: 18px 0 8px; }
 .rm-group:first-child .section { margin-top: 6px; }
@@ -35,7 +40,8 @@
 .rm-when.bad { color: #FF7D70; }
 .rm-meta.imp { color: var(--warn); }
 .rm-acts { display: flex; align-items: center; gap: 2px; flex: none; opacity: .55; }
-.rm-row:hover .rm-acts, .rm-row:focus-within .rm-acts, .rm-row.sugg .rm-acts { opacity: 1; }
+.rm-row:hover .rm-acts, .rm-row:focus-within .rm-acts, .rm-row.sugg .rm-acts, .rm-acts.due { opacity: 1; }
+.rm-acts.due .btn { margin-right: 4px; }
 .rm-row.sugg .rm-acts { gap: 6px; }
 .rm-check-btn { flex: none; width: 22px; height: 22px; margin-top: 1px; border-radius: 50%; border: 1.5px solid var(--line3); background: transparent; color: transparent; display: grid; place-items: center; cursor: pointer; padding: 0; }
 .rm-check-btn:hover { border-color: var(--rem); color: var(--rem); }
@@ -51,10 +57,15 @@
 .rm-done summary { cursor: pointer; color: var(--tx3); font-size: 12.5px; margin: 0 4px 8px; }
 
 .rm-form-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.rm-form-row.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .rm-form-row .input, .rm-form-row .select { width: 100%; }
 .rm-check { gap: 8px; font-size: 13px; color: var(--tx2); cursor: pointer; }
 .rm-set-row { display: flex; align-items: center; gap: 14px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .rm-set-row .select { width: 150px; flex: none; }
+.rm-set-row.rm-check { align-items: center; }
+.rm-set-row.rm-check > input { flex: none; }
+.rm-set-n { display: flex; align-items: center; gap: 6px; flex: none; }
+.rm-set-n .input { width: 64px; }
 
 /* Calendario */
 .rm-cal-card { padding: 14px; }
@@ -82,7 +93,18 @@
 .rm-cal-chip.rep { background: transparent; }
 .rm-cal-day.week .rm-cal-chip { height: auto; min-height: 20px; padding: 3px 6px; align-items: flex-start; }
 .rm-cal-day.week .rm-cal-chip .n { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
-.rm-cal-more { font-size: 11px; color: var(--tx3); padding-left: 2px; }
+.rm-cal-more { font-size: 11px; color: var(--tx3); padding: 0 2px; border: 0; background: none; text-align: left; cursor: pointer; font-family: var(--font); }
+.rm-cal-more:hover { color: var(--tx); text-decoration: underline; }
+/* Quién va a dónde: en el mes, las etiquetas en lugar del título; en la semana, debajo del título. */
+.rm-cal-chip.two { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; height: auto; min-height: 20px; padding: 2px 6px; }
+.rm-cal-chip.two .row1 { align-items: center; }
+.rm-cal-chip .c { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; font-weight: 400; color: var(--tx2); }
+.rm-cal-chip.visit { border-color: var(--line3); background: var(--s2); }
+.rm-cal-chip.visit .t { color: var(--tx2); }
+.rm-cal-day.week .rm-cal-chip { flex-direction: column; align-items: stretch; gap: 3px; }
+.rm-cal-chip .row1 { display: flex; align-items: flex-start; gap: 5px; min-width: 0; }
+.rm-chip-tags { display: flex; flex-wrap: wrap; gap: 3px; min-width: 0; }
+.rm-chip-tags .rm-tag { height: 16px; font-size: 11px; background: var(--s1); }
 .rm-cal-foot { margin-top: 8px; }
 
 @media (max-width: 1200px) {

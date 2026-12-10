@@ -1,6 +1,7 @@
 // Recordatorios: lo que tienes que revisar o hacer, en una lista por fechas y en un calendario (mes y semana). Se apuntan
 // con una frase («mañana a las 10 llamar a Vytrus por la licencia»): antes de guardarlo se enseña la fecha entendida.
-// Teamit también los sugiere al leer tus incidencias, tu correo y tus vigilancias. Solo los ves tú.
+// Teamit también los sugiere al leer tus incidencias, tu correo y tus vigilancias, y los agentes los apuntan. Llevan quién
+// (una persona del equipo) y dónde (el cliente): el calendario enseña quién va a dónde. Solo los ves tú.
 (() => {
   const { h, ui, api, icon } = TM;
   const DAY = 86400000;
@@ -11,7 +12,18 @@
   const monday = (t) => { const d = new Date(startOf(t)); return addDays(d.getTime(), -((d.getDay() + 6) % 7)); };
   const hm = (t) => { const d = new Date(t); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
   const REPEAT = { none: 'No se repite', daily: 'Cada día', weekdays: 'De lunes a viernes', weekly: 'Cada semana', monthly: 'Cada mes' };
-  const SOURCE = { manual: 'Tú', ticket: 'Incidencias', email: 'Correo', connector: 'Vigilancias', chat: 'Chat' };
+  const SOURCE = { manual: 'Tú', ticket: 'Incidencias', email: 'Correo', connector: 'Vigilancias', chat: 'Chat', agent: 'Lo apuntó un agente' };
+  const SOURCE_ICON = { email: 'inbox', chat: 'chat', ticket: 'board', agent: 'spark', connector: 'eye' };
+  // Filtro por persona y por cliente: se recuerda mientras la ventana esté abierta.
+  const filt = (() => { try { return JSON.parse(sessionStorage.getItem('teamit.rm.filter') || '{}'); } catch { return {}; } })();
+  const setFilt = (k, v) => { filt[k] = v || ''; try { sessionStorage.setItem('teamit.rm.filter', JSON.stringify(filt)); } catch { /* sin almacenamiento */ } TM.refresh(); };
+  const qs = () => ['person', 'client'].filter((k) => filt[k]).map((k) => k + '=' + encodeURIComponent(filt[k])).join('&');
+  const short = (name) => { const w = String(name || '').trim().split(/\s+/); return w.length > 1 ? w[0] + ' ' + w[1][0] + '.' : w[0] || ''; };
+  /** Quién y dónde, en pequeño y con su icono. */
+  const tags = (r, o = {}) => [
+    r.person ? h('span', { class: 'rm-tag', title: 'Persona: ' + r.person }, icon('person', 11), o.short ? short(r.person) : r.person) : null,
+    r.client ? h('span', { class: 'rm-tag', title: 'Cliente: ' + r.client }, icon('building', 11), r.client) : null,
+  ].filter(Boolean);
   const MODE = [['suggest', 'Sugerir'], ['auto', 'Apuntar solo'], ['off', 'No']];
   const SNOOZE = [['1h', 'En 1 hora'], ['tomorrow', 'Mañana a las 9:00'], ['monday', 'El lunes a las 9:00']];
 
@@ -35,6 +47,8 @@
     const time = h('input', { class: 'input', type: 'time', value: has && !r.all_day ? hm(r.due_at) : (o.day ? '09:00' : '') });
     const repeat = ui.select(Object.entries(REPEAT), r.repeat || 'none');
     const important = h('input', { type: 'checkbox' }); important.checked = !!r.important;
+    const person = ui.input({ value: r.person || '', placeholder: 'Opcional' });
+    const client = ui.input({ value: r.client || '', placeholder: 'Opcional' });
     const body = o.snoozeOnly
       ? h('div', { class: 'col', style: 'gap:10px' }, h('div', { class: 'rm-form-row' }, ui.field('Día', date), ui.field('Hora', time)))
       : h('div', { class: 'col', style: 'gap:10px' }, ui.field('Recordatorio', title), ui.field('Nota', note),
@@ -49,14 +63,14 @@
     return TM.modal({
       title: o.snoozeOnly ? 'Posponer' : r.id ? 'Cambiar recordatorio' : 'Nuevo recordatorio',
       sub: o.snoozeOnly ? r.title : 'Solo lo ves tú.',
-      body,
+      body: o.snoozeOnly ? body : (body.append(h('div', { class: 'rm-form-row two' }, ui.field('Persona', person, 'Quién va o quién lo hace'), ui.field('Cliente', client, 'Dónde o para quién'))), body),
       actions: [{ label: o.snoozeOnly ? 'Posponer' : 'Guardar', primary: true, run: async () => {
         const w = when();
         if (o.snoozeOnly) {
           if (!w.due_at) throw new Error('Elige el día');
           await api('reminders/' + r.id + '/snooze', { method: 'POST', body: { until: w.due_at } });
         } else {
-          const b = { title: title.value.trim(), note: note.value.trim(), ...w, repeat: repeat.value, important: important.checked };
+          const b = { title: title.value.trim(), note: note.value.trim(), ...w, repeat: repeat.value, important: important.checked, person: person.value.trim(), client: client.value.trim() };
           if (r.id && r.status === 'suggested') await api('reminders/' + r.id + '/accept', { method: 'POST', body: b });
           else if (r.id) await api('reminders/' + r.id, { method: 'PATCH', body: b });
           else await api('reminders', { method: 'POST', body: b });
@@ -81,8 +95,11 @@
       h('span', { class: 'rm-when ' + tone }, icon(r.due_at == null ? 'list' : 'clock', 12), r.when),
       r.repeat !== 'none' ? h('span', { class: 'rm-meta', title: REPEAT[r.repeat], 'aria-label': REPEAT[r.repeat] }, icon('repeat', 12)) : null,
       r.important ? h('span', { class: 'rm-meta imp' }, icon('flag', 12), 'Importante') : null,
-      r.source !== 'manual' ? h('span', { class: 'rm-meta', title: r.reason || '' }, icon(r.source === 'email' ? 'inbox' : r.source === 'chat' ? 'chat' : r.source === 'ticket' ? 'board' : 'eye', 12), r.source_label || SOURCE[r.source]) : null,
+      ...tags(r),
+      r.source !== 'manual' ? h('span', { class: 'rm-meta', title: r.reason || SOURCE[r.source] || '' }, icon(SOURCE_ICON[r.source] || 'eye', 12), r.source_label || SOURCE[r.source]) : null,
     ];
+    // «Prepárame esto»: cuando ya toca (hoy o vencido), el IT Manager prepara la incidencia, el cliente y la checklist.
+    const due = r.status === 'active' && (r.overdue || r.group === 'today');
     const open = r.source_link ? (/^#\//.test(r.source_link) ? () => { location.hash = r.source_link; } : () => TM.inv('open_url', { url: r.source_link }).catch(() => window.open(r.source_link, '_blank', 'noopener'))) : null;
     return h('div', { class: 'rm-row' + (o.focus ? ' focus' : ''), dataset: { id: r.id } },
       r.status === 'done' ? h('span', { class: 'rm-check-btn done' }, icon('check', 13, 2.4)) : check,
@@ -90,7 +107,8 @@
         h('div', { class: 'rm-title' + (r.status === 'done' ? ' done' : '') }, r.title),
         r.note ? h('div', { class: 'rm-note' }, r.note) : null,
         h('div', { class: 'rm-metas' }, meta)),
-      r.status === 'done' ? null : h('div', { class: 'rm-acts' },
+      r.status === 'done' ? null : h('div', { class: 'rm-acts' + (due ? ' due' : '') },
+        due ? ui.btn('Prepárame esto', { small: true, ghost: true, icon: 'chat', title: 'El IT Manager prepara la incidencia, el cliente y lo que hay que llevar', onclick: () => prepare(r.id) }) : null,
         open ? ui.iconBtn('out', { title: 'Abrir el origen', onclick: open }) : null,
         ui.iconBtn('clock', { title: 'Posponer', onclick: (e) => snoozeMenu(e.currentTarget, r) }),
         ui.iconBtn('edit', { title: 'Cambiar', onclick: () => editModal(r) }),
@@ -101,17 +119,23 @@
   function suggestionsCard(list) {
     if (!list.length) return null;
     return ui.card({ class: 'rm-sugg', title: list.length === 1 ? 'Teamit te sugiere un recordatorio' : 'Teamit te sugiere ' + list.length + ' recordatorios', icon: 'bell',
-      sub: 'Lo ha visto en tus incidencias, tu correo o tus vigilancias. No avisa de nada hasta que lo aceptes.',
+      sub: 'Lo ha visto en tus incidencias, tu correo o tus vigilancias, o lo ha apuntado un agente. No avisa de nada hasta que lo aceptes.',
       right: list.length > 1 ? ui.btn('Aceptar todos', { small: true, onclick: async () => { for (const r of list) await api('reminders/' + r.id + '/accept', { method: 'POST', body: {} }); TM.toast('Aceptados', { kind: 'ok' }); TM.refresh(); } }) : null,
       body: h('div', { class: 'rm-list' }, list.map((r) => h('div', { class: 'rm-row sugg' },
         h('span', { class: 'rm-bell' }, icon('bell', 14)),
         h('div', { class: 'rm-main', onclick: () => editModal(r) },
           h('div', { class: 'rm-title' }, r.title),
           r.reason ? h('div', { class: 'rm-note' }, r.reason) : null,
-          h('div', { class: 'rm-metas' }, h('span', { class: 'rm-when' }, icon('clock', 12), r.when), h('span', { class: 'rm-meta' }, icon(r.source === 'email' ? 'inbox' : r.source === 'ticket' ? 'board' : 'eye', 12), r.source_label || SOURCE[r.source]))),
+          h('div', { class: 'rm-metas' }, h('span', { class: 'rm-when' }, icon('clock', 12), r.when), ...tags(r), h('span', { class: 'rm-meta' }, icon(SOURCE_ICON[r.source] || 'eye', 12), r.source_label || SOURCE[r.source]))),
         h('div', { class: 'rm-acts' },
           ui.btn('Aceptar', { small: true, primary: true, onclick: async () => { await api('reminders/' + r.id + '/accept', { method: 'POST', body: {} }); TM.toast('Apuntado', { kind: 'ok' }); TM.refresh(); } }),
           ui.btn('Descartar', { small: true, ghost: true, onclick: async () => { await api('reminders/' + r.id + '/dismiss', { method: 'POST' }); TM.refresh(); } }))))) });
+  }
+
+  /** «Prepárame esto»: abre una conversación con el IT Manager con el contexto del recordatorio (solo consulta). */
+  async function prepare(id) {
+    const r = await api('reminders/' + id + '/prepare', { method: 'POST', body: {} });
+    location.hash = r.link;
   }
 
   /** Apuntar con una frase: se lee al escribir y se enseña la fecha entendida antes de guardar. */
@@ -151,12 +175,21 @@
 
   /* ---------- calendario ---------- */
 
-  function chip(r) {
+  function chip(r, week) {
     // Vencido solo si esta fecha concreta ya pasó (las siguientes repeticiones no).
     const late = r.status !== 'done' && r.occurrence_at < Date.now();
-    return h('button', { class: 'rm-cal-chip' + (late ? ' bad' : '') + (r.status === 'done' ? ' done' : '') + (r.repeated ? ' rep' : ''), type: 'button', title: r.title + ' · ' + r.when,
-      onclick: (e) => { e.stopPropagation(); editModal(r); } },
-    h('span', { class: 't' }, r.all_day ? '' : hm(r.occurrence_at)), h('span', { class: 'n' }, r.title));
+    const who = r.person || r.client;
+    const tip = [r.title, r.when, r.person && 'Persona: ' + r.person, r.client && 'Cliente: ' + r.client].filter(Boolean).join(' · ');
+    const cls = 'rm-cal-chip' + (late ? ' bad' : '') + (r.status === 'done' ? ' done' : '') + (r.repeated ? ' rep' : '') + (r.team_visit ? ' visit' : '');
+    const t = h('span', { class: 't' }, r.all_day ? '' : hm(r.occurrence_at));
+    const open = (e) => { e.stopPropagation(); editModal(r); };
+    // En el mes, de un vistazo: quién va a dónde (el título completo, al pasar por encima). En la semana, el título y debajo quién y dónde.
+    if (week) return h('button', { class: cls, type: 'button', title: tip, onclick: open }, h('span', { class: 'row1' }, t, h('span', { class: 'n' }, r.title)), who ? h('span', { class: 'rm-chip-tags' }, tags(r)) : null);
+    // Mes: con persona, dos líneas («10:00 Marc» y debajo el cliente); sin persona, el título como siempre.
+    if (r.person) return h('button', { class: cls + ' two', type: 'button', title: tip, onclick: open },
+      h('span', { class: 'row1' }, t, h('span', { class: 'n' }, String(r.person).split(/\s+/)[0])),
+      r.client ? h('span', { class: 'c' }, r.client) : null);
+    return h('button', { class: cls, type: 'button', title: tip, onclick: open }, t, h('span', { class: 'n' }, r.title));
   }
 
   async function calendar(view, anchorDay) {
@@ -175,7 +208,7 @@
       label = first.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
       label = label.charAt(0).toUpperCase() + label.slice(1);
     }
-    const data = await api('reminders/calendar?from=' + from + '&to=' + to);
+    const data = await api('reminders/calendar?from=' + from + '&to=' + to + (qs() ? '&' + qs() : ''));
     const byDay = new Map();
     for (const it of data.items) { const k = dayOf(it.occurrence_at); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(it); }
     const shiftTo = (n) => {
@@ -200,11 +233,11 @@
         title: 'Añadir un recordatorio el ' + d.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' }),
         onclick: () => editModal({}, { day: k }) },
       h('div', { class: 'rm-cal-num' }, view === 'semana' ? d.toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric' }) : String(d.getDate())),
-      h('div', { class: 'rm-cal-items' }, list.slice(0, max).map(chip), list.length > max ? h('div', { class: 'rm-cal-more' }, '+' + (list.length - max) + ' más') : null)));
+      h('div', { class: 'rm-cal-items' }, list.slice(0, max).map((r) => chip(r, view === 'semana')), list.length > max ? h('button', { class: 'rm-cal-more', type: 'button', title: 'Ver la semana', onclick: (e) => { e.stopPropagation(); go('semana/' + k); } }, '+' + (list.length - max) + ' más') : null)));
     }
     return ui.card({ class: 'rm-cal-card', body: h('div', null, nav,
       h('div', { class: 'rm-cal' + (view === 'semana' ? ' week' : '') }, heads, cells),
-      h('div', { class: 'muted small rm-cal-foot' }, 'Pulsa un día para añadir un recordatorio. Pulsa uno para cambiarlo.')) });
+      h('div', { class: 'muted small rm-cal-foot' }, 'Pulsa un día para añadir un recordatorio. Pulsa uno para cambiarlo. Las visitas del equipo dicen quién va y a qué cliente.')) });
   }
 
   /* ---------- ajustes ---------- */
@@ -219,16 +252,27 @@
     const waiting = ui.input({ type: 'number', value: s.waiting_days, min: 1, max: 60 });
     const soon = ui.input({ type: 'number', value: s.soon_days, min: 0, max: 30 });
     const every = ui.select([[30, 'Cada 30 minutos'], [60, 'Cada hora'], [120, 'Cada 2 horas'], [240, 'Cada 4 horas'], [1440, 'Una vez al día']], String(s.every_min));
+    const check = (on) => { const c = h('input', { type: 'checkbox' }); c.checked = !!on; return c; };
+    const team = check(s.team_visits);
+    const visitDays = ui.input({ type: 'number', value: s.visit_days, min: 1, max: 30 });
+    const agenda = check(s.agenda);
+    const agendaHour = ui.select([5, 6, 7, 8, 9, 10, 11, 12].map((x) => [x, 'Desde las ' + x + ':00']), String(s.agenda_hour));
     await TM.modal({
       title: 'Qué apunta Teamit', sub: 'Solo lee: nunca cambia nada en Gestión ni en el correo. Solo con tus datos.',
       body: h('div', { class: 'col', style: 'gap:12px' },
         rowOf('ticket', 'Incidencias de Gestión', 'Asignadas a ti: fecha límite o de cierre cerca, «Esperando cliente» mucho tiempo, visitas y menciones.'),
         rowOf('email', 'Correo (Microsoft 365)', 'Lo que te piden con fecha y lo que prometiste en un correo.'),
         rowOf('connector', 'Vigilancias', 'Avisos de tus vigilancias que tienen fecha límite.'),
+        rowOf('agent', 'Lo apuntan los agentes', 'Visitas, seguimientos y promesas que ven los agentes de tus tickets y tus vigilancias. Lo que le pides al IT Manager en el chat se apunta siempre.'),
+        h('label', { class: 'rm-set-row rm-check' }, team, h('div', { class: 'grow' }, h('b', null, 'Visitas del equipo'), h('div', { class: 'muted small' }, 'Las visitas a clientes de todo el equipo, con quién va y adónde, en tu calendario.' + (s.team_visits_default ? ' Viene ' + (s.team_visits ? 'encendido porque organizas al equipo.' : 'apagado: enciéndelo si organizas al equipo.') : ''))),
+          h('div', { class: 'rm-set-n' }, visitDays, h('span', { class: 'muted small' }, 'días'))),
+        h('label', { class: 'rm-set-row rm-check' }, agenda, h('div', { class: 'grow' }, h('b', null, '«Tu día»'), h('div', { class: 'muted small' }, 'Al empezar el día, una línea en la Bandeja con lo que tienes hoy.')), agendaHour),
         h('div', { class: 'rm-form-row' }, ui.field('Días «Esperando cliente»', waiting), ui.field('Días de antelación', soon), ui.field('Buscar', every)),
         h('div', { class: 'muted small' }, (s.last_detect_at ? 'Última búsqueda ' + TM.ago(s.last_detect_at) + (s.last_error ? ': ' + s.last_error : '') + '. ' : '') + 'Busca de 7:00 a 21:00, con un tope de gasto diario.')),
       actions: [{ label: 'Guardar', primary: true, run: async () => {
-        await api('reminders/settings', { method: 'PUT', body: { sources: { ticket: sel.ticket.value, email: sel.email.value, connector: sel.connector.value }, waiting_days: Number(waiting.value), soon_days: Number(soon.value), every_min: Number(every.value) } });
+        await api('reminders/settings', { method: 'PUT', body: { sources: { ticket: sel.ticket.value, email: sel.email.value, connector: sel.connector.value, agent: sel.agent.value }, waiting_days: Number(waiting.value), soon_days: Number(soon.value), every_min: Number(every.value),
+          team_visits: team.checked, visit_days: Number(visitDays.value), agenda: agenda.checked, agenda_hour: Number(agendaHour.value) } });
+        TM.refresh();
         TM.toast('Guardado', { kind: 'ok' });
         return true;
       } }],
@@ -248,10 +292,20 @@
     title: 'Recordatorios', icon: 'bell', group: 'Trabajo', order: 7, wide: true,
     async render(root, param, ctx) {
       const [mode, day] = String(param || '').split('/');
+      // «Prepárame esto» desde la Bandeja o la mano: #/recordatorios/<id>/preparar (se quita de la dirección antes, para no repetirlo).
+      if (day === 'preparar' && mode) {
+        try { history.replaceState(null, '', '#/recordatorios/' + encodeURIComponent(mode)); } catch { /* sin historial */ }
+        try { await prepare(mode); return undefined; } catch (err) { TM.toast(err.message, { kind: 'bad' }); }
+      }
       const cal = mode === 'mes' || mode === 'semana';
-      const focusId = !cal && mode ? mode : null;
-      const data = await api('reminders');
+      const focusId = !cal && mode && day !== 'preparar' ? mode : null;
+      const data = await api('reminders?seen=1' + (qs() ? '&' + qs() : ''));
       const switcher = ui.chips([{ id: 'lista', label: 'Lista' }, { id: 'mes', label: 'Mes' }, { id: 'semana', label: 'Semana' }], cal ? mode : 'lista', (id) => go(id === 'lista' ? null : id));
+      const f = data.facets || { people: [], clients: [] };
+      const filters = f.people.length || f.clients.length || filt.person || filt.client ? h('div', { class: 'row rm-filters' }, icon('filter', 14),
+        ui.select([['', 'Todas las personas'], ...f.people.map((x) => [x, x]), ...(filt.person && !f.people.includes(filt.person) ? [[filt.person, filt.person]] : [])], filt.person || '', { onchange: (v) => setFilt('person', v) }),
+        ui.select([['', 'Todos los clientes'], ...f.clients.map((x) => [x, x]), ...(filt.client && !f.clients.includes(filt.client) ? [[filt.client, filt.client]] : [])], filt.client || '', { onchange: (v) => setFilt('client', v) }),
+        filt.person || filt.client ? h('button', { class: 'linkbtn', type: 'button', onclick: () => { filt.person = ''; setFilt('client', ''); } }, 'Quitar filtro') : null) : null;
       const tools = h('div', { class: 'row', style: 'gap:8px' }, switcher,
         ui.btn('Buscar ahora', { small: true, ghost: true, icon: 'refresh', title: 'Revisar ya tus incidencias, tu correo y tus vigilancias', onclick: detectNow }),
         ui.iconBtn('gear', { title: 'Qué apunta Teamit', onclick: settingsModal }));
@@ -259,7 +313,9 @@
       const c = data.counts;
       const stats = h('div', { class: 'rm-stats muted small' },
         c.overdue ? h('span', { class: 'rm-when bad' }, c.overdue + (c.overdue === 1 ? ' vencido' : ' vencidos')) : null,
-        h('span', null, c.today + ' para hoy'), h('span', null, c.active + ' pendientes'));
+        h('span', null, c.today + ' para hoy'), h('span', null, c.active + ' pendientes'),
+        data.agenda && data.agenda.visits ? h('span', null, data.agenda.visits + (data.agenda.visits === 1 ? ' visita del equipo hoy' : ' visitas del equipo hoy')) : null,
+        filters ? h('span', { class: 'grow' }) : null, filters);
       let main;
       if (cal) main = await calendar(mode, day);
       else {
@@ -268,7 +324,7 @@
           ? h('div', { class: 'rm-groups' }, groups.map((g) => h('div', { class: 'rm-group' },
             ui.section(g.label + ' · ' + g.items.length),
             h('div', { class: 'card rm-list' }, g.items.map((r) => row(r, { focus: r.id === focusId }))))))
-          : ui.card({ body: ui.empty('Nada pendiente', 'Escribe arriba lo que no quieras olvidar. Teamit te avisará a su hora.', { icon: 'bell' }) });
+          : ui.card({ body: filt.person || filt.client ? ui.empty('Nada con este filtro', 'Prueba con otra persona u otro cliente.', { icon: 'filter' }) : ui.empty('Nada pendiente', 'Escribe arriba lo que no quieras olvidar. Teamit te avisará a su hora.', { icon: 'bell' }) });
       }
       const done = !cal && data.done.length ? h('details', { class: 'rm-done' }, h('summary', null, 'Hecho esta semana · ' + data.done.length), h('div', { class: 'card rm-list' }, data.done.slice(0, 30).map((r) => row(r)))) : null;
       root.replaceChildren(head, quickAdd(), stats, cal ? null : suggestionsCard(data.suggestions), main, done);
@@ -285,11 +341,11 @@
     try { d = await api('reminders'); } catch { return null; }
     const list = [...d.groups[0].items, ...d.groups[1].items];
     if (!list.length && !d.suggestions.length) return null;
-    return ui.card({ title: 'Recordatorios de hoy', icon: 'bell', onclick: () => go(), class: 'rm-today',
+    return ui.card({ title: 'Recordatorios de hoy', icon: 'bell', onclick: () => go(), class: 'rm-today', sub: d.agenda && (d.agenda.mine || d.agenda.visits) ? d.agenda.line : null,
       right: d.suggestions.length ? ui.badge(d.suggestions.length + (d.suggestions.length === 1 ? ' sugerido' : ' sugeridos'), 'rem') : null,
       body: list.length ? h('div', { class: 'list' }, list.slice(0, 5).map((r) => h('div', { class: 'li click', onclick: (e) => { e.stopPropagation(); go(r.id); } },
         h('span', { class: 'rm-bell sm' + (r.overdue ? ' bad' : '') }, icon('bell', 12)),
-        h('div', { class: 'grow ellipsis' }, r.title),
+        h('div', { class: 'grow ellipsis' }, r.title), r.client ? h('span', { class: 'rm-tag' }, icon('building', 11), r.client) : null,
         h('span', { class: 'small rm-when' + (r.overdue ? ' bad' : '') }, r.overdue ? 'Vencido' : r.all_day ? 'Hoy' : hm(r.due_at))))) : h('div', { class: 'muted' }, 'Nada para hoy.') });
   };
 })();
