@@ -259,3 +259,57 @@ test('desplegables y número de la incidencia nueva: se leen de lo que devuelve 
   assert.equal(ticketIdOf('Incidencia #18702 creada'), '18702');
   assert.equal(ticketIdOf('Creada'), '');
 });
+
+test('opciones de Gestión: se leen de la respuesta tal cual, con clientes y tipos de actuación por cliente; si viene vacío no se guarda', async () => {
+  gestion(['comentar_ticket', 'crear_ticket', 'empezar_aqui', 'listar_organizaciones', 'ver_tipos_actuacion_cliente']);
+  clearOptionsCache();
+  const start = {
+    usuario: { nombre: 'Ana' },
+    guia: { incidencia: { preguntar_siempre: ['Cliente', 'Asunto'] } },
+    valores_validos: {
+      grupo: ['Nivel 1', 'Nivel 2', 'Nivel 3'], categoria_principal: ['Backup', 'Microsoft 365'], otras_categorias: ['Correo / Configuracion'],
+      tipo_actuacion: ['Mantenimiento', 'PV', 'Pack de Horas'], presencial: ['No presencial', 'Presencial'], prioridades: ['NONE', 'LOW', 'MEDIUM', 'HIGH'],
+      horizonte_areas_negocio: ['IT', 'IA'], tipos_proyecto: ['Proyecto'],
+    },
+  };
+  const orgs = { organizaciones: [{ id: 5, nombre: 'Vytrus Biotech' }, { id: 14, nombre: 'ACG' }, { id: 99, nombre: 'Sin restricción' }] };
+  const types = { clientes: { 5: ['Pack de Horas'], 14: ['PV'] } };
+  let empty = true;
+  reply = (c) => {
+    if (c.tool === 'empezar_aqui') return { ok: true, output: JSON.stringify(empty ? { usuario: {} } : start) };
+    if (c.tool === 'listar_organizaciones') return { ok: true, output: JSON.stringify(orgs) };
+    if (c.tool === 'ver_tipos_actuacion_cliente') return { ok: true, output: JSON.stringify(types) };
+    return { ok: true, output: '{"id": 18800}' };
+  };
+  calls.length = 0;
+  const bad = (await ana.call('GET', '/api/time/incident/options')).data;
+  assert.match(bad.missing.reason, /niveles/);
+  assert.deepEqual(calls.map((c) => c.tool).sort(), ['empezar_aqui', 'listar_organizaciones', 'ver_tipos_actuacion_cliente']);
+  assert.ok(calls.every((c) => /Gestión/.test(c.connector.name) && JSON.stringify(c.args) === '{}'));
+  empty = false;
+  calls.length = 0;
+  const o = (await ana.call('GET', '/api/time/incident/options')).data;
+  assert.equal(o.missing, undefined);
+  assert.equal(calls.length, 3, 'lo vacío no se guardó: se vuelve a pedir');
+  assert.deepEqual(o.options.groups, ['Nivel 1', 'Nivel 2', 'Nivel 3']);
+  assert.deepEqual(o.options.categories, ['Backup', 'Microsoft 365']);
+  assert.deepEqual(o.options.other_categories, ['Correo / Configuracion']);
+  assert.deepEqual(o.options.action_types, ['Mantenimiento', 'PV', 'Pack de Horas']);
+  assert.deepEqual(o.options.on_site, ['No presencial', 'Presencial']);
+  assert.deepEqual(o.options.priorities, ['LOW', 'MEDIUM', 'HIGH']);
+  assert.deepEqual(o.options.business_areas, ['IT', 'IA']);
+  assert.deepEqual(o.options.organizations, ['Vytrus Biotech', 'ACG', 'Sin restricción']);
+  assert.deepEqual(o.options.action_types_by_client, { 'Vytrus Biotech': ['Pack de Horas'], ACG: ['PV'] });
+  calls.length = 0;
+  assert.ok((await ana.call('GET', '/api/time/incident/options')).data.cached);
+  assert.equal(calls.length, 0);
+  // Crear respeta los tipos de actuación del cliente.
+  const fields = { subject: 'Reunión IA Azure', organization: 'Vytrus Biotech', group: 'Nivel 1', category_main: 'Microsoft 365', action_type: 'PV', business_area: 'IA', priority: 'LOW' };
+  assert.match((await ana.call('POST', '/api/time/incident', { action: 'create', fields })).data.error, /Vytrus Biotech solo admite.*Pack de Horas/);
+  assert.match((await ana.call('POST', '/api/time/incident', { action: 'create', fields: { ...fields, action_type: 'Pack de Horas', business_area: 'Marketing' } })).data.error, /Área de negocio/);
+  calls.length = 0;
+  const r = await ana.call('POST', '/api/time/incident', { action: 'create', fields: { ...fields, action_type: 'Pack de Horas', category_other: 'Correo / Configuracion' } });
+  assert.equal(r.data.status, 'created');
+  assert.deepEqual(calls[0].args, { ...fields, action_type: 'Pack de Horas', category_other: 'Correo / Configuracion' });
+  clearOptionsCache();
+});

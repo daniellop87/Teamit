@@ -50,3 +50,7 @@ textarea.ah-in { resize: vertical; }
 
 .ah.compact .ah-dot { margin-top: 0; }
 .ah.compact .ah-head { align-items: center; }
+.ah-hint:empty { display: none; }
+.ah-hint { font-size: 11.5px; margin-top: 2px; }
+.ah-slot { display: block; }
+.ah-slot > .ah-in { width: 100%; }

@@ -28,6 +28,7 @@ textarea::placeholder { color: rgba(247,246,243,.5); }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 6px; }
 .chip { font: 500 12px inherit; font-family: inherit; padding: 5px 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.07); color: #E7E4DE; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip.on { background: #F7F6F3; color: #1B1A18; border-color: #F7F6F3; }
+.chip svg { vertical-align: -2px; margin-right: 2px; }
 .cards { display: flex; flex-direction: column; gap: 10px; }
 .card { background: #F7F6F3; color: #1B1A18; border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 1.5; }
 .card.answer { max-height: 340px; overflow: auto; }
@@ -143,7 +144,9 @@ const short = (t, n) => '«' + t.replace(/\s+/g, ' ').slice(0, n) + (t.length > 
 function chip(on, label, onLabel, text, toggle) {
   const b = document.createElement('button');
   b.className = 'chip' + (on ? ' on' : '');
-  b.textContent = (on ? '✓ ' + onLabel : label) + ': ' + text;
+  // La marca de «activado» es un icono vectorial, no un carácter.
+  if (on) b.insertAdjacentHTML('afterbegin', '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg> ');
+  b.append((on ? onLabel : label) + ': ' + text);
   b.onclick = () => { toggle(); renderChips(); $('q').focus(); };
   $('chips').append(b);
 }

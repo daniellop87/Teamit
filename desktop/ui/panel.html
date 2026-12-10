@@ -96,7 +96,7 @@ async function renderNow(main) {
   $('dot').className = 'dot ' + (counts.urgent ? 'urgent' : counts.waiting ? 'attention' : running.length ? 'working' : '');
 
   if (!items.length && !running.length) {
-    main.append(el('<div class="calm"><div class="ring">✓</div><div>Nada te espera. El equipo te avisará si hace falta.</div></div>'));
+    main.append(el('<div class="calm"><div class="ring"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg></div><div>Nada te espera. El equipo te avisará si hace falta.</div></div>'));
     return;
   }
   for (const sec of SECTIONS) {

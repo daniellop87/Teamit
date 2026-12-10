@@ -69,3 +69,16 @@ test('lo que se enseña sin Tauri (show_quiet) se esconde también sin Tauri: la
   const loop = main.slice(main.indexOf('let mut edge'), main.indexOf('fn edge_tick('));
   assert.match(loop, /placed\.take\(\)[^\n]*hide_quiet/, 'la tira se esconde con hide_quiet');
 });
+
+test('los avisos usan iconos vectoriales: ni emojis ni letras sueltas como símbolo', () => {
+  const dir = fileURLToPath(new URL('../desktop/ui/', import.meta.url));
+  const EMOJI = /[ℹ✅❌❗❓✓✔⚠\u{1F300}-\u{1FAFF}]/u;
+  const files = ['inbox.js', 'panel.html', 'hud.html', 'ahora.js', 'strip.html', 'app/views/bandeja.js', 'app/views/hoy.js'];
+  for (const f of files) {
+    const code = readFileSync(join(dir, f), 'utf8').split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+    assert.doesNotMatch(code, EMOJI, f);
+  }
+  const inbox = readFileSync(join(dir, 'inbox.js'), 'utf8');
+  assert.match(inbox, /urgent: \['Urgente', 'alert'\]/);
+  assert.match(inbox, /info: \['Para tu información', 'info'\]/);
+});

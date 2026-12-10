@@ -183,51 +183,93 @@ export function setNow(db, user, body = {}, { now = Date.now() } = {}) {
 /* ---------- incidencias: actualizar la que hay o crear una (solo con Gestión) ---------- */
 
 /** Campos de crear_ticket de Gestión. Los cinco primeros se piden siempre (sin ellos la incidencia no se puede resolver bien). */
-const CREATE_FIELDS = ['subject', 'organization', 'group', 'category_main', 'action_type', 'on_site', 'business_area', 'priority', 'description'];
+const CREATE_FIELDS = ['subject', 'organization', 'group', 'category_main', 'category_other', 'action_type', 'on_site', 'business_area', 'priority', 'description'];
 const REQUIRED = { subject: 'Asunto', organization: 'Cliente', group: 'Nivel', category_main: 'Categoría', action_type: 'Tipo de actuación' };
-const OPTION_KEYS = { organization: 'organizations', group: 'groups', category_main: 'categories', action_type: 'action_types', on_site: 'on_site', business_area: 'business_areas' };
+const OPTION_KEYS = {
+  organization: 'organizations', group: 'groups', category_main: 'categories', category_other: 'other_categories', action_type: 'action_types',
+  on_site: 'on_site', business_area: 'business_areas', priority: 'priorities',
+};
+const OPTION_LABELS = { category_other: 'Otras categorías', on_site: 'Presencial', business_area: 'Área de negocio', priority: 'Prioridad' };
 
 const optionsCache = new Map(); // conector → { at, options } (los desplegables de Gestión cambian poco)
 const OPTIONS_TTL = 6 * 60 * 60_000;
+const READ_RAW = 'responde solo «OK».';
 
-const READ_OPTIONS = 'responde SOLO con un objeto JSON, sin texto alrededor, con estas claves y los valores copiados LITERALMENTE de la respuesta '
-  + '(sin inventar ni cambiar ninguno; lista vacía si no aparece): {"organizations": [nombres exactos de clientes], "groups": [grupos o niveles de incidencia], '
-  + '"categories": [categorías], "action_types": [tipos de actuación], "on_site": [valores de presencial], "business_areas": [áreas de negocio]}';
+const emptyOptions = () => ({ organizations: [], groups: [], categories: [], other_categories: [], action_types: [], on_site: [], business_areas: [], priorities: [], action_types_by_client: {} });
 
-/** Saca listas de valores de una respuesta (JSON o texto con JSON dentro), busque donde busque las claves. */
-export function parseOptions(text) {
-  let obj = null;
+/** El JSON de una respuesta (entera, o el primer objeto que haya dentro del texto). */
+function jsonOf(text) {
   const s = String(text ?? '');
-  for (const cand of [s, s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1)]) { try { obj = JSON.parse(cand); break; } catch { /* siguiente */ } }
-  const out = { organizations: [], groups: [], categories: [], action_types: [], on_site: [], business_areas: [] };
-  if (!obj || typeof obj !== 'object') return out;
+  for (const cand of [s, s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1)]) { try { const o = JSON.parse(cand); if (o && typeof o === 'object') return o; } catch { /* siguiente */ } }
+  return null;
+}
+
+/**
+ * Saca las listas de valores de una o varias respuestas de Gestión (empezar_aqui, listar_organizaciones…), busque donde
+ * busque las claves. Lo que no aparece queda vacío: nunca se inventa un valor.
+ */
+export function parseOptions(...texts) {
+  const out = emptyOptions();
   const PAT = {
-    organizations: /^(organizations?|organizaciones|clientes?|clients?)$/i, groups: /^(groups?|grupos?|niveles?|nivel)$/i, categories: /^(categories|categorias|categorías|category_main|categoria_principal)$/i,
-    action_types: /^(action_types?|tipos?_?de_?actuaci[oó]n|tipos_actuacion|actuaciones)$/i, on_site: /^(on_site|presencial(es)?)$/i, business_areas: /^(business_areas?|areas?(_de)?_?negocio|áreas_de_negocio)$/i,
+    organizations: /^(organizations?|organizaciones|clientes?|clients?)$/i,
+    groups: /^(groups?|grupos?|niveles?|nivel)$/i,
+    categories: /^(categories|categorias|categorías|category_main|categoria_principal|categoría_principal)$/i,
+    other_categories: /^(other_categories|category_other|otras_categor[ií]as)$/i,
+    action_types: /^(action_types?|tipos?_?(de_?)?actuaci[oó]n|actuaciones)$/i,
+    on_site: /^(on_site|presencial(es)?)$/i,
+    business_areas: /^(business_areas?|(horizonte_)?[aá]reas?(_de)?_?negocio)$/i,
+    priorities: /^(priorit(y|ies)|prioridad(es)?)$/i,
   };
   const val = (x) => (typeof x === 'string' ? x : x && typeof x === 'object' ? x.nombre ?? x.name ?? x.valor ?? x.value ?? x.label ?? null : null);
   const walk = (o, depth) => {
-    if (!o || typeof o !== 'object' || depth > 5) return;
+    if (!o || typeof o !== 'object' || depth > 6) return;
     for (const [k, v] of Object.entries(o)) {
       const key = Object.keys(PAT).find((p) => PAT[p].test(k));
       if (key && Array.isArray(v) && !out[key].length) out[key] = [...new Set(v.map(val).filter((x) => typeof x === 'string' && x.trim()).map((x) => clip(x, 160)))].slice(0, 3000);
       else if (v && typeof v === 'object') walk(v, depth + 1);
     }
   };
-  walk(obj, 0);
+  const objs = texts.map(jsonOf).filter(Boolean);
+  for (const o of objs) walk(o, 0);
+  out.priorities = out.priorities.filter((p) => p !== 'NONE');
+  // Tipos de actuación permitidos por cliente (ver_tipos_actuacion_cliente sin cliente): { clientes: { <id>: [tipos] } }.
+  const ids = new Map();
+  for (const o of objs) {
+    const list = o.organizaciones ?? o.organizations;
+    if (Array.isArray(list)) for (const x of list) if (x && typeof x === 'object' && x.id != null && val(x)) ids.set(String(x.id), clip(val(x), 160));
+  }
+  for (const o of objs) {
+    const byId = o.clientes ?? o.clients;
+    if (!byId || Array.isArray(byId) || typeof byId !== 'object') continue;
+    for (const [id, types] of Object.entries(byId)) {
+      const name = ids.get(String(id)) ?? (out.organizations.includes(id) ? id : null);
+      if (name && Array.isArray(types) && types.length) out.action_types_by_client[name] = types.filter((t) => typeof t === 'string').map((t) => clip(t, 160));
+    }
+  }
   return out;
 }
 
-/** Los valores válidos de los desplegables de Gestión (empezar_aqui), guardados unas horas. Nunca se inventan. */
+/**
+ * Los valores válidos de los desplegables de Gestión, guardados unas horas. Se leen de la respuesta de Gestión tal cual
+ * (empezar_aqui, listar_organizaciones y ver_tipos_actuacion_cliente, a la vez). Nunca se inventan.
+ */
 export async function incidentOptions(db, { caller, refresh = false, now = Date.now() } = {}) {
   const { target, missing } = gestionTarget(db, 'empezar_aqui');
   if (!target) return { options: null, missing };
   const hit = optionsCache.get(target.connector_id);
   if (hit && !refresh && now - hit.at < OPTIONS_TTL) return { options: hit.options, cached: true };
   const connector = db.prepare('SELECT * FROM connectors WHERE id = ?').get(target.connector_id);
-  const r = await caller({ connector, tool: 'empezar_aqui', args: {}, purpose: 'Tarea mecánica: hace falta la lista de valores válidos de Gestión para un formulario.', read: READ_OPTIONS });
-  if (!r.ok) return { options: null, missing: { reason: `Gestión no ha devuelto los valores: ${clip(r.output, 200)}`, tools: ['empezar_aqui'] } };
-  const options = parseOptions(r.output);
+  const purpose = 'Tarea mecánica: hacen falta los valores válidos de Gestión para un formulario.';
+  const ask = async (tool) => {
+    if (tool !== 'empezar_aqui' && !gestionTarget(db, tool).target) return { ok: false, output: '', skipped: true };
+    try { return await caller({ connector, tool, args: {}, purpose, read: READ_RAW }); } catch (err) { return { ok: false, output: err.message }; }
+  };
+  const [start, orgs, types] = await Promise.all([ask('empezar_aqui'), ask('listar_organizaciones'), ask('ver_tipos_actuacion_cliente')]);
+  if (!start.ok) return { options: null, missing: { reason: `Gestión no ha devuelto los valores: ${clip(start.output, 200)}`, tools: ['empezar_aqui'] } };
+  const options = parseOptions(start.output, orgs.ok ? orgs.output : '', types.ok ? types.output : '');
+  const lack = [['groups', 'niveles'], ['categories', 'categorías'], ['action_types', 'tipos de actuación'], ['organizations', 'clientes']].filter(([k]) => !options[k].length).map(([, l]) => l);
+  // Si falta algo no se guarda: la próxima vez se vuelve a pedir (antes se quedaba vacío unas horas).
+  if (lack.length) return { options, missing: { reason: `Gestión no ha devuelto ${lack.join(', ')}.${orgs.skipped && !options.organizations.length ? ' Falta «listar_organizaciones» en el conector.' : ''}`, tools: ['empezar_aqui', 'listar_organizaciones'] } };
   optionsCache.set(target.connector_id, { at: now, options });
   return { options };
 }
@@ -269,8 +311,10 @@ export async function createIncident(db, user, body = {}, { caller, now = Date.n
   const known = optionsCache.get(target.connector_id)?.options;
   if (known) {
     for (const [k, list] of Object.entries(OPTION_KEYS)) {
-      if (fields[k] && known[list]?.length && !known[list].includes(fields[k])) throw new TimeError(`«${fields[k]}» no es un valor válido de Gestión para ${REQUIRED[k] ?? k}`, 400);
+      if (fields[k] && known[list]?.length && !known[list].includes(fields[k])) throw new TimeError(`«${fields[k]}» no es un valor válido de Gestión para ${REQUIRED[k] ?? OPTION_LABELS[k] ?? k}`, 400);
     }
+    const allowed = known.action_types_by_client?.[fields.organization];
+    if (allowed?.length && fields.action_type && !allowed.includes(fields.action_type)) throw new TimeError(`${fields.organization} solo admite estos tipos de actuación: ${allowed.join(', ')}`, 400);
   }
   const connector = db.prepare('SELECT * FROM connectors WHERE id = ?').get(target.connector_id);
   let r;

@@ -381,3 +381,14 @@ test('el aviso de «sin sesión» se enciende cuando Claude Code lo dice y se ap
   noteSessionWorks();
   assert.equal(billingView({}).auth, null, 'sin haber preguntado nunca, no se inventa nada');
 });
+
+test('las herramientas usadas guardan su respuesta entera (para leer datos), no solo el resumen', () => {
+  const big = JSON.stringify({ valores_validos: { grupo: Array.from({ length: 400 }, (_, i) => `Valor ${i}`) } });
+  const l = (o) => JSON.stringify(o) + '\n';
+  const stream = l({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'u1', name: 'mcp__g__empezar_aqui', input: {} }] } })
+    + l({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'u1', content: [{ type: 'text', text: big }] }] } })
+    + l({ type: 'result', subtype: 'success', result: 'OK', total_cost_usd: 0.01 });
+  const r = parseClaudeStream(stream);
+  assert.equal(r.tool_calls[0].preview.length, 500);
+  assert.equal(r.tool_calls[0].output, big);
+});

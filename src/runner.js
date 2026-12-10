@@ -442,7 +442,7 @@ function readClaudeStream(stdout, mcp = null) {
         const known = mcp?.index?.get(c.name);
         calls.set(c.id, {
           name: c.name, connector_id: known?.connector_id ?? '', connector_name: known?.connector_name ?? c.name.split('__')[1] ?? '', tool: known?.tool ?? c.name.split('__').slice(2).join('__'),
-          write: !!known?.write, arguments: c.input ?? {}, status: 'ok', preview: '',
+          write: !!known?.write, arguments: c.input ?? {}, status: 'ok', preview: '', output: '',
         });
       }
     } else if (d.type === 'user') {
@@ -451,6 +451,7 @@ function readClaudeStream(stdout, mcp = null) {
         const call = calls.get(c.tool_use_id);
         const text = Array.isArray(c.content) ? c.content.map((x) => (x?.type === 'text' ? x.text : `[${x?.type ?? 'dato'}]`)).join('\n') : String(c.content ?? '');
         call.preview = text.slice(0, 500);
+        call.output = text.slice(0, 400_000); // la respuesta entera, para quien tenga que leer datos (no se guarda en la base)
         if (c.is_error) call.status = /permission|haven't granted|not allowed/i.test(text) ? 'denied' : 'error';
         // El sistema de destino rechazó la credencial (no es que el agente no tuviera permiso en Teamit).
         if ((c.is_error || /^\s*\[?HTTP\s*40[13]/i.test(text)) && AUTH_REJECTED.test(text)) { call.status = 'error'; call.auth_failed = true; }
@@ -474,7 +475,7 @@ export function parseClaudeStream(stdout, mcp = null) {
     throw new Error('Claude Code no devolvió un resultado');
   }
   const redact = mcp?.redact ?? ((t) => t);
-  const tool_calls = [...calls.values()].slice(0, 200).map((c) => ({ ...c, arguments: redact(JSON.stringify(c.arguments)).slice(0, 2000), preview: redact(c.preview) }));
+  const tool_calls = [...calls.values()].slice(0, 200).map((c) => ({ ...c, arguments: redact(JSON.stringify(c.arguments)).slice(0, 2000), preview: redact(c.preview), output: redact(c.output ?? '') }));
   // El tope de gasto se comprueba al acabar cada paso: si saltó con la respuesta ya escrita, la respuesta vale (ya está pagada).
   const answered = final.subtype === 'error_max_budget_usd' && final.stop_reason === 'end_turn' && lastText && !pendingTool;
   if (!answered) {
