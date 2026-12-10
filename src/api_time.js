@@ -2,6 +2,7 @@ import {
   DAY_RE, TimeError, assignBlocks, classifyUnknown, connectorCaller, dayOf, dayView, deleteRule, exportItems, forgetDay, getSettings,
   impute, ingestSamples, listRules, saveSettings, skipItems, timeTarget, undoEntry, weekOf, weekView,
 } from './timetrack.js';
+import { createIncident, incidentOptions, nowView, searchTickets, setNow, updateIncident } from './timenow.js';
 
 /**
  * /api/time/…: «Mi tiempo». Todo va por el usuario de la sesión (o el de Teamit de escritorio): no hay ninguna ruta para ver
@@ -19,12 +20,18 @@ import {
  *   GET/PUT /api/time/settings          lo que no se registra, la hora del recordatorio, las reglas aprendidas
  *   DELETE /api/time/rules/:id          olvida una regla aprendida
  *   POST   /api/time/nudge/dismiss      { kind: day|week, day }
+ *   GET    /api/time/now                lo que estás haciendo ahora (suposición, alternativas, qué hacer con la incidencia)
+ *   POST   /api/time/now                { block_ids, action: confirm|assign|personal, ticket_ref, client, label, minutes }
+ *   GET    /api/time/tickets?q=         buscar entre los tickets conocidos (un número escrito vale tal cual)
+ *   GET    /api/time/incident/options   valores válidos de Gestión para crear una incidencia (empezar_aqui)
+ *   POST   /api/time/incident           { action: create|update, ... }: solo con Gestión, tras revisarlo la persona
  */
-export async function timeApi({ db, runtime, vault, req, res, url, user, parts, h, env = process.env, caller = null }) {
+export async function timeApi({ db, runtime, vault, req, res, url, user, parts, h, env = process.env, caller = null, clock = null }) {
   const [resource, id, sub] = parts;
   if (resource !== 'time') return false;
   if (!user?.id) throw new h.HttpError(401, 'No has iniciado sesión');
-  const today = dayOf(Date.now());
+  const now = clock ? clock() : Date.now(); // los tests fijan el reloj
+  const today = dayOf(now);
   const dateParam = () => {
     const d = url.searchParams.get('date') || today;
     if (!DAY_RE.test(d)) throw new TimeError('La fecha debe ser AAAA-MM-DD', 400);
@@ -34,10 +41,24 @@ export async function timeApi({ db, runtime, vault, req, res, url, user, parts, 
   const call = caller ?? connectorCaller({ db, vault, runtime, env });
   const m = req.method;
 
-  if (id === 'samples' && m === 'POST') return send(200, ingestSamples(db, user, await h.readJson(req))), true;
+  if (id === 'samples' && m === 'POST') return send(200, ingestSamples(db, user, await h.readJson(req), { now })), true;
+  if (id === 'now' && m === 'GET') return send(200, nowView(db, user, { now })), true;
+  if (id === 'now' && m === 'POST') return send(200, setNow(db, user, await h.readJson(req), { now })), true;
+  if (id === 'tickets' && m === 'GET') return send(200, { tickets: searchTickets(db, user, url.searchParams.get('q') ?? '', { now }) }), true;
+  if (id === 'incident' && sub === 'options' && m === 'GET') return send(200, await incidentOptions(db, { caller: call, refresh: url.searchParams.get('refresh') === '1' })), true;
+  if (id === 'incident' && !sub && m === 'POST') {
+    const body = await h.readJson(req);
+    try {
+      const out = body.action === 'create' ? await createIncident(db, user, body, { caller: call, now }) : await updateIncident(db, user, body, { caller: call, now });
+      return send(200, out), true;
+    } catch (err) {
+      if (err.missing) return send(409, { error: err.message, missing: err.missing }), true;
+      throw err;
+    }
+  }
   if (id === 'day' && m === 'GET') {
     const day = dateParam();
-    const view = dayView(db, user, day);
+    const view = dayView(db, user, day, { now });
     // Lo que las reglas no saben lo intenta un modelo barato en segundo plano; se verá al volver a cargar.
     if (view.totals.unknown_min >= 2) classifyUnknown(db, runtime, user, day, { env }).catch(() => {});
     return send(200, { ...view, ...timeTarget(db), settings: { nudge_at: getSettings(db, user.id).nudge_at } }), true;

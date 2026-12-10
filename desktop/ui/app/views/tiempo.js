@@ -12,6 +12,16 @@
   const keyOf = (b) => b.ticket_ref ? 't:' + b.ticket_ref : b.client ? 'c:' + b.client : b.label ? 'l:' + b.label : '';
   const nameOf = (p) => p.ticket_ref ? '#' + p.ticket_ref + (p.ticket_title ? ' · ' + p.ticket_title : '') : p.client || p.label || 'Sin asignar' + (p.app ? ' · ' + p.app : '');
   const SOURCE = { title: 'por el título', rule: 'aprendido de ti', meeting: 'por la reunión', teamit: 'por lo que hiciste en Teamit', client: 'por el cliente', model: 'sugerido', user: 'asignado por ti' };
+  /** «Ahora» con la API de la aplicación. */
+  const ahoraApi = (method, path, body) => api(path, { method, body });
+  /** Una tarjeta con un formulario de «Ahora» (crear o actualizar incidencia) para una propuesta del día. */
+  // El modal de core.js se cierra con Escape: así se quita también su escucha del teclado.
+  const closeModal = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  function incidentCard(p, data) {
+    const box = h('div');
+    const sg = { client: p.client, subject: p.label && !/^(Teamit|Conversación):/.test(p.label) ? p.label : (p.ticket_title || p.description || '').slice(0, 160), description: p.description + '. Tiempo dedicado: ' + fmt(p.minutes) + '.', minutes: p.minutes, day: p.day, block_ids: p.block_ids };
+    return TM.modal({ title: 'Crear incidencia', wide: true, body: () => { box.append(Ahora.createForm(ahoraApi, sg, { onDone: (t) => { closeModal(); TM.toast(t, { kind: 'ok', ms: 7000 }); TM.refresh(); }, onCancel: closeModal, bare: true })); return box; }, actions: [], cancel: false });
+  }
   const STATUS = { applied: ['Imputado', 'ok'], exported: ['Exportado', 'blue'], skipped: ['No imputar', ''], failed: ['Falló', 'bad'], running: ['Imputando…', 'warn'] };
 
   /** ¿Captura? En el navegador no hay quien mire la ventana activa: el comando no existe y devuelve null. */
@@ -222,7 +232,14 @@
       const empty = !data.blocks.length ? ui.card({ body: ui.empty(day === today ? 'Aún no hay nada de hoy' : 'No hay nada de este día',
         !cap ? 'Mi tiempo se registra con Teamit de escritorio en Windows. Aquí verás lo que haya registrado.' : cap.paused ? 'El seguimiento está en pausa.' : 'Teamit irá apuntando en qué trabajas mientras usas el equipo. Vuelve en un rato.', { icon: 'clock' }) }) : null;
 
+      const nowBox = day === today ? h('div', { class: 'card tm-now' }) : null;
+      if (nowBox) Ahora.mount(nowBox, { api: ahoraApi, flush: () => inv('time_tracking', { flush: true }), onChange: () => setTimeout(() => { if (!document.querySelector('.modal-wrap')) TM.refresh(); }, 1200) });
+      const noTicket = props.filter((p) => p.suggest === 'create');
+      const noTicketCard = noTicket.length ? ui.card({ title: noTicket.length + (noTicket.length === 1 ? ' trabajo sin incidencia' : ' trabajos sin incidencia'), icon: 'flag', sub: 'Trabajo de un cliente sin ticket en Gestión. Puedes crearla con el tiempo ya puesto; nada se crea hasta que lo revises.',
+        body: h('div', { class: 'list' }, noTicket.map((p) => h('div', { class: 'li' }, h('div', { class: 'grow' }, h('div', { class: 'ellipsis', style: 'font-weight:600' }, p.client || p.label), h('div', { class: 'muted small ellipsis' }, fmt(p.minutes) + ' · ' + p.description)),
+          ui.btn('Crear', { small: true, onclick: () => incidentCard(p, data) })))) }) : null;
       root.replaceChildren(head,
+        nowBox,
         h('div', { class: 'grid g4', style: 'margin-bottom:14px' },
           ui.stat('Actividad', fmt(t.active_min), longDay(day)),
           ui.stat('Imputado', fmt(t.imputed_min)),
@@ -231,6 +248,7 @@
         missing,
         empty || ui.card({ title: 'El día', icon: 'clock', body: timeline(data.blocks) }),
         props.length ? h('div', null, ui.section('Para imputar', h('div', { class: 'row', style: 'gap:8px' }, exp, all), 'Redondeado a 15 minutos. Cambia lo que quieras antes de imputar.'), rowsEl) : data.blocks.length ? ui.notice('Todo lo de este día está revisado.', 'ok', { icon: 'check' }) : null,
+        noTicketCard,
         tiny.length ? h('div', { class: 'muted small', style: 'margin:6px 2px 14px' }, tiny.length + (tiny.length === 1 ? ' rato suelto' : ' ratos sueltos') + ' de menos de 5 minutos no se proponen (' + tiny.map(nameOf).slice(0, 4).join(', ') + (tiny.length > 4 ? '…' : '') + ').') : null,
         doneEl);
       ctx.poll(() => { if (!root.querySelector('input:focus') && !document.querySelector('.modal-wrap, .menu')) TM.refresh(); }, 120000);
@@ -244,6 +262,8 @@
     try { d = await api('time/day?date=' + dayOf(Date.now())); } catch { return null; }
     const t = d.totals;
     if (!t.active_min && !t.imputed_min) return null;
+    const nowLine = h('div', { class: 'tm-nowline', onclick: (e) => e.stopPropagation() });
+    Ahora.mount(nowLine, { api: ahoraApi, compact: true });
     const pct = t.active_min ? Math.min(100, Math.round((t.handled_min / t.active_min) * 100)) : 0;
     return ui.card({ title: 'Tiempo de hoy', icon: 'clock', onclick: () => TM.go('tiempo'),
       right: t.pending_min >= 15 ? ui.btn('Revisar', { small: true, onclick: (e) => { e.stopPropagation(); TM.go('tiempo'); } }) : null,
@@ -252,6 +272,7 @@
           h('div', null, h('div', { class: 'muted small' }, 'Actividad'), h('div', { class: 'big' }, fmt(t.active_min))),
           h('div', null, h('div', { class: 'muted small' }, 'Sin imputar'), h('div', { class: 'big', style: t.pending_min >= 30 ? 'color:var(--warn)' : null }, fmt(t.pending_min)))),
         h('div', { class: 'tw-bar' }, h('span', { class: 'done', style: 'width:' + pct + '%' })),
+        nowLine,
         h('div', { class: 'muted small' }, 'Solo lo ves tú.')) });
   };
 })();

@@ -26,6 +26,9 @@ import { parseBlock } from './protocol.js';
 
 export class TimeError extends RunError {}
 
+/** Lo que la persona marca como «Nada / personal»: no cuenta ni se propone imputar. */
+export const PERSONAL = 'Personal';
+
 export const SAMPLE_MS = 15_000;
 export const GAP_MS = 2 * 60_000;
 export const IDLE_MS = 5 * 60_000;
@@ -33,7 +36,7 @@ export const RETENTION_DAYS = 30;
 export const ENTRY_RETENTION_DAYS = 90;
 export const ROUND_MIN = 15;
 export const MIN_MINUTES = 5; // menos de esto es un rato suelto: no se propone imputarlo
-const DAY_MS = 86_400_000;
+export const DAY_MS = 86_400_000;
 const MAX_SAMPLES = 1000;
 
 /** Lo que no se registra nunca, salvo que la persona lo cambie: gestores de contraseñas y bancos. */
@@ -63,7 +66,7 @@ export function weekOf(day) {
   const back = (d.getDay() + 6) % 7;
   return Array.from({ length: 7 }, (_, i) => dayOf(new Date(d.getFullYear(), d.getMonth(), d.getDate() - back + i).getTime()));
 }
-const hhmm = (ms) => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+export const hhmm = (ms) => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 
 /* ---------- títulos ---------- */
 
@@ -116,7 +119,7 @@ export function ticketFromTitle(title) {
 }
 
 /** Un título sin el número de ticket ni el nombre del programa o la web: lo que se ha hecho, en pocas palabras. */
-function topicOf(title) {
+export function topicOf(title) {
   const t = cleanTitle(title)
     .replace(/\b(?:ticket|tique|incidencia|inc|caso|tkt|tarea)\s*(?:n[ºo°.]?\s*)?[#:]?\s*\d{3,8}\b/gi, '')
     .replace(/#\s?\d{3,8}\b/g, '')
@@ -487,40 +490,45 @@ export function roundMinutes(min) {
   return Math.max(ROUND_MIN, Math.round(min / ROUND_MIN) * ROUND_MIN);
 }
 
-const groupKey = (b) => (b.ticket_ref ? `t:${b.ticket_ref}` : b.client ? `c:${fold(b.client)}` : b.label ? `l:${fold(b.label)}` : `u:${b.app}`);
+export const groupKey = (b) => (b.ticket_ref ? `t:${b.ticket_ref}` : b.client ? `c:${fold(b.client)}` : b.label ? `l:${fold(b.label)}` : `u:${b.app}`);
 
 /** Propuestas de imputación a partir de los bloques sin imputar: una por ticket (o cliente, o sin asignar por programa). */
 export function proposals(blocks, day) {
   const groups = new Map();
   for (const b of blocks) {
-    if (b.entry_id) continue;
+    if (b.entry_id || b.label === PERSONAL) continue;
     const k = groupKey(b);
-    const g = groups.get(k) ?? { key: k, day, ticket_ref: b.ticket_ref, ticket_title: '', client: '', label: b.label, app: b.ticket_ref || b.client || b.label ? '' : b.app, blocks: [], ms: 0, sources: new Set() };
+    const g = groups.get(k) ?? { key: k, day, ticket_ref: b.ticket_ref, ticket_title: '', client: '', label: b.label, app: b.ticket_ref || b.client || b.label ? '' : b.app, blocks: [], ms: 0, extra: 0, sources: new Set() };
     if (!g.ticket_title && b.ticket_title) g.ticket_title = b.ticket_title;
     if (!g.client && b.client) g.client = b.client;
     g.blocks.push(b);
     g.ms += Math.max(0, b.ended_at - b.started_at);
+    g.extra += Number(b.extra_min) || 0;
     if (b.match_source) g.sources.add(b.match_source);
     groups.set(k, g);
   }
   return [...groups.values()].map((g) => {
-    const raw = minutesOf(g.ms);
+    const real = minutesOf(g.ms);
+    const raw = Math.max(0, real + g.extra); // lo medido más lo que la persona dijo que llevaba
     const started = Math.min(...g.blocks.map((b) => b.started_at));
     const ended = Math.max(...g.blocks.map((b) => b.ended_at));
     return {
       key: g.key, day, ticket_ref: g.ticket_ref, ticket_title: g.ticket_title, client: g.client, label: g.label, app: g.app,
-      minutes_raw: Math.round(raw * 10) / 10, minutes: roundMinutes(raw), tiny: raw < MIN_MINUTES,
+      minutes_raw: Math.round(real * 10) / 10, extra_min: Math.round(g.extra), minutes: roundMinutes(raw), tiny: raw < MIN_MINUTES,
       started_at: started, ended_at: ended, contiguous: ended - started - g.ms <= ROUND_MIN * 60_000,
       block_ids: g.blocks.map((b) => b.id), description: describe(g.blocks), sources: [...g.sources],
       imputable: !!g.ticket_ref,
+      // Trabajo de un cliente (o que la persona dijo qué era) sin incidencia: se puede proponer crearla.
+      suggest: !g.ticket_ref && (g.client || (g.label && g.sources.has('user'))) && raw >= ROUND_MIN ? 'create' : null,
     };
   }).sort((a, b) => Number(b.imputable) - Number(a.imputable) || b.minutes_raw - a.minutes_raw);
 }
 
 const publicBlock = (b) => ({
   id: b.id, started_at: b.started_at, ended_at: b.ended_at, app: b.app, title: b.title, ticket_ref: b.ticket_ref, ticket_title: b.ticket_title,
-  client: b.client, label: b.label, match_source: b.match_source, entry_id: b.entry_id ?? null,
+  client: b.client, label: b.label, match_source: b.match_source, entry_id: b.entry_id ?? null, extra_min: Number(b.extra_min) || 0,
 });
+export { publicBlock };
 const publicEntry = (e) => ({
   id: e.id, day: e.day, ticket_ref: e.ticket_ref, ticket_title: e.ticket_title, client: e.client, minutes: e.minutes, description: e.description,
   status: e.status, connector_name: e.connector_name, tool: e.tool, error: e.error, created_at: e.created_at, decided_at: e.decided_at,
@@ -537,6 +545,7 @@ export function dayView(db, user, day, { now = Date.now(), rematchFirst = true }
   const sum = (xs) => xs.reduce((a, b) => a + Math.max(0, b.ended_at - b.started_at), 0);
   const active = sum(blocks);
   const done = sum(blocks.filter((b) => b.entry_id));
+  const personal = sum(blocks.filter((b) => !b.entry_id && b.label === PERSONAL));
   const pendingProps = props.filter((p) => !p.tiny);
   return {
     day, from, to,
@@ -547,10 +556,12 @@ export function dayView(db, user, day, { now = Date.now(), rematchFirst = true }
       active_min: Math.round(minutesOf(active)),
       imputed_min: entries.filter((e) => e.status === 'applied' || e.status === 'exported').reduce((a, e) => a + e.minutes, 0),
       handled_min: Math.round(minutesOf(done)),
-      pending_min: Math.round(minutesOf(active - done)),
+      pending_min: Math.round(minutesOf(active - done - personal)),
+      personal_min: Math.round(minutesOf(personal)),
       pending_tasks: pendingProps.filter((p) => p.imputable).length,
       pending_groups: pendingProps.length,
       unknown_min: Math.round(minutesOf(sum(blocks.filter((b) => !b.entry_id && !b.ticket_ref && !b.client && !b.label)))),
+      no_ticket: pendingProps.filter((p) => p.suggest === 'create').length,
     },
     last_at: blocks.length ? blocks.at(-1).ended_at : null,
   };
@@ -580,22 +591,9 @@ export const TIME_TOOLS = [
  * «Usar» o «Pedir aprobación»: el clic en «Imputar» es la aprobación. Si está en «No usar», se dice cuál activar.
  */
 export function timeTarget(db) {
-  const off = [];
-  if (!mcpEnabled()) return { target: null, missing: { reason: 'Las integraciones están desactivadas en este servidor.', tools: TIME_TOOLS.map((t) => t.tool) } };
-  const conns = availableConnectors(db, 'general').filter((c) => c.type === 'mcp');
-  for (const spec of TIME_TOOLS) {
-    for (const c of conns) {
-      const row = db.prepare('SELECT * FROM connectors WHERE id = ?').get(c.id);
-      if (!row?.enabled) continue;
-      const m = mcpOf(row);
-      if (!spec.match.test(`${row.name} ${m.slug ?? ''} ${m.server ?? ''}`)) continue;
-      const tool = toolsOf(db, row.id).find((t) => t.name === spec.tool);
-      if (!tool) continue;
-      if (!isNative(row) && !isPinned(row)) { off.push(`${row.name}: su comando cambió desde la última revisión`); continue; }
-      if (tool.policy === 'off') { off.push(`«${spec.tool}» de ${row.name} está en «No usar»`); continue; }
-      return { target: { connector_id: row.id, connector_name: row.name, tool: spec.tool, system: spec.system, native: isNative(row) }, missing: null };
-    }
-  }
+  const { target, off, disabled } = findTool(db, TIME_TOOLS);
+  if (target) return { target, missing: null };
+  if (disabled) return { target: null, missing: { reason: 'Las integraciones están desactivadas en este servidor.', tools: TIME_TOOLS.map((t) => t.tool) } };
   return {
     target: null,
     missing: {
@@ -607,6 +605,40 @@ export function timeTarget(db) {
   };
 }
 
+/**
+ * Una herramienta de Gestión BandIT (crear_ticket, comentar_ticket, empezar_aqui…). Las incidencias solo se crean y se
+ * actualizan con Gestión: nunca con NinjaOne ni con otro conector.
+ */
+export function gestionTarget(db, tool) {
+  const { target, off, disabled } = findTool(db, [{ tool, system: 'Gestión', match: /gesti/i }]);
+  if (target) return { target, missing: null };
+  const reason = disabled ? 'Las integraciones están desactivadas en este servidor.'
+    : off.length ? `Gestión BandIT tiene «${tool}», pero no se puede usar: ${off.join('; ')}. Actívala en Integraciones.`
+      : `Hace falta el conector Gestión BandIT activo con la herramienta «${tool}».`;
+  return { target: null, missing: { reason, tools: [tool] } };
+}
+
+/** El primer conector activo y revisado que tiene una de estas herramientas (en orden), o por qué no se puede usar. */
+function findTool(db, specs) {
+  const off = [];
+  if (!mcpEnabled()) return { target: null, off, disabled: true };
+  const conns = availableConnectors(db, 'general').filter((c) => c.type === 'mcp');
+  for (const spec of specs) {
+    for (const c of conns) {
+      const row = db.prepare('SELECT * FROM connectors WHERE id = ?').get(c.id);
+      if (!row?.enabled) continue;
+      const m = mcpOf(row);
+      if (!spec.match.test(`${row.name} ${m.slug ?? ''} ${m.server ?? ''}`)) continue;
+      const tool = toolsOf(db, row.id).find((t) => t.name === spec.tool);
+      if (!tool) continue;
+      if (!isNative(row) && !isPinned(row)) { off.push(`${row.name}: su comando cambió desde la última revisión`); continue; }
+      if (tool.policy === 'off') { off.push(`«${spec.tool}» de ${row.name} está en «No usar»`); continue; }
+      return { target: { connector_id: row.id, connector_name: row.name, tool: spec.tool, system: spec.system, native: isNative(row) }, off };
+    }
+  }
+  return { target: null, off };
+}
+
 const sameArgs = (a, b) => JSON.stringify(Object.keys(a ?? {}).sort().map((k) => [k, a[k]])) === JSON.stringify(Object.keys(b ?? {}).sort().map((k) => [k, b[k]]));
 
 /**
@@ -616,7 +648,7 @@ const sameArgs = (a, b) => JSON.stringify(Object.keys(a ?? {}).sort().map((k) =>
  * Devuelve { ok, output, args } (args: los que se usaron de verdad).
  */
 export function connectorCaller({ db, vault = null, runtime = null, env = process.env }) {
-  return async ({ connector, tool, args }) => {
+  return async ({ connector, tool, args, purpose = null, read = null }) => {
     if (isNative(connector)) {
       if (!runtime?.nativeMcp?.()) throw new TimeError('Los conectores de tu cuenta de Claude no se pueden usar desde este servidor (los agentes van en contenedor)', 409);
       const m = mcpOf(connector);
@@ -630,21 +662,21 @@ export function connectorCaller({ db, vault = null, runtime = null, env = proces
       const agent = db.prepare("SELECT * FROM agents WHERE id = 'it-manager'").get() ?? { id: 'it-manager', name: 'IT Manager', system_prompt: '' };
       let calls = [];
       const text = [
-        'Tarea mecánica: la persona ya ha decidido imputar este tiempo y ha pulsado «Imputar».',
+        purpose ?? 'Tarea mecánica: la persona ya ha decidido imputar este tiempo y ha pulsado «Imputar».',
         `Llama UNA sola vez a la herramienta ${full} con EXACTAMENTE estos argumentos, sin cambiar, quitar ni añadir nada:`,
         JSON.stringify(args),
-        'No llames a ninguna otra herramienta. Después responde solo «OK» o el error que haya devuelto.',
+        read ? `No llames a ninguna otra herramienta. Después ${read}` : 'No llames a ninguna otra herramienta. Después responde solo «OK» o el error que haya devuelto.',
       ].join('\n');
-      const out = await callAgent({ db, runtime, agent, text, runId: `imputar-${randomUUID()}`, maxUsd: 0.1, model: env.TEAMIT_TIME_MODEL ?? 'haiku', mcp, env, record: (u) => { calls = u.tool_calls ?? []; } });
+      const out = await callAgent({ db, runtime, agent, text, runId: `imputar-${randomUUID()}`, maxUsd: read ? 0.3 : 0.1, model: env.TEAMIT_TIME_MODEL ?? 'haiku', mcp, env, record: (u) => { calls = u.tool_calls ?? []; } });
       const call = calls.find((c) => c.tool === tool || c.name === full);
       if (!call) return { ok: false, output: clip(out, 300) || 'El conector no llegó a usarse', args: null };
       const used = typeof call.arguments === 'string' ? json(call.arguments, {}) : call.arguments ?? {};
-      return { ok: call.status === 'ok', output: clip(call.preview, 2000), args: used, exact: sameArgs(used, args) };
+      return { ok: call.status === 'ok', output: read ? String(out ?? '').slice(0, 200_000) : clip(call.preview, 2000), args: used, exact: sameArgs(used, args) };
     }
     const pool = createMcpPool({ db, vault, projectId: 'general', mode: 'act' });
     try {
       const r = await pool.call(connector, tool, args);
-      return { ok: !r.isError, output: clip(r.text, 2000), args, exact: true };
+      return { ok: !r.isError, output: read ? String(r.text ?? '').slice(0, 200_000) : clip(r.text, 2000), args, exact: true };
     } finally {
       await pool.closeAll();
     }
@@ -703,11 +735,11 @@ function spanOf(db, user, ids) {
  * vuelven a estar pendientes y los demás siguen. Queda en el registro de auditoría (sin títulos de ventanas).
  * No hay herramienta para borrar una imputación: no se puede deshacer desde Teamit (se dice en la pantalla).
  */
-export async function impute(db, user, body, { caller, now = Date.now() } = {}) {
+export async function impute(db, user, body, { caller, now = Date.now(), target: forced = null } = {}) {
   const items = validItems(body);
   for (const it of items) if (!REF_RE.test(it.ticket_ref)) throw new TimeError('Cada imputación necesita el número de su ticket', 400);
   for (const it of items) spanOf(db, user, it.block_ids); // solo su propio tiempo (si no, «no encontrado»)
-  const { target, missing } = timeTarget(db);
+  const { target, missing } = forced ? { target: forced, missing: null } : timeTarget(db);
   if (!target) throw Object.assign(new TimeError(missing.reason, 409), { missing });
   const connector = db.prepare('SELECT * FROM connectors WHERE id = ?').get(target.connector_id);
   const spec = TIME_TOOLS.find((t) => t.tool === target.tool);

@@ -43,6 +43,7 @@ CREATE TABLE time_blocks (
   -- de dónde sale la asignación: '' (sin saber), title (número en el título), rule (lo aprendido), meeting, teamit,
   -- client (nombre de cliente en el título), model (lo propuso el modelo) o user (lo dijo la persona)
   match_source TEXT   NOT NULL DEFAULT '',
+  extra_min    REAL   NOT NULL DEFAULT 0,          -- «llevo más (o menos) de lo medido»: se suma al proponer la imputación
   entry_id     TEXT   REFERENCES time_entries (id) ON DELETE SET NULL,
   created_at   BIGINT NOT NULL
 );

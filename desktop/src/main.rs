@@ -35,6 +35,7 @@ const HUD_W: f64 = 760.0;
 const PANEL_W: f64 = 440.0;
 const STRIP_W: f64 = 340.0;
 const HAND_W: f64 = 420.0;
+const AHORA_W: f64 = 360.0; // «Ahora»: confirmar o corregir lo que estás haciendo, encima de la tira
 const HAND_MAX: usize = 6; // lo que sube de una vez; el resto queda contado en la tira
 
 #[derive(Default)]
@@ -64,6 +65,8 @@ struct Shared {
     tracking: AtomicBool,                     // Mi tiempo: mirar la ventana activa («Pausar seguimiento» lo apaga)
     track_last: Mutex<Option<u64>>,           // la última muestra que se tomó (ms desde 1970)
     track_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>, // «Pausar seguimiento» en el menú de la bandeja
+    track_buf: Mutex<Vec<Value>>,             // muestras aún sin mandar a Teamit
+    ahora_hidden_at: Mutex<Option<Instant>>,
 }
 
 fn base_url() -> String {
@@ -591,7 +594,7 @@ fn create_windows(app: &AppHandle) -> tauri::Result<()> {
     // Sin sombra ni cristal de Windows: la página dibuja su propio panel redondeado (Windows 11 no respeta el tono del cristal).
     for (label, page, w, h) in [
         ("hud", "hud.html", HUD_W, 120.0), ("panel", "panel.html", PANEL_W, 700.0), ("strip", "strip.html", STRIP_W, 36.0),
-        ("hand", "hand.html", HAND_W, 200.0), ("edge", "edge.html", 800.0, 14.0),
+        ("hand", "hand.html", HAND_W, 200.0), ("edge", "edge.html", 800.0, 14.0), ("ahora", "ahora.html", AHORA_W, 420.0),
     ] {
         let win = surface(app, label, page, w, h)?;
         let _ = win.set_shadow(false);
@@ -698,6 +701,30 @@ fn toggle_panel(app: &AppHandle) {
     let _ = w.eval("window.panelOpen && window.panelOpen()");
 }
 
+/// «Ahora»: una ventanita encima de la tira (o encima de la barra de tareas, a la izquierda) para confirmar o corregir lo que
+/// estás haciendo. Solo se abre con tu clic; se va en cuanto pasas a otra cosa.
+fn toggle_ahora(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("ahora") else { return };
+    if w.is_visible().unwrap_or(false) { return hide(app, "ahora"); }
+    if app.state::<Shared>().ahora_hidden_at.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_millis(350)) { return; }
+    place_ahora(app);
+    let _ = w.show();
+    let _ = w.set_focus();
+    let _ = w.eval("window.ahoraOpen && window.ahoraOpen()");
+}
+
+fn place_ahora(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("ahora") else { return };
+    let Some((mx, my, _mw, mh, sc)) = monitor_rect(&w) else { return };
+    let h = w.outer_size().map(|s| s.height as i32).unwrap_or((420.0 * sc) as i32);
+    let strip = app.get_webview_window("strip").filter(|s| s.is_visible().unwrap_or(false));
+    let (x, bottom) = match strip.and_then(|s| s.outer_position().ok()) {
+        Some(p) => (p.x, p.y),
+        None => (mx + (12.0 * sc) as i32, my + mh as i32 - (48.0 * sc) as i32),
+    };
+    let _ = w.set_position(PhysicalPosition::new(x.max(mx), (bottom - h - (8.0 * sc) as i32).max(my)));
+}
+
 fn hide(app: &AppHandle, label: &str) {
     if let Some(w) = app.get_webview_window(label) {
         let _ = w.hide();
@@ -706,6 +733,7 @@ fn hide(app: &AppHandle, label: &str) {
     }
     if label == "hud" { set_hud(app, None) }
     if label == "panel" { *app.state::<Shared>().panel_hidden_at.lock().unwrap() = Some(Instant::now()); }
+    if label == "ahora" { *app.state::<Shared>().ahora_hidden_at.lock().unwrap() = Some(Instant::now()); }
 }
 
 fn set_hud(app: &AppHandle, s: Option<&str>) {
@@ -891,7 +919,7 @@ fn voice_status(app: AppHandle) -> Value {
 /* ---------- Mi tiempo ---------- */
 
 const TRACK_EVERY: Duration = Duration::from_secs(15);
-const TRACK_FLUSH: Duration = Duration::from_secs(120);
+const TRACK_FLUSH: Duration = Duration::from_secs(30); // «Ahora» en la tira va como mucho medio minuto por detrás
 const TRACK_KEEP: usize = 2880; // si Teamit no responde, se guardan hasta 12 horas de muestras y se mandan al volver
 
 fn now_ms() -> u64 {
@@ -913,7 +941,6 @@ fn load_ignore(base: &str, token: &str) -> Option<Vec<String>> {
 /// Cada 15 s, la ventana activa; cada 2 minutos (o en cuanto vuelva la conexión), el lote a Teamit. En pausa no se mira nada.
 fn track_loop(app: AppHandle) {
     std::thread::spawn(move || {
-        let mut buf: Vec<Value> = Vec::new();
         let mut last_flush = Instant::now();
         let mut ignore: Option<Vec<String>> = None;
         let mut ignore_at = Instant::now();
@@ -933,23 +960,29 @@ fn track_loop(app: AppHandle) {
                 let hide = ignore.as_ref().map_or(true, |l| private(&exe, &title, l));
                 let sample = if hide && !locked { json!({ "at": at, "private": true, "idle_ms": idle }) }
                     else { json!({ "at": at, "app": exe, "title": title, "idle_ms": idle, "locked": locked }) };
-                buf.push(sample);
+                app.state::<Shared>().track_buf.lock().unwrap().push(sample);
                 *app.state::<Shared>().track_last.lock().unwrap() = Some(at);
             }
-            if !buf.is_empty() && (last_flush.elapsed() >= TRACK_FLUSH || !on) {
-                // En trozos de 400 (lo acumulado sin conexión puede ser mucho), por orden.
-                while !buf.is_empty() {
-                    let n = buf.len().min(400);
-                    let body = json!({ "samples": &buf[..n], "interval_ms": TRACK_EVERY.as_millis() as u64 });
-                    let (status, _) = http(&base, &token, "POST", "/api/time/samples", Some(&body));
-                    // Lo que Teamit rechaza por mal formado no se reintenta; sin conexión o sin sesión, se guarda para después.
-                    if status == 200 || ((400..500).contains(&status) && status != 401 && status != 429) { buf.drain(..n); } else { break; }
-                }
-                if buf.len() > TRACK_KEEP { let extra = buf.len() - TRACK_KEEP; buf.drain(..extra); }
+            if last_flush.elapsed() >= TRACK_FLUSH || !on {
+                flush_samples(&app, &base, &token);
                 last_flush = Instant::now();
             }
         }
     });
+}
+
+/// Manda a Teamit las muestras pendientes, en trozos de 400 y por orden. Si no llegan, se quedan para la próxima vez.
+fn flush_samples(app: &AppHandle, base: &str, token: &str) {
+    let s = app.state::<Shared>();
+    let mut buf = s.track_buf.lock().unwrap();
+    while !buf.is_empty() {
+        let n = buf.len().min(400);
+        let body = json!({ "samples": &buf[..n], "interval_ms": TRACK_EVERY.as_millis() as u64 });
+        let (status, _) = http(base, token, "POST", "/api/time/samples", Some(&body));
+        // Lo que Teamit rechaza por mal formado no se reintenta; sin conexión o sin sesión, se guarda para después.
+        if status == 200 || ((400..500).contains(&status) && status != 401 && status != 429) { buf.drain(..n); } else { break; }
+    }
+    if buf.len() > TRACK_KEEP { let extra = buf.len() - TRACK_KEEP; buf.drain(..extra); }
 }
 
 fn set_tracking(app: &AppHandle, on: bool) {
@@ -961,8 +994,10 @@ fn set_tracking(app: &AppHandle, on: bool) {
 
 /// Mi tiempo: { available, paused, last_at }. Con `paused`, primero lo cambia («Pausar seguimiento»).
 #[tauri::command]
-fn time_tracking(app: AppHandle, paused: Option<bool>) -> Value {
+fn time_tracking(app: AppHandle, paused: Option<bool>, flush: Option<bool>) -> Value {
     if let Some(p) = paused { set_tracking(&app, !p); }
+    // Antes de enseñar «Ahora»: que Teamit tenga ya lo último.
+    if flush == Some(true) { let (base, token) = creds(&app); flush_samples(&app, &base, &token); }
     let s = app.state::<Shared>();
     let last = *s.track_last.lock().unwrap();
     json!({ "available": cfg!(windows), "paused": !s.tracking.load(Ordering::Relaxed), "last_at": last })
@@ -994,10 +1029,11 @@ fn hide_window(app: AppHandle, label: String) {
 #[tauri::command]
 fn fit(app: AppHandle, label: String, height: f64) {
     if let Some(w) = app.get_webview_window(&label) {
-        let width = match label.as_str() { "hud" => HUD_W, "hand" => HAND_W, _ => PANEL_W };
+        let width = match label.as_str() { "hud" => HUD_W, "hand" => HAND_W, "ahora" => AHORA_W, _ => PANEL_W };
         let _ = w.set_size(LogicalSize::new(width, height.clamp(60.0, 900.0)));
     }
     if label == "hand" { place_hand(&app); }
+    if label == "ahora" { place_ahora(&app); }
 }
 
 /// Lo que la mano tiene que enseñarte, con todos sus datos, y cuántas cosas te esperan en total.
@@ -1080,6 +1116,7 @@ fn show_surface(app: AppHandle, name: String) {
         "hud" => toggle_hud(&app),
         "panel" => toggle_panel(&app),
         "hand" => show_all(&app),
+        "ahora" => toggle_ahora(&app),
         _ => {}
     }
 }
@@ -1171,6 +1208,8 @@ fn main() {
             tracking: AtomicBool::new(pref("seguimiento", true)),
             track_last: Mutex::new(None),
             track_item: Mutex::new(None),
+            track_buf: Mutex::new(Vec::new()),
+            ahora_hidden_at: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             api, hud_state, hide_window, fit, hud_context, strip_info, show_surface, open_teamit,
@@ -1189,7 +1228,7 @@ fn main() {
             // La barra y el panel se van solos en cuanto pasas a otra cosa; la mano se queda, pero devuelve el teclado.
             if let WindowEvent::Focused(false) = ev {
                 let l = win.label();
-                if l == "hud" || l == "panel" { hide(win.app_handle(), l) }
+                if l == "hud" || l == "panel" || l == "ahora" { hide(win.app_handle(), l) }
                 #[cfg(windows)]
                 if l == "hand" { if let Ok(h) = win.hwnd() { win::activatable(h.0 as _, false); } }
             }

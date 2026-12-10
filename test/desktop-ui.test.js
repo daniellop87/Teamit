@@ -59,7 +59,7 @@ test('el programa: cada comando que usan las pantallas está declarado y permiti
     for (const m of read(f).matchAll(/\binv(?:oke)?\(\s*'([a-z_]+)'/g)) used.add(m[1]);
   }
   for (const c of used) assert.ok(declared.has(c), `las pantallas usan «${c}» pero el programa no lo declara`);
-  for (const w of ['hud', 'panel', 'strip', 'hand', 'edge', 'main']) assert.ok(caps.windows.includes(w), `la ventana ${w} no tiene permisos`);
+  for (const w of ['hud', 'panel', 'strip', 'hand', 'edge', 'ahora', 'main']) assert.ok(caps.windows.includes(w), `la ventana ${w} no tiene permisos`);
 });
 
 test('lo que se enseña sin Tauri (show_quiet) se esconde también sin Tauri: la luz roja y la tira no se quedan a la vista', () => {

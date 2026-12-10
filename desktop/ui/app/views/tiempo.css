@@ -31,3 +31,7 @@
 .tw-bar .pend { background: var(--warn); opacity: .55; }
 
 .tm-switch .seg { flex-wrap: nowrap; white-space: nowrap; }
+
+/* «Ahora» arriba de Mi tiempo y en la tarjeta de Hoy. */
+.tm-now { margin-bottom: 14px; padding: 14px 16px; }
+.tm-nowline { padding-top: 8px; border-top: 1px solid var(--line); cursor: default; }

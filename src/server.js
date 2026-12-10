@@ -134,7 +134,7 @@ export function createApp({
   // Laboratorio: en las pruebas se puede sustituir el cliente de Proxmox y el sondeo del certificado.
   lab = {},
   // Mi tiempo: en las pruebas se sustituye la llamada al conector que imputa (nunca se llama a uno de verdad).
-  timeCaller = null,
+  timeCaller = null, timeClock = null,
 }) {
   // `bus` reparte los avisos de cambio a los paneles abiertos (flujo /api/stream); `worker` es la cola de ejecuciones.
   const events = bus ?? new EventEmitter();
@@ -339,7 +339,7 @@ export function createApp({
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await inboxApi({ db, req, res, user, parts, h: helpers, access, worker: jobs })) return undefined;
       // Mi tiempo: solo los datos de quien pregunta (ni siquiera un administrador ve los de otra persona).
-      if (await timeApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, caller: timeCaller })) return undefined;
+      if (await timeApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, caller: timeCaller, clock: timeClock })) return undefined;
       if (await undoApi({ db, req, res, user, parts, h: helpers, worker: jobs })) return undefined;
       if (await labApi({ db, vault, vms, labTests, worker: jobs, req, res, user, parts, h: helpers, access, ...lab })) return undefined;
       if (await vmsApi({ db, vault, vms, req, res, url, user, parts, h: helpers, access })) return undefined;
