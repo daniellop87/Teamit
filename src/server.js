@@ -17,6 +17,7 @@ import { makeAccess, targetOf } from './access.js';
 import { approvalsApi } from './api_approvals.js';
 import { inboxApi } from './inbox.js';
 import { timeApi } from './api_time.js';
+import { setTimeDeps } from './timeassist.js';
 import { autonomyFields } from './autonomy.js';
 import { recordUndo, undoApi } from './undo.js';
 import { vaultApi } from './api_vault.js';
@@ -137,6 +138,8 @@ export function createApp({
   timeCaller = null, timeClock = null,
 }) {
   // `bus` reparte los avisos de cambio a los paneles abiertos (flujo /api/stream); `worker` es la cola de ejecuciones.
+  // Lo que el chat imputa («sí» a «¿Lo imputo?») usa el mismo conector y el mismo reloj que «Mi tiempo» (en las pruebas, simulados).
+  if (timeCaller || timeClock) setTimeDeps({ caller: timeCaller, clock: timeClock });
   const events = bus ?? new EventEmitter();
   events.setMaxListeners(0);
   const jobs = worker ?? createWorker(db, runtime, { fetch: fetchImpl, bus: events, concurrency, vault, vms });

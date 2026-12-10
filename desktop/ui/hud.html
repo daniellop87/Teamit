@@ -427,7 +427,32 @@ function render(data) {
   return { ...answer, ask: mine ? mine.body : null };
 }
 
+// Imputar tiempo: «Imputar» (el clic es la aprobación), «Ver en calendario» o «Descartar» (borra el borrador).
+function timeCard(a) {
+  const p = a.payload || {};
+  const items = Array.isArray(p.items) ? p.items : [];
+  const d = card('<div class="label">Imputar tiempo<span class="tag">' + (p.ready ? 'Necesita tu toque' : 'Falta el ticket') + '</span></div>' +
+    '<ul>' + items.slice(0, 5).map((t) => '<li>' + esc(t.text || '') + (t.description ? ' · <span class="muted">' + esc(t.description.slice(0, 80)) + '</span>' : '') + '</li>').join('') + '</ul>');
+  const w = document.createElement('div'); w.className = 'btns';
+  const ok = document.createElement('button'); ok.className = 'b primary'; ok.textContent = 'Imputar'; ok.disabled = !p.ready;
+  const cal = document.createElement('button'); cal.className = 'b'; cal.textContent = 'Ver en calendario';
+  const no = document.createElement('button'); no.className = 'b'; no.textContent = 'Descartar';
+  cal.onclick = () => inv('open_teamit', { path: '#/tiempo/calendario/' + (p.day || '') });
+  const act = async (verb) => {
+    ok.disabled = no.disabled = true;
+    try {
+      const r = await api('/api/chat/actions/' + a.id + '/' + verb, { method: 'POST', body: {} });
+      const res = (r && r.result && r.result.results) || [];
+      const bad = res.filter((x) => x.status !== 'applied');
+      w.innerHTML = '<span class="muted">' + (verb === 'dismiss' ? 'Descartado. No se ha imputado nada.' : bad.length ? esc('No se pudo: ' + (r.error || bad.map((x) => x.error).join('; '))) : 'Imputado.') + '</span>';
+    } catch (e) { ok.disabled = !p.ready; no.disabled = false; w.querySelector('.err')?.remove(); const s = document.createElement('span'); s.className = 'muted err'; s.textContent = e.message; w.append(s); }
+  };
+  ok.onclick = () => act('apply'); no.onclick = () => act('dismiss');
+  w.append(ok, cal, no); d.append(w);
+}
+
 function actionCard(a) {
+  if (a.kind === 'time_impute') return timeCard(a);
   const what = a.kind === 'create_tickets' ? 'Encargar al equipo' : a.kind === 'start_review' ? 'Lanzar una evaluación' : 'Acción propuesta';
   const items = Array.isArray(a.payload && a.payload.tickets) ? a.payload.tickets : [];
   const d = card('<div class="label">' + esc(what) + '<span class="tag">Necesita tu toque</span></div><div><b>' + esc(a.title) + '</b></div>' +

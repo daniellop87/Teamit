@@ -22,7 +22,7 @@
     const sg = { client: p.client, subject: p.label && !/^(Teamit|Conversación):/.test(p.label) ? p.label : (p.ticket_title || p.description || '').slice(0, 160), description: p.description + '. Tiempo dedicado: ' + fmt(p.minutes) + '.', minutes: p.minutes, day: p.day, block_ids: p.block_ids };
     return TM.modal({ title: 'Crear incidencia', wide: true, body: () => { box.append(Ahora.createForm(ahoraApi, sg, { onDone: (t) => { closeModal(); TM.toast(t, { kind: 'ok', ms: 7000 }); TM.refresh(); }, onCancel: closeModal, bare: true })); return box; }, actions: [], cancel: false });
   }
-  const STATUS = { applied: ['Imputado', 'ok'], exported: ['Exportado', 'blue'], skipped: ['No imputar', ''], failed: ['Falló', 'bad'], running: ['Imputando…', 'warn'] };
+  const STATUS = { applied: ['Imputado', 'ok'], exported: ['Exportado', 'blue'], skipped: ['No imputar', ''], failed: ['Falló', 'bad'], running: ['Imputando…', 'warn'], draft: ['Borrador', 'warn'] };
 
   /** ¿Captura? En el navegador no hay quien mire la ventana activa: el comando no existe y devuelve null. */
   async function capture() { try { return await inv('time_tracking'); } catch { return null; } }
@@ -177,14 +177,23 @@
     title: 'Mi tiempo', icon: 'clock', group: 'Trabajo', order: 8, wide: true,
     async render(root, param, ctx) {
       const today = dayOf(Date.now());
-      const week = param === 'semana' || (param || '').startsWith('semana/');
+      // Calendario (semana o mes) y «Mis imputaciones»: en calendario.js, con la misma cabecera.
+      const calTab = /^(calendario|mes|imputaciones)(\/|$)/.exec(param || '');
+      if (calTab) {
+        const tab = calTab[1] === 'imputaciones' ? 'imputaciones' : 'calendario';
+        const tabs = ui.chips([{ id: 'hoy', label: 'Hoy' }, { id: 'ayer', label: 'Ayer' }, { id: 'semana', label: 'Semana' }, { id: 'calendario', label: 'Calendario' }, { id: 'imputaciones', label: 'Mis imputaciones' }], tab, (id) => TM.go('tiempo', id === 'hoy' ? null : id));
+        const sub = h('span', null, icon('lock', 13), ' Solo lo ves tú. Lo de Gestión es una copia de lo que has imputado; no se escribe nada sin tu clic en «Imputar».');
+        const head = ui.head('Mi tiempo', sub, h('div', { class: 'row tm-switch', style: 'gap:8px' }, tabs, ui.iconBtn('gear', { title: 'Ajustes', onclick: () => settingsModal(today) })));
+        return TM.timeCalendar(root, head, param, ctx);
+      }
+      const week =param === 'semana' || (param || '').startsWith('semana/');
       const day = param === 'ayer' ? shift(today, -1) : DAY_RE.test(param || '') ? param : week && DAY_RE.test((param || '').slice(7)) ? param.slice(7) : today;
       const [cap, data] = await Promise.all([capture(), api((week ? 'time/week?date=' : 'time/day?date=') + day)]);
 
       const mode = week ? 'semana' : day === today ? 'hoy' : day === shift(today, -1) ? 'ayer' : 'otro';
       const switcher = h('div', { class: 'row tm-switch', style: 'gap:6px' },
         ui.iconBtn('back', { title: 'Anterior', onclick: () => TM.go('tiempo', (week ? 'semana/' : '') + shift(day, week ? -7 : -1)) }),
-        ui.chips([{ id: 'hoy', label: 'Hoy' }, { id: 'ayer', label: 'Ayer' }, { id: 'semana', label: 'Semana' }], mode, (id) => TM.go('tiempo', id === 'hoy' ? null : id)),
+        ui.chips([{ id: 'hoy', label: 'Hoy' }, { id: 'ayer', label: 'Ayer' }, { id: 'semana', label: 'Semana' }, { id: 'calendario', label: 'Calendario' }, { id: 'imputaciones', label: 'Mis imputaciones' }], mode, (id) => TM.go('tiempo', id === 'hoy' ? null : id)),
         ui.iconBtn('chev', { title: 'Siguiente', onclick: () => { const n = shift(day, week ? 7 : 1); if (n <= today) TM.go('tiempo', (week ? 'semana/' : '') + n); } }));
       // El seguimiento: solo Teamit de escritorio mira la ventana activa.
       const status = !cap ? ui.badge('Solo en Teamit de escritorio', '', { title: 'En el navegador no se registra nada; aquí ves lo que registró el escritorio.' })
@@ -266,7 +275,9 @@
     Ahora.mount(nowLine, { api: ahoraApi, compact: true });
     const pct = t.active_min ? Math.min(100, Math.round((t.handled_min / t.active_min) * 100)) : 0;
     return ui.card({ title: 'Tiempo de hoy', icon: 'clock', onclick: () => TM.go('tiempo'),
-      right: t.pending_min >= 15 ? ui.btn('Revisar', { small: true, onclick: (e) => { e.stopPropagation(); TM.go('tiempo'); } }) : null,
+      right: h('div', { class: 'row', style: 'gap:6px' },
+        ui.btn('Calendario', { small: true, ghost: true, icon: 'calendar', onclick: (e) => { e.stopPropagation(); TM.go('tiempo', 'calendario'); } }),
+        t.pending_min >= 15 ? ui.btn('Revisar', { small: true, onclick: (e) => { e.stopPropagation(); TM.go('tiempo'); } }) : null),
       body: h('div', { class: 'col', style: 'gap:8px' },
         h('div', { class: 'row', style: 'gap:18px' },
           h('div', null, h('div', { class: 'muted small' }, 'Actividad'), h('div', { class: 'big' }, fmt(t.active_min))),

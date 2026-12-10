@@ -14,6 +14,7 @@ import { parsePolicy } from './vm-policy.js';
 import { startTickets } from './dispatch.js';
 import { DEPARTMENTS, createAgent, validateAgent } from './agents.js';
 import { changeSentence, forWhom } from './change_glance.js';
+import { applyTimeAction, chatTimeTurn, discardTimeAction } from './timeassist.js';
 
 export const MANAGER_ID = 'it-manager';
 export const MAX_MESSAGE = 8000;
@@ -608,7 +609,7 @@ function startTurn(db, runtime, conversationId, text, env, vault, opts = {}) {
   const turn = { turnId: randomUUID(), raw: '', text: '', activity: 'Pensando…', startedAt: now, controller: new AbortController(), stop: null, tools: new Map() };
   turns.set(conversationId, turn);
   touchLive(conversationId);
-  runTurn(db, runtime, conversationId, opts.context ? `${opts.context}\n\n${text}` : text, env, vault, { proposeOnly: !!opts.proposeOnly, turn })
+  runTurn(db, runtime, conversationId, opts.context ? `${opts.context}\n\n${text}` : text, env, vault, { proposeOnly: !!opts.proposeOnly, turn, raw: opts.context ? '' : text })
     .catch((err) => console.error(err))
     .finally(() => {
       activeTurns.delete(conversationId);
@@ -649,7 +650,7 @@ async function runQuery({ db, pool, catalog, conversationId, turnId, round, q, n
   return `[${n}] ${conn?.name ?? q.connector} › ${q.tool}(${JSON.stringify(q.arguments).slice(0, 300)})\n${status === 'ok' ? text : `NO SE PUDO: ${error}`}`;
 }
 
-async function runTurn(db, runtime, conversationId, message, env, vault, { proposeOnly = false, turn = null } = {}) {
+async function runTurn(db, runtime, conversationId, message, env, vault, { proposeOnly = false, turn = null, raw = '' } = {}) {
   const conv = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(conversationId);
   // Sin `turn` (llamada directa, p. ej. en pruebas) se trabaja igual, solo que nadie lo ve en directo ni lo puede parar.
   turn ??= { turnId: randomUUID(), raw: '', text: '', activity: '', startedAt: Date.now(), controller: new AbortController(), stop: null, tools: new Map() };
@@ -696,6 +697,18 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
   let pool = null;
   let native = null;
   try {
+    // Apuntar tiempo («apunta 45 min al 18615…») o confirmarlo («sí»): lo prepara «Mi tiempo» y se propone «Imputar»; nada se
+    // imputa sin el clic o el «sí» de la persona. Lo demás sigue al IT Manager.
+    if (!proposeOnly && raw) {
+      show({ activity: 'Pensando…' });
+      const timed = await Promise.race([stopped, chatTimeTurn({ db, runtime, env, vault, conv, text: raw }).catch(() => null)]);
+      if (signal.aborted) throw abortError(signal);
+      if (timed) {
+        turn.text = timed.body;
+        finish(timed.body, false, timed.actions);
+        return;
+      }
+    }
     const manager = db.prepare('SELECT * FROM agents WHERE id = ? AND retired_at IS NULL').get(MANAGER_ID);
     if (!manager) throw new Error('No hay IT Manager en el equipo');
     // El último mensaje de la persona ya está guardado: el historial es lo anterior.
@@ -923,6 +936,12 @@ export async function applyAction(db, runtime, actionId, user, access, env = pro
   }
   const payload = JSON.parse(action.payload);
 
+  // Imputar tiempo propuesto en el chat: solo lo de quien habla (sus borradores), con su clic como aprobación.
+  if (action.kind === 'time_impute') {
+    await applyTimeAction(db, action, user, { runtime, env, vault });
+    return publicAction(db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId));
+  }
+
   if (action.kind === 'connector_call') {
     if (payload.connector_id === ACCESS_ID) await applyAccess(db, vault, action, conv, payload, user, access);
     else await applyConnectorCall(db, vault, action, conv, payload, user, access);
@@ -962,6 +981,11 @@ export function dismissAction(db, actionId, user) {
   if (!action || !canUseConversation(conv, user)) throw new ChatError('Acción no encontrada', 404);
   if (action.status !== 'proposed') throw new ChatError('Esta acción ya está decidida', 409);
   db.prepare("UPDATE chat_actions SET status = 'dismissed', decided_at = ?, decided_by = ? WHERE id = ?").run(Date.now(), user.username, actionId);
+  if (action.kind === 'time_impute') {
+    // Sus borradores se van con ella (no hay nada que deshacer en Gestión: no se imputó).
+    discardTimeAction(db, action, user);
+    return publicAction(db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId));
+  }
   recordUndo(db, { user, kind: 'chat_dismiss', entityId: actionId, title: action.title, projectId: conv.project_id ?? null });
   return publicAction(db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId));
 }
