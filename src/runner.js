@@ -98,10 +98,14 @@ async function mockStream(text, ctx) {
 export function killTree(child, { platform = process.platform } = {}) {
   if (!child?.pid || child.exitCode !== null) return;
   if (platform === 'win32') {
+    const direct = () => { if (child.exitCode === null) { try { child.kill(); } catch { /* ya había terminado */ } } };
     try {
       const k = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-      k.on('error', () => { try { child.kill(); } catch { /* ya había terminado */ } });
-    } catch { try { child.kill(); } catch { /* ya había terminado */ } }
+      k.on('error', direct);
+      // Si taskkill no pudo (o tarda mucho con el equipo cargado), al menos se cierra el proceso principal.
+      k.on('close', (code) => { if (code !== 0) direct(); });
+      setTimeout(direct, 5000).unref();
+    } catch { direct(); }
     return;
   }
   try { child.kill('SIGTERM'); } catch { /* ya había terminado */ }

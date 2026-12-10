@@ -45,11 +45,13 @@ before(async () => {
   ana = await login('ana');
   ben = await login('ben');
 });
-after(() => {
+after(async () => {
   server.worker?.shutdown(100); server.closeAllConnections(); server.close();
   for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   resetBilling();
-  rmSync(tmp, { recursive: true, force: true });
+  // En Windows, un proceso recién cerrado con taskkill tarda un poco en soltar su carpeta de trabajo.
+  for (let i = 0; i < 100 && liveClaudeCount() > 0; i++) await sleep(30);
+  try { rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 }); } catch { /* carpeta temporal: no es parte de la prueba */ }
 });
 
 async function login(username) {
@@ -93,7 +95,7 @@ async function follow(id, until, ms = 15_000) {
 }
 const pids = () => (existsSync(join(pidsDir, 'pids.txt')) ? readFileSync(join(pidsDir, 'pids.txt'), 'utf8').trim().split('\n').map((l) => l.split(' ')) : []);
 const alive = (pid) => { try { process.kill(Number(pid), 0); return true; } catch { return false; } };
-async function gone(pid, ms = 8000) {
+async function gone(pid, ms = 20000) { // con toda la batería de pruebas a la vez, taskkill puede tardar
   const end = Date.now() + ms;
   while (Date.now() < end) { if (!alive(pid)) return true; await sleep(50); }
   return false;
