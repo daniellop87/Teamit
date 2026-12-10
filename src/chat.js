@@ -19,6 +19,7 @@ import { applyChatAssignment, parseAssignAction, peopleContextLines } from './pe
 import { connectorCaller } from './timetrack.js';
 import { estimateTokens, isTooLong, pickConnectors, rankConnectors, toolBudget, toolSearchOn } from './toolbudget.js';
 import { ContextError, KEEP_RECENT, RECENT_CHARS, RECENT_MESSAGES, clearContext, compactConversation, contextView, costView, historyLine, listMarkers, modelHistory, needsCompaction, saveContext, setModel } from './chat_context.js';
+import { chatReminder } from './reminders.js';
 
 export const MANAGER_ID = 'it-manager';
 export const MAX_MESSAGE = 8000;
@@ -650,6 +651,9 @@ export function sendMessage(db, runtime, conversationId, body, env = process.env
     resumeQueue(db, runtime, conversationId, env, vault);
     return { queued: item };
   }
+  // «Recuérdame…»: se apunta en Recordatorios sin pasar por el modelo y se confirma aquí mismo (ver reminders.js).
+  const reminder = opts.context ? null : chatReminder(db, conv, text);
+  if (reminder) { touchLive(conversationId); return { queued: null, reminder }; }
   if (activeTurns.size >= MAX_CONCURRENT_TURNS) {
     throw new ChatError('Hay demasiadas conversaciones respondiéndose a la vez; inténtalo en unos segundos', 429);
   }

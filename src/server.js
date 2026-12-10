@@ -19,6 +19,7 @@ import { inboxApi } from './inbox.js';
 import { timeApi } from './api_time.js';
 import { setTimeDeps } from './timeassist.js';
 import { peopleApi } from './api_people.js';
+import { remindersApi } from './api_reminders.js';
 import { autonomyFields } from './autonomy.js';
 import { recordUndo, undoApi } from './undo.js';
 import { vaultApi } from './api_vault.js';
@@ -140,6 +141,8 @@ export function createApp({
   timeCaller = null, timeClock = null,
   // «Conectar Microsoft 365»: en las pruebas se sustituye la espera entre reintentos (nunca se llama a Microsoft de verdad).
   connectOptions = {},
+  // Recordatorios: en las pruebas se sustituyen las herramientas que lee el detector (nunca un conector de verdad).
+  reminderTools = null,
 }) {
   // `bus` reparte los avisos de cambio a los paneles abiertos (flujo /api/stream); `worker` es la cola de ejecuciones.
   // Lo que el chat imputa («sí» a «¿Lo imputo?») usa el mismo conector y el mismo reloj que «Mi tiempo» (en las pruebas, simulados).
@@ -353,6 +356,8 @@ export function createApp({
       if (await timeApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, caller: timeCaller, clock: timeClock })) return undefined;
       // Equipo humano: mismo llamador de conectores de la cuenta que «Mi tiempo» (simulado en las pruebas).
       if (await peopleApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, caller: timeCaller })) return undefined;
+      // Recordatorios: solo los de quien pregunta.
+      if (await remindersApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, tools: reminderTools })) return undefined;
       if (await undoApi({ db, req, res, user, parts, h: helpers, worker: jobs })) return undefined;
       if (await labApi({ db, vault, vms, labTests, worker: jobs, req, res, user, parts, h: helpers, access, ...lab })) return undefined;
       if (await vmsApi({ db, vault, vms, req, res, url, user, parts, h: helpers, access })) return undefined;
