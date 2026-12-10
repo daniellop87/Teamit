@@ -28,12 +28,16 @@ html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
 @keyframes bin { from { transform: scale(.6); opacity: 0 } }
 .badge.on ~ .ask .k { display: none; }
 .txt:empty { display: none; }
+/* Mi tiempo: un punto pequeño y discreto; hueco si el seguimiento está en pausa. */
+.track { width: 5px; height: 5px; border-radius: 50%; flex: none; background: var(--mute); opacity: .75; }
+.track.paused { background: transparent; box-shadow: inset 0 0 0 1.2px var(--mute); }
+.track[hidden] { display: none; }
 .k { margin-left: auto; flex: none; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--line); }
 </style>
 </head>
 <body>
 <div class="strip">
-  <div class="state" id="state"><span class="dot" id="dot"></span><span class="txt" id="txt">Teamit</span></div>
+  <div class="state" id="state"><span class="dot" id="dot"></span><span class="txt" id="txt">Teamit</span><span class="track" id="track" hidden></span></div>
   <div class="badge" id="badge"><span class="n" id="n">0</span><span id="bl">te espera</span></div>
   <div class="ask" id="ask" title="Pide algo al IT Manager (Ctrl+Espacio)">
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"></circle><path d="m20 20-4-4"></path></svg>
@@ -68,7 +72,11 @@ async function tick() {
     $('n').textContent = n;
     $('bl').textContent = c.urgent && c.urgent === n ? (n === 1 ? 'urgente' : 'urgentes') : c.questions ? (c.questions === 1 ? 'pregunta' : 'preguntas') : n === 1 ? 'te espera' : 'te esperan';
     badge.title = 'Lo que te espera' + (s.quiet ? ' (No molestar: solo sube lo urgente)' : '') + '. Clic para verlo.';
-    $('state').title = 'Teamit · ' + s.label + (s.detail ? ' · ' + s.detail : '') + '\nClic: misiones (Ctrl+Mayús+Espacio)';
+    const tr = $('track');
+    tr.hidden = !s.tracking || s.tracking === 'off';
+    tr.classList.toggle('paused', s.tracking === 'paused');
+    const time = s.tracking === 'on' ? '\nMi tiempo: seguimiento activo (solo lo ves tú)' : s.tracking === 'paused' ? '\nMi tiempo: seguimiento en pausa' : '';
+    $('state').title = 'Teamit · ' + s.label + (s.detail ? ' · ' + s.detail : '') + time + '\nClic: misiones (Ctrl+Mayús+Espacio)';
   } catch { /* la siguiente vuelta lo intenta otra vez */ }
 }
 $('state').onclick = () => inv('show_surface', { name: 'panel' });

@@ -5,6 +5,8 @@
 // - Panel de misiones (clic en el punto o Ctrl+Mayús+Espacio): qué te espera y qué está en marcha.
 // - La mano: cuando el equipo necesita algo de ti (una pregunta, un permiso, un aviso), una cápsula sube desde la tira sin
 //   quitarte el foco; lo urgente además enciende una luz sobre la barra de tareas. «No molestar» deja pasar solo lo urgente.
+// - Mi tiempo: cada 15 s mira qué ventana tienes delante (programa y título, nada más: ni capturas, ni teclas, ni el
+//   contenido de las páginas) y si estás usando el equipo; lo manda a Teamit por lotes. «Pausar seguimiento» lo para.
 // - Voz: dicta con el micrófono de la barra o con Ctrl+Alt+Espacio; con «Oye Teamit» encendido, basta con decirlo.
 // - La aplicación: una ventana propia (ui/app.html) con todo lo de Teamit, rediseñada para el escritorio. Es la única
 //   ventana de Teamit: Teamit.exe la pide con «--abrir[=<pantalla>]» (si ya hay una copia en marcha, se le pasa a ella).
@@ -59,6 +61,9 @@ struct Shared {
     dictating: AtomicBool,     // dictando ahora: la escucha de la palabra suelta el micrófono
     wake_reset: AtomicBool,    // la escucha se cortó sola: hay que volver a empezar
     voice_error: Mutex<String>,
+    tracking: AtomicBool,                     // Mi tiempo: mirar la ventana activa («Pausar seguimiento» lo apaga)
+    track_last: Mutex<Option<u64>>,           // la última muestra que se tomó (ms desde 1970)
+    track_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>, // «Pausar seguimiento» en el menú de la bandeja
 }
 
 fn base_url() -> String {
@@ -313,6 +318,44 @@ mod win {
             let mut buf = [0u16; 512];
             let n = GetWindowTextW(h, buf.as_mut_ptr(), 512);
             String::from_utf16_lossy(&buf[..n.max(0) as usize]).trim().to_string()
+        }
+    }
+
+    /// Mi tiempo: el programa y el título de la ventana que tienes delante, cuánto hace que no tocas el teclado ni el ratón
+    /// (ms) y si la pantalla está bloqueada. Solo eso: ni capturas, ni teclas, ni lo que hay dentro de la ventana.
+    pub fn activity() -> (String, String, u32, bool) {
+        use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop, SwitchDesktop, DESKTOP_SWITCHDESKTOP};
+        use windows_sys::Win32::System::SystemInformation::GetTickCount;
+        use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+        unsafe {
+            let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+            let idle = if GetLastInputInfo(&mut li) != 0 { GetTickCount().wrapping_sub(li.dwTime) } else { 0 };
+            // Con la pantalla bloqueada, el escritorio de entrada no es el nuestro: no se puede abrir o no se puede cambiar a él.
+            let desk = OpenInputDesktop(0, 0, DESKTOP_SWITCHDESKTOP);
+            let locked = desk.is_null() || { let no = SwitchDesktop(desk) == 0; CloseDesktop(desk); no };
+            let h = GetForegroundWindow();
+            if locked || h.is_null() || matches!(class_of(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
+                return (String::new(), String::new(), idle, locked);
+            }
+            let mut buf = [0u16; 512];
+            let n = GetWindowTextW(h, buf.as_mut_ptr(), 512);
+            let title = String::from_utf16_lossy(&buf[..n.max(0) as usize]).trim().to_string();
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, &mut pid);
+            let mut app = String::new();
+            let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if !p.is_null() {
+                let mut path = [0u16; 520];
+                let mut size = path.len() as u32;
+                if QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut size) != 0 {
+                    let full = String::from_utf16_lossy(&path[..size as usize]);
+                    app = full.rsplit(['\\', '/']).next().unwrap_or("").to_string();
+                }
+                CloseHandle(p);
+            }
+            (app, title, idle, false)
         }
     }
 
@@ -845,6 +888,86 @@ fn voice_status(app: AppHandle) -> Value {
     json!({ "wake": s.wake_on.load(Ordering::Relaxed), "error": s.voice_error.lock().unwrap().clone() })
 }
 
+/* ---------- Mi tiempo ---------- */
+
+const TRACK_EVERY: Duration = Duration::from_secs(15);
+const TRACK_FLUSH: Duration = Duration::from_secs(120);
+const TRACK_KEEP: usize = 2880; // si Teamit no responde, se guardan hasta 12 horas de muestras y se mandan al volver
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Lo que no se registra nunca (lista de cada persona en «Mi tiempo»): se mira aquí mismo, antes de guardar nada.
+fn private(app: &str, title: &str, ignore: &[String]) -> bool {
+    let hay = format!("{} {}", app.to_lowercase(), title.to_lowercase());
+    ignore.iter().any(|p| !p.is_empty() && hay.contains(p.as_str()))
+}
+
+fn load_ignore(base: &str, token: &str) -> Option<Vec<String>> {
+    let (status, v) = http(base, token, "GET", "/api/time/settings", None);
+    if status != 200 { return None; }
+    Some(v["ignore"].as_array()?.iter().filter_map(|x| x.as_str().map(|s| s.to_lowercase())).collect())
+}
+
+/// Cada 15 s, la ventana activa; cada 2 minutos (o en cuanto vuelva la conexión), el lote a Teamit. En pausa no se mira nada.
+fn track_loop(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut buf: Vec<Value> = Vec::new();
+        let mut last_flush = Instant::now();
+        let mut ignore: Option<Vec<String>> = None;
+        let mut ignore_at = Instant::now();
+        loop {
+            std::thread::sleep(TRACK_EVERY);
+            let (base, token) = creds(&app);
+            if ignore.is_none() || ignore_at.elapsed() > Duration::from_secs(600) {
+                if let Some(list) = load_ignore(&base, &token) { ignore = Some(list); }
+                ignore_at = Instant::now();
+            }
+            let on = app.state::<Shared>().tracking.load(Ordering::Relaxed);
+            #[cfg(windows)]
+            if on {
+                let (exe, title, idle, locked) = win::activity();
+                let at = now_ms();
+                // Hasta saber qué no se registra, no se guarda ningún título.
+                let hide = ignore.as_ref().map_or(true, |l| private(&exe, &title, l));
+                let sample = if hide && !locked { json!({ "at": at, "private": true, "idle_ms": idle }) }
+                    else { json!({ "at": at, "app": exe, "title": title, "idle_ms": idle, "locked": locked }) };
+                buf.push(sample);
+                *app.state::<Shared>().track_last.lock().unwrap() = Some(at);
+            }
+            if !buf.is_empty() && (last_flush.elapsed() >= TRACK_FLUSH || !on) {
+                // En trozos de 400 (lo acumulado sin conexión puede ser mucho), por orden.
+                while !buf.is_empty() {
+                    let n = buf.len().min(400);
+                    let body = json!({ "samples": &buf[..n], "interval_ms": TRACK_EVERY.as_millis() as u64 });
+                    let (status, _) = http(&base, &token, "POST", "/api/time/samples", Some(&body));
+                    // Lo que Teamit rechaza por mal formado no se reintenta; sin conexión o sin sesión, se guarda para después.
+                    if status == 200 || ((400..500).contains(&status) && status != 401 && status != 429) { buf.drain(..n); } else { break; }
+                }
+                if buf.len() > TRACK_KEEP { let extra = buf.len() - TRACK_KEEP; buf.drain(..extra); }
+                last_flush = Instant::now();
+            }
+        }
+    });
+}
+
+fn set_tracking(app: &AppHandle, on: bool) {
+    let s = app.state::<Shared>();
+    s.tracking.store(on, Ordering::Relaxed);
+    save_pref("seguimiento", on);
+    if let Some(item) = s.track_item.lock().unwrap().as_ref() { let _ = item.set_checked(!on); };
+}
+
+/// Mi tiempo: { available, paused, last_at }. Con `paused`, primero lo cambia («Pausar seguimiento»).
+#[tauri::command]
+fn time_tracking(app: AppHandle, paused: Option<bool>) -> Value {
+    if let Some(p) = paused { set_tracking(&app, !p); }
+    let s = app.state::<Shared>();
+    let last = *s.track_last.lock().unwrap();
+    json!({ "available": cfg!(windows), "paused": !s.tracking.load(Ordering::Relaxed), "last_at": last })
+}
+
 /* ---------- Comandos que llaman las pantallas ---------- */
 
 #[tauri::command]
@@ -947,7 +1070,8 @@ fn strip_info(app: AppHandle) -> Value {
         (inbox["counts"].clone(), inbox["running"].as_array().map_or(0, Vec::len))
     };
     let quiet = *s.quiet.lock().unwrap();
-    json!({ "state": state, "label": label_of(&state), "detail": detail, "light": light, "counts": counts, "running": running, "quiet": quiet })
+    let tracking = if !cfg!(windows) { "off" } else if s.tracking.load(Ordering::Relaxed) { "on" } else { "paused" };
+    json!({ "state": state, "label": label_of(&state), "detail": detail, "light": light, "counts": counts, "running": running, "quiet": quiet, "tracking": tracking })
 }
 
 #[tauri::command]
@@ -1044,10 +1168,13 @@ fn main() {
             dictating: AtomicBool::new(false),
             wake_reset: AtomicBool::new(false),
             voice_error: Mutex::new(String::new()),
+            tracking: AtomicBool::new(pref("seguimiento", true)),
+            track_last: Mutex::new(None),
+            track_item: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             api, hud_state, hide_window, fit, hud_context, strip_info, show_surface, open_teamit,
-            hand_data, hand_done, hand_reveal, hand_focus, refresh_inbox, voice_listen, voice_status, voice_busy, win_ctl, open_url, save_backup
+            hand_data, hand_done, hand_reveal, hand_focus, refresh_inbox, voice_listen, voice_status, voice_busy, win_ctl, open_url, save_backup, time_tracking
         ])
         // Micrófono sin preguntar cada vez, pero solo para nuestras propias pantallas (todas cargan páginas del programa, nunca
         // webs de fuera: los enlaces se abren con Windows). Reproducir audio sin gesto, para leer las respuestas cortas.
@@ -1096,6 +1223,10 @@ fn main() {
             let m_voice = MenuItem::with_id(app, "voice", "Hablar\tCtrl+Alt+Espacio", true, None::<&str>)?;
             let wake_on = app.state::<Shared>().wake_on.load(Ordering::Relaxed);
             let m_wake = CheckMenuItem::with_id(app, "wake", "Escuchar «Oye Teamit»", cfg!(windows), wake_on, None::<&str>)?;
+            let track_paused = !app.state::<Shared>().tracking.load(Ordering::Relaxed);
+            let m_track = CheckMenuItem::with_id(app, "track", "Pausar seguimiento del tiempo", cfg!(windows), track_paused, None::<&str>)?;
+            *app.state::<Shared>().track_item.lock().unwrap() = Some(m_track.clone());
+            let m_time = MenuItem::with_id(app, "time", "Mi tiempo", true, None::<&str>)?;
             // Con Teamit.exe detrás, sus opciones (arranque, actualizaciones, registro, salir) se abren desde aquí.
             let m_quit = if supervised {
                 MenuItem::with_id(app, "options", "Más opciones de Teamit…", true, None::<&str>)?
@@ -1104,7 +1235,7 @@ fn main() {
             };
             let sep = PredefinedMenuItem::separator(app)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&m_wait, &m_hud, &m_voice, &m_panel, &m_app, &sep, &m_strip, &m_quiet, &m_wake, &sep2, &m_quit])?;
+            let menu = Menu::with_items(app, &[&m_wait, &m_hud, &m_voice, &m_panel, &m_app, &m_time, &sep, &m_strip, &m_quiet, &m_wake, &m_track, &sep2, &m_quit])?;
 
             let strip_item = m_strip.clone();
             let quiet_item = m_quiet.clone();
@@ -1147,6 +1278,8 @@ fn main() {
                         save_pref("palabra", on);
                         let _ = wake_item.set_checked(on);
                     }
+                    "track" => { let on = app.state::<Shared>().tracking.load(Ordering::Relaxed); set_tracking(app, !on); }
+                    "time" => open_app(app, "/tiempo"),
                     "quit" => app.exit(0),
                     "options" => {
                         #[cfg(windows)]
@@ -1171,6 +1304,7 @@ fn main() {
             watch_loop(handle.clone());
             stream_loop(handle.clone());
             pulse_loop(handle.clone());
+            track_loop(handle.clone());
             #[cfg(windows)]
             wake_loop(handle.clone());
             #[cfg(windows)]

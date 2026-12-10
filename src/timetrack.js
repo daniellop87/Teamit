@@ -217,7 +217,8 @@ export function mergeSamples(open, samples, { sampleMs = SAMPLE_MS, gapMs = GAP_
       close();
       continue;
     }
-    if (isIgnored(s.app, s.title, ignore)) { close(); continue; }
+    // Privado (en la lista de ignorados; el escritorio ya no manda ni el programa ni el título): no cuenta y corta el bloque.
+    if (s.private || isIgnored(s.app, s.title, ignore)) { close(); continue; }
     const app = appOf(s.app);
     const family = familyOf(s.app, s.title);
     if (cur && cur.app === app && cur.family === family && s.at - cur.ended_at <= gapMs && s.at >= cur.started_at) {
@@ -242,6 +243,7 @@ function validSamples(body, now) {
     if (!s || typeof s !== 'object') continue;
     const at = Number(s.at);
     if (!Number.isFinite(at) || at < now - 2 * DAY_MS || at > now + 5 * 60_000) continue;
+    if (s.private === true) { out.push({ at: Math.round(at), app: '', title: '', idle_ms: Math.max(0, Number(s.idle_ms) || 0), private: true }); continue; }
     out.push({ at: Math.round(at), app: clip(s.app, 100), title: clip(s.title, 300), idle_ms: Math.max(0, Number(s.idle_ms) || 0), locked: s.locked === true });
   }
   return out;
@@ -350,7 +352,7 @@ export function matchBlock(block, ctx) {
   const ref = ticketFromTitle(title);
   if (ref) {
     const t = ctx.tickets.get(ref);
-    return { ticket_ref: ref, ticket_title: t?.title ?? '', client: t?.client ?? '', label: '', match_source: 'title' };
+    return { ticket_ref: ref, ticket_title: t?.title || topicOf(title), client: t?.client ?? '', label: '', match_source: 'title' };
   }
   const ruleA = ctx.app.get(block.app);
   if (ruleA) return fromRule(ruleA);

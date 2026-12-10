@@ -41,6 +41,9 @@ TM.view('hoy', {
     if (waiting.length > 8) waitCol.append(ui.btn('Ver las ' + waiting.length, { ghost: true, onclick: () => TM.go('bandeja') }));
 
     const right = h('div', { class: 'col', style: 'gap:14px' });
+    // Mi tiempo: lo de hoy, en pequeño (solo si hay algo registrado).
+    const timeCard = TM.timeToday ? await TM.timeToday().catch(() => null) : null;
+    if (timeCard) right.append(timeCard);
     if (meetings.length) {
       right.append(ui.card({ title: 'Próximas reuniones', icon: 'calendar', body: h('div', { class: 'list' }, meetings.slice(0, 4).map((m) => h('div', { class: 'li click', onclick: () => TM.go('bandeja') },
         h('div', { class: 'meet-time' + (m.soon ? ' soon' : '') }, Inbox.until(m.starts_at)),

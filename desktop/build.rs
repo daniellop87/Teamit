@@ -21,6 +21,7 @@ fn main() {
             "win_ctl",
             "open_url",
             "save_backup",
+            "time_tracking",
         ]),
     ))
     .expect("no se pudo preparar la app de Tauri");

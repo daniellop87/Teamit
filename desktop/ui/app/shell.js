@@ -21,7 +21,7 @@
     side.append(h('div', { class: 'foot' },
       h('span', { class: 'me' }, TM.initials(me.username || '?')),
       h('div', { class: 'grow' }, h('div', { class: 'ellipsis', style: 'font-weight:600' }, me.username || 'Teamit'), h('div', { class: 'muted small' }, me.role === 'admin' ? 'Administración' : 'Miembro')),
-      ui.iconBtn('more', { title: 'Más', onclick: (e) => ui.menu(e.currentTarget, [
+      ui.iconBtn('more', { title: 'Más', onclick: async (e) => { const anchor = e.currentTarget; const track = TM.web ? null : await inv('time_tracking').catch(() => null); ui.menu(anchor, [
         { label: 'Cambiar mi contraseña', icon: 'lock', run: changePassword },
         { label: 'Voz y micrófono', icon: 'mic', run: () => voiceSettings() },
         '-',
@@ -29,8 +29,14 @@
         ...(TM.web ? [{ label: 'Cerrar sesión', icon: 'out', run: () => window.TeamitWeb.logout() }] : [
           { label: 'Barra flotante', icon: 'chat', hint: 'Ctrl+Espacio', run: () => inv('show_surface', { name: 'hud' }) },
           { label: 'Misiones', icon: 'inbox', hint: 'Ctrl+Mayús+Espacio', run: () => inv('show_surface', { name: 'panel' }) },
+          // Mi tiempo: parar y reanudar el seguimiento de la ventana activa (solo Windows).
+          ...(track && track.available ? [{ label: track.paused ? 'Reanudar seguimiento' : 'Pausar seguimiento', icon: track.paused ? 'play' : 'pause', run: async () => {
+            await inv('time_tracking', { paused: !track.paused });
+            TM.toast(track.paused ? 'Seguimiento del tiempo reanudado' : 'Seguimiento en pausa: no se registra nada', { kind: 'ok' });
+            if (TM.parse().name === 'tiempo') TM.refresh();
+          } }] : []),
         ]),
-      ]) }),
+      ]); } }),
     ));
     const { name } = TM.parse();
     document.querySelectorAll('.nav').forEach((a) => a.classList.toggle('on', a.dataset.view === name));

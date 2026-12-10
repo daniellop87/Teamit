@@ -103,6 +103,15 @@ test('lo que está en la lista de ignorados no se registra (gestores de contrase
   const ignore = ['bitwarden', 'banco'];
   const blocks = mergeSamples(null, [...run('Bitwarden.exe', 'Bitwarden', 0, 2, {}), ...run('chrome.exe', 'Banco Ejemplo - Posición global', 2, 2), ...run('code.exe', 'main.js', 4, 2)], { ignore });
   assert.deepEqual(blocks.map((b) => b.app), ['code']);
+  // El escritorio ya filtra antes de mandar: lo privado llega sin programa ni título y tampoco cuenta.
+  const mem = openDb(':memory:');
+  migrate(mem);
+  mem.prepare("INSERT INTO users (id, username, password_hash, role, created_at) VALUES ('u1', 'tec', 'x', 'member', 0)").run();
+  const priv = run('x', 'x', 0, 2).map((s) => ({ at: s.at, private: true, idle_ms: 0, app: 'KeePass.exe', title: 'Base de datos' }));
+  ingestSamples(mem, { id: 'u1' }, { samples: [...priv, ...run('code.exe', 'main.js', 2, 2)] });
+  const rows = mem.prepare('SELECT app, title FROM time_blocks').all();
+  assert.deepEqual(rows.map((r) => r.app), ['code']);
+  assert.ok(!JSON.stringify(rows).includes('KeePass'));
 });
 
 /* ---------- números de ticket ---------- */
