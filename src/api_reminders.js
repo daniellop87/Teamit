@@ -20,9 +20,9 @@ import { detectForUser, toolReader } from './reminder_detect.js';
  *   POST   /api/reminders/parse              { text } → { title, due_at, all_day, repeat, when, method: rules|model|none }
  *   GET    /api/reminders/calendar?from=&to=&person=&client=  lo pendiente en ese rango (ms o AAAA-MM-DD), con las repeticiones
  *   GET    /api/reminders/settings           qué hace Teamit con cada origen, y lo gastado hoy
- *   PUT    /api/reminders/settings           { sources: { ticket|email|connector|agent: suggest|auto|off }, waiting_days, soon_days, every_min,
+ *   PUT    /api/reminders/settings           { sources: { ticket|email|teams|connector|agent: suggest|auto|off }, waiting_days, soon_days, every_min,
  *                                              team_visits, visit_days, agenda, agenda_hour }
- *   POST   /api/reminders/detect             buscar ahora en incidencias, correo y vigilancias
+ *   POST   /api/reminders/detect             buscar ahora en incidencias, correo, Teams y vigilancias
  *   GET    /api/reminders/:id                uno
  *   PATCH  /api/reminders/:id                cambiar título, nota, fecha, repetición, importante ({ status: 'active' } lo reabre)
  *   DELETE /api/reminders/:id                borrar (lo detectado queda descartado para no volver a sugerirlo)

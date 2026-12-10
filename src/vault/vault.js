@@ -738,6 +738,24 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     },
 
     /**
+     * El token de acceso de un inicio de sesión (oauth2) para una lectura que hace el propio Teamit (no un agente): por
+     * ejemplo, Recordatorios leyendo Teams con Microsoft Graph. Lo renueva si hace falta y lo anota en el registro como
+     * «usada por Teamit». Nunca sale por la API: solo lo pide el código del servidor.
+     */
+    async bearer(id, { purpose = '', actor = 'system:teamit' } = {}) {
+      const r = row(id);
+      if (r.type !== 'oauth2') throw new VaultError('Esa credencial no es un inicio de sesión', 409);
+      if (!r.enabled) throw new VaultError(`La credencial ${r.name} esta desactivada`, 409);
+      await mint(r);
+      const cur = row(id);
+      const t = validToken(cur);
+      if (!t) throw new VaultError('No hay token de acceso: vuelve a iniciar sesión en Credenciales', 409);
+      db.prepare('UPDATE secrets SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?').run(now(), r.id);
+      audit('internal_use', { secret: cur, actor, detail: { purpose: String(purpose).slice(0, 80) } });
+      return { access_token: t.access_token, expires_at: t.expires_at, account: oauthState(cur).account ?? {} };
+    },
+
+    /**
      * Credenciales que no sirven: guardan el texto cifrado de Claude Desktop («__encrypted__:…») en vez del valor real.
      * Pasaba al importar extensiones de Claude Desktop antes de la 0.3.2. Devuelve solo los identificadores y nombres.
      */

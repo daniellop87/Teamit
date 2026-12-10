@@ -116,3 +116,5 @@
 
 @media (max-width: 760px) { .cn-perms { grid-template-columns: 1fr; } .cn-steps { grid-template-columns: 1fr; } }
 @media (max-width: 760px) { .cr-kinds { grid-template-columns: 1fr; } .cr-grid { grid-template-columns: 1fr; } .cr-search { width: 100%; } }
+/* «Volver a conectar»: lo nuevo que le falta a una conexión ya hecha (texto, sin color de fondo propio). */
+.cn-perm-new { color: var(--warn); line-height: 1.35; }

@@ -168,7 +168,12 @@
     const P = (catalog.providers || []).find((p) => p.id === (o.provider || 'microsoft'));
     if (!P) { TM.toast('Este servidor no sabe conectar ' + (o.provider || 'Microsoft 365') + ' solo', { kind: 'bad' }); return null; }
 
-    let presets = P.presets.filter((p) => p.default).map((p) => p.id);
+    // ¿Ya hay una conexión? Entonces esto es «Volver a conectar»: se parte de lo que ya tiene (los permisos se suman, nunca se
+    // quitan) y se avisa de lo que le falta, como leer los canales de Teams para Recordatorios.
+    const conn = (P.connections || []).find((c) => c.enabled) || null;
+    const stateOf = (id) => ((conn && conn.presets) || []).find((x) => x.id === id) || null;
+    const lacking = conn ? P.presets.filter((p) => { const st = stateOf(p.id); return st && st.state === 'partial'; }) : [];
+    let presets = [...new Set([...P.presets.filter((p) => p.default).map((p) => p.id), ...P.presets.filter((p) => { const st = stateOf(p.id); return st && st.state !== 'none'; }).map((p) => p.id)])];
     let write = false;
     let audience = 'single';
     let duration = 'today';
@@ -191,9 +196,11 @@
       stopTimers();
       flow = null;
       const card = (p) => {
+        const st = stateOf(p.id);
         const b = h('button', { class: 'cn-perm' + (presets.includes(p.id) ? ' on' : ''), type: 'button', 'aria-pressed': String(presets.includes(p.id)) },
           h('span', { class: 'cn-check', 'aria-hidden': 'true' }, TM.icon('check', 12)),
-          h('span', { class: 'col', style: 'gap:2px;min-width:0' }, h('b', null, p.label), h('span', { class: 'muted small' }, p.text)));
+          h('span', { class: 'col', style: 'gap:2px;min-width:0' }, h('b', null, p.label), h('span', { class: 'muted small' }, p.text),
+            st && st.state === 'partial' ? h('span', { class: 'cn-perm-new small' }, 'Nuevo: ' + (p.id === 'teams' ? 'leer los mensajes de los canales' : st.missing.join(', ')) + '. Tu conexión no lo tiene todavía.') : null));
         b.onclick = () => {
           presets = presets.includes(p.id) ? presets.filter((x) => x !== p.id) : [...presets, p.id];
           b.classList.toggle('on', presets.includes(p.id)); b.setAttribute('aria-pressed', String(presets.includes(p.id)));
@@ -204,6 +211,9 @@
       const audHint = h('div', { class: 'hint' }, aud ? aud.text : '');
       host.replaceChildren(
         q ? ui.notice(h('span', null, h('b', null, (TM.agent(q.agent_id) || {}).name || q.agent_id), ' pide «' + q.wanted + '». Al terminar se la concedemos.'), '', { icon: 'key' }) : null,
+        lacking.length ? ui.notice(h('span', null, h('b', null, '«' + conn.name + '» no tiene todo lo nuevo de ' + lacking.map((p) => p.label).join(', ') + '.'),
+          lacking.some((p) => p.id === 'teams') ? ' Para que Recordatorios lea también los canales de Teams, deja marcado Teams y pulsa «Volver a conectar». Se reutiliza la misma aplicación y no se quita ningún permiso.' : ' Déjalo marcado y pulsa «Volver a conectar». Se reutiliza la misma aplicación y no se quita ningún permiso.'), 'warn', { icon: 'refresh' })
+          : conn ? h('div', { class: 'muted small' }, 'Ya hay una conexión («' + conn.name + '»). Volver a conectar suma lo que marques; no quita ningún permiso.') : null,
         h('div', { class: 'field' }, h('label', null, 'Qué podrán hacer los agentes'), h('div', { class: 'cn-perms' }, P.presets.map(card))),
         h('div', { class: 'grid g2' },
           ui.field('Lectura o cambios', ui.chips([{ id: 'read', label: 'Solo leer' }, { id: 'write', label: 'Leer y cambiar' }], write ? 'write' : 'read', (v) => { write = v === 'write'; }), 'Los cambios solo se hacen en trabajos con un plan aprobado.'),
@@ -214,7 +224,7 @@
           h('div', { class: 'row cn-adv' },
             h('div', { class: 'muted small grow' }, '¿No tienes una cuenta de administrador, o tu organización no deja usar la aplicación de Microsoft? Registra tú la aplicación en Entra ID y pega aquí su id.'),
             ui.btn('Hacerlo a mano', { small: true, onclick: () => { manual = true; host.closest('.modal').querySelector('.mf .btn.ghost').click(); } }))));
-      setPrimary('Conectar');
+      setPrimary(conn ? 'Volver a conectar' : 'Conectar');
     }
 
     /* 2. cómo va */
@@ -312,7 +322,7 @@
 
     choose();
     const r = await TM.modal({ title: P.title, sub: 'Teamit crea la aplicación, le da los permisos y deja el conector «' + P.connector + '» listo. Tú solo inicias sesión.', wide: true, enter: false, cancelLabel: 'Cerrar', body: host,
-      actions: [{ label: 'Conectar', primary: true, run: async () => {
+      actions: [{ label: conn ? 'Volver a conectar' : 'Conectar', primary: true, run: async () => {
         if (flow && flow.status === 'done') { result = flow; return true; }
         if (flow) return false;
         if (!presets.length) throw new Error('Elige al menos una cosa que puedan hacer los agentes');

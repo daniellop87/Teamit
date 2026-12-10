@@ -233,7 +233,9 @@ export const CONNECT_PROVIDERS = [
       { id: 'directory', label: 'Leer usuarios y grupos', text: 'Quién es quién, grupos y licencias.', read: ['User.Read.All', 'Group.Read.All'], write: ['User.ReadWrite.All', 'Group.ReadWrite.All'], default: true },
       { id: 'mail', label: 'Correo', text: 'El correo de la cuenta con la que se entra.', read: ['Mail.Read'], write: ['Mail.ReadWrite', 'Mail.Send'] },
       { id: 'calendar', label: 'Calendario', text: 'Citas y disponibilidad.', read: ['Calendars.Read'], write: ['Calendars.ReadWrite'] },
-      { id: 'teams', label: 'Teams', text: 'Equipos, canales y chats.', read: ['Team.ReadBasic.All', 'Channel.ReadBasic.All', 'Chat.Read'], write: ['ChannelMessage.Send', 'Chat.ReadWrite'] },
+      // ChannelMessage.Read.All (leer los mensajes de los canales) llegó después: las conexiones de antes no lo tienen y hay
+      // que «Volver a conectar» para que Recordatorios lea los canales (los chats ya se leen con Chat.Read).
+      { id: 'teams', label: 'Teams', text: 'Equipos, canales y chats. También deja que Recordatorios lea tus mensajes (solo leer).', read: ['Team.ReadBasic.All', 'Channel.ReadBasic.All', 'Chat.Read', 'ChannelMessage.Read.All'], write: ['ChannelMessage.Send', 'Chat.ReadWrite'], added_later: ['ChannelMessage.Read.All'] },
       { id: 'files', label: 'SharePoint y OneDrive', text: 'Sitios, bibliotecas y archivos.', read: ['Sites.Read.All', 'Files.Read.All'], write: ['Sites.ReadWrite.All', 'Files.ReadWrite.All'] },
       { id: 'intune', label: 'Intune', text: 'Equipos, configuraciones y aplicaciones gestionadas.', read: ['DeviceManagementManagedDevices.Read.All', 'DeviceManagementConfiguration.Read.All', 'DeviceManagementApps.Read.All'], write: ['DeviceManagementManagedDevices.ReadWrite.All', 'DeviceManagementConfiguration.ReadWrite.All', 'DeviceManagementApps.ReadWrite.All'] },
       { id: 'audit', label: 'Auditoría', text: 'Inicios de sesión, cambios, informes y directivas (solo lectura).', read: ['AuditLog.Read.All', 'Directory.Read.All', 'Reports.Read.All', 'Policy.Read.All'], write: [] },
@@ -252,6 +254,31 @@ export function connectScopes(provider, presetIds = [], write = false) {
     for (const s of [...p.read, ...(write ? p.write : [])]) if (!out.includes(s)) out.push(s);
   }
   return out;
+}
+
+/**
+ * Los permisos que tiene de verdad una conexión ya hecha. Desde esta versión se guardan en config.scopes; en las de antes
+ * solo están los nombres de lo elegido (config.permissions), y de esos se cuentan los permisos que había entonces (sin los
+ * que se añadieron después: «added_later»).
+ */
+export function grantedScopes(provider, config = {}) {
+  if (Array.isArray(config?.scopes)) return config.scopes.map(String);
+  const labels = Array.isArray(config?.permissions) ? config.permissions : [];
+  const out = [...(provider.base_scopes ?? [])];
+  for (const p of provider.presets) {
+    if (!labels.includes(p.label)) continue;
+    for (const s of [...p.read, ...(config.write ? p.write : [])]) if (!(p.added_later ?? []).includes(s) && !out.includes(s)) out.push(s);
+  }
+  return out;
+}
+
+/** Cada grupo de permisos de una conexión: si lo tiene entero, a medias (falta algo nuevo: hay que volver a conectar) o no. */
+export function presetStatus(provider, config = {}) {
+  const have = new Set(grantedScopes(provider, config));
+  return provider.presets.map((p) => {
+    const missing = p.read.filter((s) => !have.has(s));
+    return { id: p.id, label: p.label, state: !missing.length ? 'ok' : missing.length < p.read.length ? 'partial' : 'none', missing };
+  });
 }
 
 /** Lo que necesita la pantalla para ofrecer «Conectar» (sin la parte interna del bootstrap). */
