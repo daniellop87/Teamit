@@ -482,7 +482,7 @@ fn strip_loop(app: AppHandle) {
                     }
                     win::keep_on_top(h.0 as _);
                 }
-                None => if placed.take().is_some() { let _ = w.hide(); *app.state::<Shared>().strip_at.lock().unwrap() = None; },
+                None => if placed.take().is_some() { let _ = w.hide(); if let Ok(h) = w.hwnd() { win::hide_quiet(h.0 as _); } *app.state::<Shared>().strip_at.lock().unwrap() = None; },
             }
             edge_tick(&app, &mut edge);
             if let Some(h) = app.get_webview_window("hand").filter(|h| h.is_visible().unwrap_or(false)).and_then(|h| h.hwnd().ok()) { win::keep_on_top(h.0 as _); }
@@ -512,7 +512,8 @@ fn edge_tick(app: &AppHandle, shown: &mut Option<(i32, i32, u32, u32)>) {
             }
             win::keep_on_top(h.0 as _);
         }
-        None => if shown.take().is_some() { let _ = w.hide(); },
+        // Se enseñó con show_quiet: Tauri cree que está escondida y su hide() no hace nada (la luz se quedaba encendida).
+        None => if shown.take().is_some() { let _ = w.hide(); if let Ok(h) = w.hwnd() { win::hide_quiet(h.0 as _); } },
     }
 }
 
