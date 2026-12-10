@@ -21,7 +21,7 @@ input, textarea, select { user-select: text; }
 <body>
 <div class="shell" id="shell">
   <div id="inner">
-  <div class="top"><b>¿En qué estás trabajando?</b><a id="all" title="Abrir Mi tiempo">Ver mi día ›</a></div>
+  <div class="top"><b>¿En qué estás trabajando?</b><span><a id="cal" title="Abrir el calendario de imputaciones">Calendario</a> &nbsp; <a id="all" title="Abrir Mi tiempo">Ver mi día ›</a></span></div>
   <div id="root"></div>
   <div class="priv">Teamit lo apunta para que luego imputes el tiempo con un clic. Solo lo ves tú.</div>
   </div>
@@ -45,6 +45,7 @@ new ResizeObserver(fit).observe(document.getElementById('inner'));
 const view = Ahora.mount(document.getElementById('root'), { api, flush: () => inv('time_tracking', { flush: true }) });
 window.ahoraOpen = () => view.refresh(true);
 document.getElementById('all').onclick = () => inv('open_teamit', { path: '#/tiempo' });
+document.getElementById('cal').onclick = () => inv('open_teamit', { path: '#/tiempo/calendario' });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') inv('show_surface', { name: 'ahora' }); });
 </script>
 </body>

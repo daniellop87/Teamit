@@ -18,6 +18,7 @@
     create_agent: { icon: 'users', label: 'Nuevo especialista', go: 'Dar de alta' },
     connector_call: { icon: 'plug', label: 'Cambio en un sistema', go: 'Hacer este cambio' },
     start_review: { icon: 'design', label: 'Evaluación de diseño', go: 'Evaluar con los especialistas' },
+    time_impute: { icon: 'clock', label: 'Imputar tiempo', go: 'Imputar' },
   };
 
   TM.view('conversacion', {
@@ -495,6 +496,8 @@
             if (S.conv) { const d = await api('chat/' + encodeURIComponent(S.conv.id)).catch(() => null); if (d && alive && S.conv && d.conversation.id === S.conv.id) { S.sig = ''; applyData(d); } }
           } else if (a.kind === 'create_tickets') {
             TM.toast(r.result && r.result.started ? 'Tareas creadas: el equipo ya está trabajando' : 'Tareas creadas', { kind: 'ok', action: { label: 'Ver', run: () => TM.go('tablero') } });
+          } else if (a.kind === 'time_impute') {
+            TM.toast(r.status === 'applied' ? 'Imputado' : 'No se pudo imputar' + (r.error ? ': ' + r.error : ''), { kind: r.status === 'applied' ? 'ok' : 'bad', action: { label: 'Calendario', run: () => TM.go('tiempo', 'calendario') } });
           } else if (a.kind === 'connector_call') {
             TM.toast(r.status === 'applied' ? 'Cambio hecho' : 'No se pudo hacer el cambio' + (r.error ? ': ' + r.error : ''), { kind: r.status === 'applied' ? 'ok' : 'bad' });
           } else {

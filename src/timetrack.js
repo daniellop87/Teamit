@@ -153,14 +153,35 @@ export function describe(blocks) {
 
 /* ---------- ajustes de cada persona ---------- */
 
+/** Objetivo de horas por defecto (minutos por día de la semana; 0 = domingo): 8 h de lunes a jueves y 7 h el viernes. */
+export const DEFAULT_TARGETS = { 0: 0, 1: 480, 2: 480, 3: 480, 4: 480, 5: 420, 6: 0 };
+
+export function cleanTargets(raw) {
+  const out = { ...DEFAULT_TARGETS };
+  if (!raw || typeof raw !== 'object') return out;
+  for (const k of Object.keys(out)) {
+    if (!(k in raw)) continue;
+    const v = Math.round(Number(raw[k]));
+    if (!Number.isFinite(v) || v < 0 || v > 16 * 60) throw new TimeError('El objetivo de cada día debe estar entre 0 y 16 horas', 400);
+    out[k] = v;
+  }
+  return out;
+}
+
 export function getSettings(db, userId) {
   const r = db.prepare('SELECT * FROM time_settings WHERE user_id = ?').get(userId);
+  let targets = { ...DEFAULT_TARGETS };
+  try { targets = cleanTargets(json(r?.targets, null)); } catch { /* lo guardado no vale: por defecto */ }
   return {
     ignore: r ? json(r.ignore, []) : [...DEFAULT_IGNORE],
     nudge_at: r?.nudge_at ?? '18:00',
     nudges: r ? !!r.nudges : true,
     dismissed_day: r?.dismissed_day ?? '',
     dismissed_week: r?.dismissed_week ?? '',
+    targets,
+    weekend: !!r?.weekend,
+    gestion_name: r?.gestion_name ?? '',
+    dismissed_gaps: json(r?.dismissed_gaps, []).filter((x) => typeof x === 'string').slice(-200),
   };
 }
 
@@ -178,11 +199,18 @@ export function saveSettings(db, userId, body = {}) {
   if ('nudges' in body) next.nudges = !!body.nudges;
   if ('dismissed_day' in body) next.dismissed_day = DAY_RE.test(body.dismissed_day) ? body.dismissed_day : '';
   if ('dismissed_week' in body) next.dismissed_week = DAY_RE.test(body.dismissed_week) ? body.dismissed_week : '';
+  if ('targets' in body) next.targets = cleanTargets({ ...cur.targets, ...(body.targets ?? {}) });
+  if ('weekend' in body) next.weekend = !!body.weekend;
+  if ('gestion_name' in body) next.gestion_name = clip(body.gestion_name, 120);
+  if ('dismissed_gaps' in body) next.dismissed_gaps = [...new Set((Array.isArray(body.dismissed_gaps) ? body.dismissed_gaps : []).filter((x) => typeof x === 'string' && x.length <= 120))].slice(-200);
   db.prepare(
-    `INSERT INTO time_settings (user_id, ignore, nudge_at, nudges, dismissed_day, dismissed_week, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO time_settings (user_id, ignore, nudge_at, nudges, dismissed_day, dismissed_week, targets, weekend, gestion_name, dismissed_gaps, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (user_id) DO UPDATE SET ignore = excluded.ignore, nudge_at = excluded.nudge_at, nudges = excluded.nudges,
-       dismissed_day = excluded.dismissed_day, dismissed_week = excluded.dismissed_week, updated_at = excluded.updated_at`,
-  ).run(userId, JSON.stringify(next.ignore), next.nudge_at, next.nudges ? 1 : 0, next.dismissed_day, next.dismissed_week, Date.now());
+       dismissed_day = excluded.dismissed_day, dismissed_week = excluded.dismissed_week, targets = excluded.targets, weekend = excluded.weekend,
+       gestion_name = excluded.gestion_name, dismissed_gaps = excluded.dismissed_gaps, updated_at = excluded.updated_at`,
+  ).run(userId, JSON.stringify(next.ignore), next.nudge_at, next.nudges ? 1 : 0, next.dismissed_day, next.dismissed_week, JSON.stringify(next.targets),
+    next.weekend ? 1 : 0, next.gestion_name, JSON.stringify(next.dismissed_gaps), Date.now());
   return next;
 }
 
@@ -529,10 +557,11 @@ const publicBlock = (b) => ({
   client: b.client, label: b.label, match_source: b.match_source, entry_id: b.entry_id ?? null, extra_min: Number(b.extra_min) || 0,
 });
 export { publicBlock };
-const publicEntry = (e) => ({
+export const publicEntry = (e) => ({
   id: e.id, day: e.day, ticket_ref: e.ticket_ref, ticket_title: e.ticket_title, client: e.client, minutes: e.minutes, description: e.description,
   status: e.status, connector_name: e.connector_name, tool: e.tool, error: e.error, created_at: e.created_at, decided_at: e.decided_at,
-  undoable: ['exported', 'skipped', 'failed'].includes(e.status),
+  origin: e.origin ?? 'tracked', start_hm: e.start_hm ?? '', end_hm: e.end_hm ?? '',
+  undoable: ['exported', 'skipped', 'failed', 'draft'].includes(e.status),
 });
 
 /** Todo lo de un día de una persona: bloques, propuestas, lo ya imputado y los totales. */
@@ -706,10 +735,12 @@ function claim(db, user, item, entry) {
   db.exec('BEGIN');
   try {
     db.prepare(
-      `INSERT INTO time_entries (id, user_id, day, ticket_ref, ticket_title, client, minutes, description, started_at, ended_at, connector_id, connector_name, tool, arguments, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO time_entries (id, user_id, day, ticket_ref, ticket_title, client, minutes, description, started_at, ended_at, connector_id, connector_name,
+         tool, arguments, status, created_at, origin, start_hm, end_hm, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(entry.id, user.id, item.day, item.ticket_ref, item.ticket_title, item.client, item.minutes, item.description, entry.started_at, entry.ended_at,
-      entry.connector_id ?? null, entry.connector_name ?? '', entry.tool ?? '', JSON.stringify(entry.arguments ?? {}), entry.status, Date.now());
+      entry.connector_id ?? null, entry.connector_name ?? '', entry.tool ?? '', JSON.stringify(entry.arguments ?? {}), entry.status, Date.now(),
+      entry.origin ?? 'tracked', entry.arguments?.hora_inicio ?? entry.start_hm ?? '', entry.arguments?.hora_fin ?? entry.end_hm ?? '', Date.now());
     const upd = db.prepare('UPDATE time_blocks SET entry_id = ? WHERE id = ? AND user_id = ? AND entry_id IS NULL');
     for (const id of item.block_ids) {
       if (Number(upd.run(entry.id, id, user.id).changes) !== 1) throw new TimeError('Ese tiempo ya está imputado (o no es tuyo): vuelve a cargar «Mi tiempo»', 409);
@@ -811,7 +842,7 @@ export function skipItems(db, user, body) {
 export function undoEntry(db, user, id) {
   const e = db.prepare('SELECT * FROM time_entries WHERE id = ? AND user_id = ?').get(id, user.id);
   if (!e) throw new TimeError('No encontrado', 404);
-  if (!['exported', 'skipped', 'failed'].includes(e.status)) throw new TimeError(e.status === 'applied' ? 'Ya está imputado en el ticket: corrígelo allí' : 'Se está imputando ahora mismo', 409);
+  if (!['exported', 'skipped', 'failed', 'draft'].includes(e.status)) throw new TimeError(e.status === 'applied' ? 'Ya está imputado en el ticket: corrígelo allí' : 'Se está imputando ahora mismo', 409);
   db.exec('BEGIN');
   try {
     release(db, user, id);
@@ -944,6 +975,7 @@ function nudgeItem(key, title, day, kind, now) {
     link: kind === 'week' ? '#/tiempo/semana' : '#/tiempo', created_at: now,
     actions: [
       { id: 'open', label: kind === 'week' ? 'Revisar la semana' : 'Revisar e imputar', method: 'OPEN', path: kind === 'week' ? '#/tiempo/semana' : '#/tiempo', primary: true },
+      { id: 'calendar', label: 'Ver calendario', method: 'OPEN', path: '#/tiempo/calendario' },
       { id: 'dismiss', label: kind === 'week' ? 'Esta semana no' : 'Hoy no', method: 'POST', path: '/api/time/nudge/dismiss', body: { kind, day } },
     ],
   };
@@ -955,6 +987,8 @@ function nudgeItem(key, title, day, kind, now) {
 export function purgeOld(db, now = Date.now()) {
   const blocks = db.prepare('DELETE FROM time_blocks WHERE ended_at < ?').run(now - RETENTION_DAYS * DAY_MS);
   const entries = db.prepare("DELETE FROM time_entries WHERE created_at < ? AND status != 'running'").run(now - ENTRY_RETENTION_DAYS * DAY_MS);
+  // La copia de lo imputado en Gestión: lo de hace más de 90 días ya no se enseña.
+  try { db.prepare('DELETE FROM time_gestion_entries WHERE day < ?').run(dayOf(now - ENTRY_RETENTION_DAYS * DAY_MS)); } catch { /* sin la tabla */ }
   return { blocks: Number(blocks.changes), entries: Number(entries.changes) };
 }
 
