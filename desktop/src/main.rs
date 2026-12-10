@@ -178,7 +178,7 @@ mod win {
     use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABM_GETTASKBARPOS, APPBARDATA};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
-        HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
     fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }
@@ -290,6 +290,12 @@ mod win {
 
     pub fn show_quiet(h: HWND) {
         unsafe { ShowWindow(h, SW_SHOWNOACTIVATE); }
+    }
+
+    /// Lo que se enseña con show_quiet hay que esconderlo igual: Tauri no sabe que está a la vista y su hide() no hace nada,
+    /// y la ventana se quedaría transparente encima de lo que hay debajo, tragándose los clics.
+    pub fn hide_quiet(h: HWND) {
+        unsafe { ShowWindow(h, SW_HIDE); }
     }
 
     /// La barra de tareas también está siempre encima: al pulsarla puede tapar la tira, así que se vuelve a subir.
@@ -606,6 +612,8 @@ fn toggle_panel(app: &AppHandle) {
 fn hide(app: &AppHandle, label: &str) {
     if let Some(w) = app.get_webview_window(label) {
         let _ = w.hide();
+        #[cfg(windows)]
+        if let Ok(h) = w.hwnd() { win::hide_quiet(h.0 as _); }
     }
     if label == "hud" { set_hud(app, None) }
     if label == "panel" { *app.state::<Shared>().panel_hidden_at.lock().unwrap() = Some(Instant::now()); }
