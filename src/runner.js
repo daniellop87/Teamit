@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -108,8 +108,25 @@ export function killTree(child, { platform = process.platform } = {}) {
     } catch { direct(); }
     return;
   }
-  // Fuera de Windows, Claude Code arranca en su propio grupo de procesos (detached): se cierra el grupo entero.
-  try { process.kill(-child.pid, 'SIGTERM'); } catch { try { child.kill('SIGTERM'); } catch { /* ya había terminado */ } }
+  // Fuera de Windows no hay taskkill /T: se buscan los descendientes con ps y se cierran todos (los hijos primero).
+  for (const pid of [...descendants(child.pid), child.pid]) { try { process.kill(pid, 'SIGTERM'); } catch { /* ya había terminado */ } }
+}
+
+/** Los pids que cuelgan de `root` (hijos, nietos…), según `ps`. Si ps no está, ninguno. */
+export function descendants(root, { run = spawnSync } = {}) {
+  const r = run('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: 5000 });
+  if (r.status !== 0 || typeof r.stdout !== 'string') return [];
+  const kids = new Map();
+  for (const line of r.stdout.split('\n')) {
+    const [pid, ppid] = line.trim().split(/\s+/).map(Number);
+    if (!pid || !Number.isInteger(ppid)) continue;
+    if (!kids.has(ppid)) kids.set(ppid, []);
+    kids.get(ppid).push(pid);
+  }
+  const out = [];
+  const walk = (p) => { for (const k of kids.get(p) ?? []) { if (!out.includes(k)) { walk(k); out.push(k); } } };
+  walk(Number(root));
+  return out;
 }
 
 /**
@@ -307,7 +324,7 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
       // windowsHide: en Windows no se abre una ventana de consola por cada llamada.
       // La señal de parada no se le pasa a Node: él solo mataría a Claude Code y dejaría vivos sus conectores (en Windows,
       // los hijos no mueren con su padre). Al parar se cierra el árbol entero (killTree).
-      const options = { timeout: timeoutMs, maxBuffer: CLAUDE_MAX_BUFFER, cwd: workdir, env, windowsHide: true, detached: process.platform !== 'win32' };
+      const options = { timeout: timeoutMs, maxBuffer: CLAUDE_MAX_BUFFER, cwd: workdir, env, windowsHide: true };
       const failure = (err) => (ctx.signal?.aborted ? abortError(ctx.signal) : claudeFailure(err, { timeoutMs, signal: ctx.signal, mcp, cwd: workdir }));
       let running;
       // Algunos fallos al arrancar el proceso (EINVAL, EPERM... en Windows) no llegan como promesa rechazada: se lanzan aquí.

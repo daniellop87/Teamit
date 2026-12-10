@@ -343,3 +343,10 @@ test('modo demostración: la respuesta de ejemplo también llega a trozos y se p
     demo.worker?.shutdown(100); demo.closeAllConnections(); demo.close();
   }
 });
+
+test('fuera de Windows, «Parar» busca con ps los hijos y nietos de Claude Code', async () => {
+  const { descendants } = await import('../src/runner.js');
+  const ps = () => ({ status: 0, stdout: '  10     1\n  20    10\n  30    20\n  40    10\n  50     1\n' });
+  assert.deepEqual(descendants(10, { run: ps }).sort(), [20, 30, 40]);
+  assert.deepEqual(descendants(10, { run: () => ({ status: 1, stdout: '' }) }), []);
+});
