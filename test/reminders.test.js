@@ -5,14 +5,16 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb, migrate } from '../src/db.js';
 import { seedDefaultTeam } from '../src/seed.js';
-import { mockRuntime } from '../src/runner.js';
+import { mockRuntime, runTicket } from '../src/runner.js';
 import { createApp } from '../src/server.js';
 import { createUser } from '../src/auth.js';
 import { makeAccess } from '../src/access.js';
 import { buildInbox } from '../src/inbox.js';
-import { nextOccurrence, parseWhen } from '../src/reminder_dates.js';
-import { completeReminder, createReminder, notifyDue, reminderInboxItems, reminderIntent, snoozeTarget } from '../src/reminders.js';
-import { detectForUser, mailFindings, pendingMention, ticketFindings } from '../src/reminder_detect.js';
+import { nextOccurrence, parseWhen, toolDate } from '../src/reminder_dates.js';
+import {
+  completeReminder, createReminder, markAgendaSeen, notifyDue, prepareText, reminderChatLines, reminderInboxItems, reminderIntent, snoozeTarget, ticketOwner,
+} from '../src/reminders.js';
+import { detectForUser, isClosed, mailFindings, normTicket, pendingMention, teamVisitFindings, ticketFindings } from '../src/reminder_detect.js';
 
 process.env.TEAMIT_REQUIRE_AUDIT = '0';
 process.env.TEAMIT_REMINDERS_PARSE_MODEL = '0';
@@ -20,7 +22,14 @@ const PASS = 'contrasena-larga-1';
 const H = 3_600_000, DAY = 86_400_000;
 let db, server, base, ana, ben, users;
 let runtimeCalls = 0;
-const runtime = async (...a) => { runtimeCalls += 1; return mockRuntime(...a); };
+// El chat: lo que «contesta» el IT Manager en cada prueba (chatReply) y los prompts que recibe.
+let chatReply = null;
+const prompts = [];
+const runtime = async (prompt, agent, ctx) => {
+  runtimeCalls += 1;
+  if (String(prompt).startsWith('[[CHAT]]')) { prompts.push(String(prompt)); if (chatReply) return chatReply(String(prompt)); }
+  return mockRuntime(prompt, agent, ctx);
+};
 
 before(async () => {
   db = openDb(':memory:');
@@ -191,7 +200,8 @@ test('avisa una sola vez por fecha, con su propio aspecto y sin la luz roja (sal
   assert.ok(it, 'sale en la bandeja');
   assert.equal(it.severity, 'normal', 'tranquilo: no enciende lo urgente');
   assert.equal(it.who.name, 'Recordatorio');
-  assert.deepEqual(it.actions.map((a) => a.label), ['Hecho', 'Posponer', 'Abrir']);
+  assert.deepEqual(it.actions.map((a) => a.label), ['Hecho', 'Posponer', 'Abrir', 'Prepárame esto']);
+  assert.deepEqual(it.actions.at(-1), { id: 'prepare', label: 'Prepárame esto', method: 'GO', path: `#/recordatorios/${r.id}/preparar` }, 'solo abre la pantalla: nada se paga sin el clic');
   assert.equal(it.key, `reminder:${r.id}:${r.due_at}`);
   assert.equal(box.counts.urgent, 0);
   assert.ok(box.counts.reminders >= 1);
@@ -240,7 +250,9 @@ test('incidencias: fecha límite, visita y «Esperando cliente» se sugieren sin
   const ana = users.ana;
   const f = ticketFindings(TICKETS.tickets, { now: NOW, soonDays: 2, waitingDays: 3 });
   assert.deepEqual(f.map((x) => x.kind).sort(), ['due', 'visit', 'waiting']);
-  assert.equal(f.find((x) => x.kind === 'visit').due_at, L(2026, 12, 11, 15), 'una hora antes de la visita');
+  const v = f.find((x) => x.kind === 'visit');
+  assert.equal(v.due_at, L(2026, 12, 11, 16), 'a la hora de la visita (así sale bien en el calendario)');
+  assert.equal(v.lead_min, 60, 'y avisa una hora antes');
   assert.ok(!f.some((x) => x.source_ref === '18612'), 'lo resuelto no');
   assert.ok(!f.some((x) => x.source_ref === '18613'), 'lo lejano no');
 
@@ -342,4 +354,303 @@ test('frase rápida: la fecha entendida se enseña antes de crear', async () => 
   const none = await ana.call('POST', '/api/reminders/parse', { text: 'comprar tóner' });
   assert.equal(none.data.due_at, null);
   assert.equal(none.data.when, 'Sin fecha');
+});
+
+/* ---------- Gestión de verdad: la forma real de buscar_tickets y ver_ticket ---------- */
+
+const sec = (ms) => String(Math.floor(ms / 1000));
+const REAL_LIST = { desde: 0, limite: 5, orden: 'actualizado', tickets: [{ actualizado: '1796928570.815831', asignado_a: 'Marc Esteve', asunto: 'Revisar el switch de planta', creado: '1795517653.573353', estado: { id: 1000, nombre: 'NUEVO' }, gravedad: 'MINOR', id: 18239, organizacion: 'Garriga OiS', organizacion_id: 4, prioridad: 'MEDIUM', tipo_actuacion: 'Pack de Horas', tipo_ticket: 'Petición de Servicio' }], total_devueltos: 1 };
+const REAL_DETAIL = { actualizado: '1796924428.136238', area_negocio: 'IT', asignado_a: 'Daniel López', asunto: 'Permisos', categoria_principal: 'Business', creado: '1796813755.043221', estado: { id: 2000, nombre: 'IN PROGRESS' }, fecha_cierre: '1796814000', fecha_visita: null, gravedad: 'MINOR', grupo: 'Nivel 1', id: 18588, organizacion: 'Pure SkinCare', organizacion_id: 106, otras_categorias: 'Usuarios / Permisos', presencial: 'No presencial', prioridad: 'MEDIUM', solicitante: 'Jose', tareas: {}, tecnico_externo: null, tipo_actuacion: 'Mantenimiento', tipo_ticket: 'Petición de Servicio' };
+
+test('forma real de Gestión: segundos en texto, estado como objeto, organización y asignado', () => {
+  assert.equal(toolDate('1796928570.815831'), 1796928570816);
+  assert.equal(toolDate('1796814000'), 1796814000000);
+  const t = normTicket(REAL_LIST.tickets[0]);
+  assert.deepEqual([t.ref, t.title, t.status, t.status_id, t.client, t.assignee, t.updated_raw], ['18239', 'Revisar el switch de planta', 'nuevo', 1000, 'Garriga OiS', 'Marc Esteve', '1796928570.815831']);
+  assert.equal(toolDate(t.updated), 1796928570816);
+  assert.equal(isClosed(t), false);
+  const d = normTicket(REAL_DETAIL);
+  assert.equal(d.client, 'Pure SkinCare', 'organizacion, no organizacion_id');
+  assert.equal(toolDate(d.close), 1796814000000);
+  assert.equal(d.visit, null);
+  assert.equal(isClosed(normTicket({ id: 1, estado: { id: 6000, nombre: 'CERRADO' } })), true);
+  assert.equal(isClosed(normTicket({ id: 1, estado: { id: 5000, nombre: 'RESUELTO' } })), true);
+  // «ESPERANDO IT» no es esperar al cliente; «ESPERANDO CLIENTE» sí, si lleva días sin moverse.
+  const old = sec(NOW - 6 * DAY);
+  const w = ticketFindings([
+    { id: 1, asunto: 'a', estado: { id: 4000, nombre: 'ESPERANDO IT' }, actualizado: old },
+    { id: 2, asunto: 'b', estado: { id: 3000, nombre: 'ESPERANDO CLIENTE' }, actualizado: old, organizacion: 'Vytrus' },
+  ], { now: NOW, waitingDays: 3 });
+  assert.deepEqual(w.map((x) => [x.kind, x.source_ref]), [['waiting', '2']]);
+  assert.equal(w[0].client, 'Vytrus');
+});
+
+/** Un Gestión de mentira con la forma real: buscar_tickets sin fechas y ver_ticket con el detalle. */
+function gestion(state, log) {
+  return {
+    has: (tool) => ['quien_soy', 'buscar_tickets', 'ver_ticket'].includes(tool),
+    async read(tool, args) {
+      log.push({ tool, args });
+      if (tool === 'quien_soy') return JSON.stringify({ nombre: 'Ana Pérez' });
+      if (tool === 'buscar_tickets') {
+        const all = state.tickets.map((t) => ({ id: t.id, asunto: t.asunto, asignado_a: t.asignado_a, organizacion: t.organizacion, estado: t.estado, actualizado: t.actualizado, creado: '1795517653.573353' }));
+        return JSON.stringify({ desde: 0, limite: args.limite, orden: 'actualizado', tickets: args.asignado ? all.filter((t) => t.asignado_a === args.asignado) : all });
+      }
+      if (tool === 'ver_ticket') return JSON.stringify(state.tickets.find((t) => t.id === args.id));
+      return null;
+    },
+  };
+}
+
+test('incidencias reales: ver_ticket solo de lo que cambió; visitas del equipo con quién y dónde; si la visita se mueve, se mueve el recordatorio', async () => {
+  const ana = users.ana;
+  db.prepare('DELETE FROM reminders WHERE user_id = ?').run(ana.id);
+  db.prepare("INSERT INTO team_people (id, name, gestion_name, created_at, updated_at) VALUES ('p-marc', 'Marc Esteve', 'Marc Esteve', 0, 0)").run();
+  const state = { tickets: [
+    { id: 18588, asunto: 'Permisos', asignado_a: 'Ana Pérez', organizacion: 'Pure SkinCare', estado: { id: 2000, nombre: 'IN PROGRESS' }, actualizado: '1796924428.136238', fecha_cierre: sec(L(2026, 12, 11, 12)), fecha_visita: null },
+    { id: 18239, asunto: 'Revisar el switch de planta', asignado_a: 'Marc Esteve', organizacion: 'Garriga OiS', estado: { id: 1000, nombre: 'NUEVO' }, actualizado: '1796928570.815831', fecha_visita: sec(L(2026, 12, 14, 10)) },
+    { id: 18240, asunto: 'Cerrada', asignado_a: 'Marc Esteve', organizacion: 'Acme', estado: { id: 6000, nombre: 'CERRADO' }, actualizado: '1796928570.1', fecha_visita: sec(L(2026, 12, 12, 10)) },
+  ] };
+  // Ana no organiza al equipo: «Visitas del equipo» viene apagado y lo enciende ella.
+  assert.equal((await ana_call('GET', '/api/reminders/settings')).data.team_visits, false);
+  assert.equal((await (await login('root')).call('GET', '/api/reminders/settings')).data.team_visits, true, 'a un administrador le viene encendido');
+  assert.equal((await ana_call('PUT', '/api/reminders/settings', { team_visits: true, visit_days: 7 })).data.team_visits, true);
+
+  const log = [];
+  const r1 = await detectForUser(db, ana, { tools: gestion(state, log), runtime, now: NOW, env: {} });
+  assert.deepEqual(log.filter((l) => l.tool === 'buscar_tickets').map((l) => l.args), [{ asignado: 'Ana Pérez', limite: 100 }, { limite: 300 }]);
+  assert.deepEqual(log.filter((l) => l.tool === 'ver_ticket').map((l) => l.args.id).sort(), [18239, 18588], 'lo cerrado no se lee');
+  assert.equal(r1.sources.team.created, 1);
+  const visit = db.prepare("SELECT * FROM reminders WHERE user_id = ? AND source_key LIKE 'team-visit:18239:%'").get(ana.id);
+  assert.equal(visit.title, 'Visita de Marc Esteve a Garriga OiS');
+  assert.match(visit.note, /Revisar el switch de planta/);
+  assert.deepEqual([visit.person, visit.person_id, visit.client, visit.status, visit.due_at, visit.lead_min], ['Marc Esteve', 'p-marc', 'Garriga OiS', 'active', L(2026, 12, 14, 10), 60]);
+  const close = db.prepare("SELECT * FROM reminders WHERE user_id = ? AND source_ref = '18588'").get(ana.id);
+  assert.match(close.title, /^Cierre previsto: #18588/, 'la fecha de cierre sale de ver_ticket');
+  assert.equal(close.client, 'Pure SkinCare');
+
+  // Sin cambios en «actualizado»: no se vuelve a leer nada ni se duplica.
+  const log2 = [];
+  const r2 = await detectForUser(db, ana, { tools: gestion(state, log2), runtime, now: NOW + H, env: {} });
+  assert.equal(log2.filter((l) => l.tool === 'ver_ticket').length, 0);
+  assert.equal(r2.created, 0);
+
+  // La visita se mueve al día 15 a las 12: se lee esa incidencia y el recordatorio se mueve (no hay dos).
+  state.tickets[1].fecha_visita = sec(L(2026, 12, 15, 12));
+  state.tickets[1].actualizado = '1796990000.5';
+  db.prepare('UPDATE reminders SET notified_at = 1 WHERE id = ?').run(visit.id);
+  const log3 = [];
+  const r3 = await detectForUser(db, ana, { tools: gestion(state, log3), runtime, now: NOW + 2 * H, env: {} });
+  assert.deepEqual(log3.filter((l) => l.tool === 'ver_ticket').map((l) => l.args.id), [18239]);
+  assert.equal(r3.moved, 1);
+  const rows = db.prepare("SELECT * FROM reminders WHERE user_id = ? AND source_key LIKE 'team-visit:18239:%'").all(ana.id);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, visit.id);
+  assert.equal(rows[0].due_at, L(2026, 12, 15, 12));
+  assert.equal(rows[0].notified_at, null, 'avisará otra vez con la nueva hora');
+  // Las de Ana no salen como «visita del equipo».
+  assert.deepEqual(teamVisitFindings([{ id: 5, asignado_a: 'Ana Pérez', fecha_visita: sec(L(2026, 12, 14, 9)), estado: { id: 1000 } }], { now: NOW, selfName: 'Ana Pérez' }), []);
+  // Tope por vuelta: con ver_ticket a 0 no se lee nada (y no falla).
+  state.tickets[0].actualizado = '1796999999.1';
+  const log4 = [];
+  await detectForUser(db, ana, { tools: gestion(state, log4), runtime, now: NOW + 3 * H, env: { TEAMIT_REMINDERS_VER_TICKET: '0' } });
+  assert.equal(log4.filter((l) => l.tool === 'ver_ticket').length, 0);
+  await ana_call('PUT', '/api/reminders/settings', { team_visits: false });
+});
+
+test('filtros: por persona y por cliente en la lista y el calendario', async () => {
+  const ana = users.ana;
+  db.prepare('DELETE FROM reminders WHERE user_id = ?').run(ana.id);
+  const t0 = Date.now() + DAY;
+  const a = createReminder(db, ana, { title: 'Visita de Marc a Garriga', due_at: t0, person: 'marc esteve', client: 'Garriga OiS' }).reminder;
+  createReminder(db, ana, { title: 'Llamar a Vytrus', due_at: t0, client: 'Vytrus' });
+  createReminder(db, ana, { title: 'Sin nadie', due_at: t0 });
+  assert.equal(a.person, 'Marc Esteve', 'el nombre se enlaza con su ficha de Personas');
+  assert.equal(a.person_id, 'p-marc');
+  const all = (await ana_call('GET', '/api/reminders')).data;
+  assert.deepEqual(all.facets, { people: ['Marc Esteve'], clients: ['Garriga OiS', 'Vytrus'] });
+  const byPerson = (await ana_call('GET', `/api/reminders?person=${encodeURIComponent('Marc Esteve')}`)).data;
+  assert.deepEqual(byPerson.groups.flatMap((g) => g.items).map((r) => r.title), ['Visita de Marc a Garriga']);
+  const byClient = (await ana_call('GET', '/api/reminders?client=vytrus')).data;
+  assert.deepEqual(byClient.groups.flatMap((g) => g.items).map((r) => r.title), ['Llamar a Vytrus']);
+  const from = new Date(t0); from.setHours(0, 0, 0, 0);
+  const cal = (await ana_call('GET', `/api/reminders/calendar?from=${from.getTime()}&to=${from.getTime() + DAY}&client=${encodeURIComponent('Garriga OiS')}`)).data;
+  assert.deepEqual(cal.items.map((i) => [i.title, i.person, i.client]), [['Visita de Marc a Garriga', 'Marc Esteve', 'Garriga OiS']]);
+  // Ben no ve las personas ni los clientes de Ana.
+  assert.deepEqual((await ben.call('GET', '/api/reminders')).data.facets, { people: [], clients: [] });
+  db.prepare('DELETE FROM reminders WHERE user_id = ?').run(ana.id);
+});
+
+test('correo: visitas y citas («paso por vuestras oficinas el jueves»), con la persona del equipo y el cliente', () => {
+  const r = mailFindings([
+    { id: 'v1', subject: 'Revisión del servidor', from: 'Luis (Garriga OiS)', receivedDateTime: '2026-12-10T08:00:00Z', bodyPreview: 'Marc Esteve pasará por vuestras oficinas el lunes a las 10 para revisar el servidor.' },
+    { id: 'v2', subject: 'Reunión', from: 'Eva', receivedDateTime: '2026-12-10T08:00:00Z', bodyPreview: 'Quedamos el viernes a las 12 en la oficina.' },
+  ], { now: NOW, people: [{ id: 'p-marc', name: 'Marc Esteve', gestion_name: '' }], orgs: ['Garriga OiS', 'Acme'] });
+  assert.equal(r.found.length, 2);
+  const [v, c] = r.found;
+  assert.match(v.title, /^Visita: /);
+  assert.deepEqual([v.due_at, v.person, v.client, v.lead_min], [L(2026, 12, 14, 10), 'Marc Esteve', 'Garriga OiS', 60]);
+  assert.match(c.title, /^Cita: /);
+  assert.equal(c.due_at, L(2026, 12, 11, 12));
+});
+
+/* ---------- los agentes apuntan recordatorios ---------- */
+
+async function until(fn, ms = 3000) {
+  const t0 = Date.now();
+  for (;;) { const v = fn(); if (v) return v; if (Date.now() - t0 > ms) throw new Error('no llegó'); await new Promise((r) => setTimeout(r, 20)); }
+}
+const lastReply = (convId) => db.prepare("SELECT * FROM chat_messages WHERE conversation_id = ? AND role = 'assistant' ORDER BY created_at DESC LIMIT 1").get(convId);
+
+test('chat: el IT Manager apunta con ```recordatorios (no se ve el bloque) y responde con el enlace', async () => {
+  const ana = users.ana;
+  db.prepare('DELETE FROM reminders WHERE user_id = ?').run(ana.id);
+  const conv = (await ana_call('POST', '/api/chat', {})).data.conversation;
+  chatReply = () => 'De acuerdo, te lo dejo apuntado.\n\n```recordatorios\n' + JSON.stringify([
+    { accion: 'crear', titulo: 'Visita a Vytrus por el NAS', cuando: '2027-01-14 10:00', nota: 'Llevar el disco de repuesto', persona: 'Marc Esteve', cliente: 'Vytrus' },
+  ]) + '\n```';
+  await ana_call('POST', `/api/chat/${conv.id}/messages`, { body: 'El jueves 14 Marc va a Vytrus por el NAS' });
+  const msg = await until(() => lastReply(conv.id));
+  const rem = db.prepare("SELECT * FROM reminders WHERE user_id = ? AND source = 'agent'").get(ana.id);
+  assert.ok(rem, 'apuntado');
+  assert.deepEqual([rem.title, rem.status, rem.created_by, rem.person, rem.person_id, rem.client, rem.due_at], ['Visita a Vytrus por el NAS', 'active', 'agent', 'Marc Esteve', 'p-marc', 'Vytrus', L(2027, 1, 14, 10)]);
+  assert.equal(rem.source_link, `#/conversacion/${conv.id}`);
+  assert.doesNotMatch(msg.body, /```/, 'el bloque no se enseña');
+  assert.match(msg.body, /^De acuerdo, te lo dejo apuntado\./);
+  assert.match(msg.body, new RegExp(`Apuntado en Recordatorios: \\[Visita a Vytrus por el NAS\\]\\(#/recordatorios/${rem.id}\\)`));
+  // El prompt le dice cuándo usarlo y que nunca use un conector para esto.
+  const p = prompts.at(-1);
+  assert.match(p, /```recordatorios/);
+  assert.match(p, /Nunca uses un conector/);
+  // Si repite el mismo bloque, no se duplica.
+  await ana_call('POST', `/api/chat/${conv.id}/messages`, { body: 'apúntalo' });
+  await until(() => db.prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE conversation_id = ? AND role = 'assistant'").get(conv.id).n === 2);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM reminders WHERE user_id = ? AND source = 'agent'").get(ana.id).n, 1);
+  assert.match(lastReply(conv.id).body, /Ya estaba apuntado/);
+  chatReply = null;
+});
+
+test('chat: el IT Manager ve el resumen de tus próximos días y marca, pospone o cambia solo los tuyos', async () => {
+  const ana = users.ana, ben = users.ben;
+  db.prepare('DELETE FROM reminders WHERE user_id IN (?, ?)').run(ana.id, ben.id);
+  const now = Date.now();
+  const call = createReminder(db, ana, { title: 'Llamar a Pepe', due_at: now + 2 * H }).reminder;
+  const offer = createReminder(db, ana, { title: 'Enviar la oferta', due_at: now + DAY, client: 'Acme' }).reminder;
+  const later = createReminder(db, ana, { title: 'Renovar el dominio', due_at: now + 40 * DAY }).reminder;
+  const bens = createReminder(db, ben, { title: 'Lo de Ben', due_at: now + H }).reminder;
+  // El resumen: los próximos 7 días, con un id corto; nada de otra persona.
+  const lines = reminderChatLines(db, 'ana', { now }).join('\n');
+  assert.match(lines, new RegExp(`${call.id.slice(0, 8)} · .* · Llamar a Pepe`));
+  assert.match(lines, new RegExp(`${offer.id.slice(0, 8)} · .* · Enviar la oferta · Acme`));
+  assert.doesNotMatch(lines, /Renovar el dominio/, 'lo de dentro de 40 días no');
+  assert.doesNotMatch(lines, /Lo de Ben/);
+  assert.ok(reminderChatLines(db, 'ana', { now: now - 1000 }).length < 4 + 30 + 4);
+
+  const conv = (await ana_call('POST', '/api/chat', {})).data.conversation;
+  chatReply = () => 'Hecho.\n```recordatorios\n' + JSON.stringify([
+    { accion: 'hecho', id: call.id.slice(0, 8) },
+    { accion: 'posponer', id: offer.id.slice(0, 8), cuando: '2027-02-01 09:30' },
+    { accion: 'editar', id: later.id, nota: 'Con la tarjeta nueva' },
+    { accion: 'hecho', id: bens.id },
+  ]) + '\n```';
+  await ana_call('POST', `/api/chat/${conv.id}/messages`, { body: 'Ya llamé a Pepe; lo de la oferta pásalo al 1 de febrero' });
+  const msg = await until(() => lastReply(conv.id));
+  assert.match(prompts.at(-1), new RegExp(call.id.slice(0, 8)), 'el resumen va en el prompt');
+  assert.doesNotMatch(prompts.at(-1), /Lo de Ben/);
+  const get = (id) => db.prepare('SELECT * FROM reminders WHERE id = ?').get(id);
+  assert.equal(get(call.id).status, 'done');
+  assert.equal(get(offer.id).due_at, L(2027, 2, 1, 9, 30));
+  assert.equal(get(later.id).note, 'Con la tarjeta nueva');
+  assert.equal(get(bens.id).status, 'active', 'lo de otra persona no se toca');
+  assert.match(msg.body, /Hecho: \[Llamar a Pepe\]/);
+  assert.match(msg.body, /Pospuesto: \[Enviar la oferta\]/);
+  assert.match(msg.body, /Cambiado: \[Renovar el dominio\]/);
+  assert.match(msg.body, /No he podido marcar como hecho.*no lo encuentro entre tus recordatorios/);
+  chatReply = null;
+  db.prepare('DELETE FROM reminders WHERE user_id IN (?, ?)').run(ana.id, ben.id);
+});
+
+test('ticket: lo que apunta el agente va, sugerido, a quien pidió el ticket (o al responsable del proyecto)', async () => {
+  const anaU = users.ana, benU = users.ben;
+  db.prepare('DELETE FROM reminders WHERE user_id IN (?, ?)').run(anaU.id, benU.id);
+  db.prepare("INSERT INTO project_members (project_id, user_id, role, added_at) VALUES ('general', ?, 'member', 0) ON CONFLICT DO NOTHING").run(benU.id);
+  db.prepare("INSERT INTO project_members (project_id, user_id, role, added_at) VALUES ('general', ?, 'manager', 0) ON CONFLICT DO NOTHING").run(anaU.id);
+  const t = (await ben.call('POST', '/api/tickets', { title: 'Cambiar el router de Vytrus', project_id: 'general' })).data;
+  assert.ok(t.id);
+  assert.equal(ticketOwner(db, db.prepare('SELECT * FROM tickets WHERE id = ?').get(t.id)).user.username, 'ben', 'quien lo creó');
+  const agentId = db.prepare("SELECT id FROM agents WHERE retired_at IS NULL AND kind != 'sub' AND id != 'it-manager' LIMIT 1").get().id;
+  db.prepare("UPDATE tickets SET assignee_id = ?, status = 'todo' WHERE id = ?").run(agentId, t.id);
+  const block = '```recordatorios\n' + JSON.stringify([
+    { titulo: 'Ir a Vytrus a cambiar el router', cuando: '2027-01-20 09:00', cliente: 'Vytrus', persona: 'Marc Esteve' },
+    { accion: 'hecho', id: 'abcdef12' },
+  ]) + '\n```';
+  const fake = async () => `Plan: cambiar el router en una visita.\n\n${block}`;
+  await runTicket(db, fake, t.id);
+  const rows = db.prepare("SELECT * FROM reminders WHERE source = 'agent'").all();
+  assert.equal(rows.length, 1, 'solo crea: no marca ni cambia nada');
+  assert.deepEqual([rows[0].user_id, rows[0].status, rows[0].client, rows[0].due_at, rows[0].source_link], [benU.id, 'suggested', 'Vytrus', L(2027, 1, 20, 9), `#/tickets/${t.id}`]);
+  const comments = db.prepare('SELECT body FROM ticket_comments WHERE ticket_id = ?').all(t.id).map((c) => c.body).join('\n');
+  assert.doesNotMatch(comments, /```recordatorios/, 'el bloque no queda en el comentario');
+  assert.match(comments, /Apuntados? 1 recordatorio/);
+  // Otra vez lo mismo: no se duplica. Sin creador conocido: el responsable del proyecto.
+  await runTicket(db, fake, t.id);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM reminders WHERE source = 'agent'").get().n, 1);
+  const orphan = randomTicket();
+  assert.equal(ticketOwner(db, orphan).user.username, 'ana');
+  assert.equal(ticketOwner(db, orphan).why, 'manager');
+  // Con «Lo apuntan los agentes: No», nada.
+  await ben.call('PUT', '/api/reminders/settings', { sources: { agent: 'off' } });
+  db.prepare("DELETE FROM reminders WHERE source = 'agent'").run();
+  await runTicket(db, fake, t.id);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM reminders WHERE source = 'agent'").get().n, 0);
+  await ben.call('PUT', '/api/reminders/settings', { sources: { agent: 'suggest' } });
+});
+function randomTicket() {
+  const id = `t-${Math.random().toString(36).slice(2)}`;
+  db.prepare("INSERT INTO tickets (id, title, project_id, created_at, updated_at) VALUES (?, 'Sin creador', 'general', 0, 0)").run(id);
+  return db.prepare('SELECT * FROM tickets WHERE id = ?').get(id);
+}
+
+/* ---------- «Prepárame esto» y «Tu día» ---------- */
+
+test('«Prepárame esto»: abre una conversación con la incidencia, el cliente, la persona y la nota; solo consulta', async () => {
+  const ana = users.ana;
+  const r = createReminder(db, ana, { title: 'Visita de Marc Esteve a Garriga OiS', note: 'Llevar el switch nuevo', due_at: Date.now() + H, person: 'Marc Esteve', client: 'Garriga OiS',
+    source_key: 'team-visit:18239:1', source_ref: '18239', source_label: 'Gestión #18239' }, { source: 'ticket' }).reminder;
+  const p = prepareText(r);
+  assert.equal(p.ticket_ref, '18239');
+  assert.match(p.context, /checklist para la visita/);
+  assert.match(p.context, /Solo consultas/);
+  assert.equal((await ben.call('POST', `/api/reminders/${r.id}/prepare`, {})).status, 404, 'lo de otra persona no');
+  runtimeCalls = 0;
+  const res = await ana_call('POST', `/api/reminders/${r.id}/prepare`, {});
+  assert.equal(res.status, 201);
+  assert.equal(res.data.link, `#/conversacion/${res.data.conversation_id}`);
+  const conv = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(res.data.conversation_id);
+  assert.equal(conv.created_by, 'ana');
+  const first = db.prepare("SELECT body FROM chat_messages WHERE conversation_id = ? AND role = 'user'").get(conv.id).body;
+  for (const s of ['Prepárame esto', 'Gestión #18239', 'Cliente: Garriga OiS', 'Persona: Marc Esteve', 'Nota: Llevar el switch nuevo']) assert.ok(first.includes(s), s);
+  await until(() => lastReply(conv.id));
+  assert.match(prompts.at(-1), /ver_ticket y ver_hilo_ticket/, 'el encargo va en el prompt de ese turno');
+  db.prepare('DELETE FROM reminders WHERE user_id = ?').run(ana.id);
+});
+
+test('«Tu día»: una línea en la Bandeja al empezar el día, sin modelo; se va al abrir Recordatorios', () => {
+  const ana = users.ana;
+  db.prepare('DELETE FROM reminders WHERE user_id = ?').run(ana.id);
+  db.prepare("UPDATE reminder_settings SET agenda_seen = '', team_visits = 1 WHERE user_id = ?").run(ana.id);
+  createReminder(db, ana, { title: 'Llamar a Pepe', due_at: L(2026, 12, 10, 12) }, { now: NOW });
+  createReminder(db, ana, { title: 'Visita de Marc a Acme', due_at: L(2026, 12, 10, 16), source_key: 'team-visit:1:1' }, { now: NOW, source: 'ticket' });
+  runtimeCalls = 0;
+  const early = reminderInboxItems(db, ana, L(2026, 12, 10, 6, 30));
+  assert.ok(!early.some((i) => i.id === 'agenda'), 'antes de las 7, nada');
+  const it = reminderInboxItems(db, ana, NOW).find((i) => i.id === 'agenda');
+  assert.equal(it.title, 'Tu día: 1 recordatorio, 1 visita del equipo');
+  assert.equal(it.severity, 'info');
+  assert.equal(it.link, '#/recordatorios');
+  assert.equal(runtimeCalls, 0);
+  markAgendaSeen(db, ana, NOW);
+  assert.ok(!reminderInboxItems(db, ana, NOW).some((i) => i.id === 'agenda'));
+  db.prepare("UPDATE reminder_settings SET team_visits = NULL WHERE user_id = ?").run(ana.id);
+  db.prepare('DELETE FROM reminders WHERE user_id = ?').run(ana.id);
 });
