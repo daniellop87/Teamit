@@ -94,7 +94,9 @@ async function follow(id, until, ms = 15_000) {
   throw new Error('no llegó lo esperado en directo');
 }
 const pids = () => (existsSync(join(pidsDir, 'pids.txt')) ? readFileSync(join(pidsDir, 'pids.txt'), 'utf8').trim().split('\n').map((l) => l.split(' ')) : []);
-const alive = (pid) => { try { process.kill(Number(pid), 0); return true; } catch { return false; } };
+// Un proceso ya terminado que nadie ha recogido (zombi, en Linux) sigue respondiendo a kill(pid, 0): cuenta como cerrado.
+const zombie = (pid) => { try { return /^\S+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
+const alive = (pid) => { try { process.kill(Number(pid), 0); return !zombie(pid); } catch { return false; } };
 async function gone(pid, ms = 20000) { // con toda la batería de pruebas a la vez, taskkill puede tardar
   const end = Date.now() + ms;
   while (Date.now() < end) { if (!alive(pid)) return true; await sleep(50); }
