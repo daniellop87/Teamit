@@ -274,6 +274,8 @@ export async function incidentOptions(db, { caller, refresh = false, now = Date.
   return { options };
 }
 export const clearOptionsCache = () => optionsCache.clear();
+/** Las organizaciones de Gestión que ya están guardadas (sin llamar a nada). Las usan los recordatorios para el cliente. */
+export const cachedOrganizations = () => [...new Set([...optionsCache.values()].flatMap((h) => h.options?.organizations ?? []))];
 
 /** Lo que devuelve crear_ticket: busca el número de la incidencia nueva. */
 export function ticketIdOf(text) {

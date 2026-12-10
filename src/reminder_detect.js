@@ -4,17 +4,24 @@ import { callAgent } from './agentcall.js';
 import { parseBlock } from './protocol.js';
 import { isNative, isPinned, mcpEnabled, mcpOf, toolsOf } from './mcp/registry.js';
 import { connectorCaller } from './timetrack.js';
-import { createReminder, getSettings, notifyDue } from './reminders.js';
+import { cachedOrganizations } from './timenow.js';
+import { clientIn, createReminder, getSettings, matchPerson, notifyDue, personIn } from './reminders.js';
 import { foldKeep, parseWhen, toolDate } from './reminder_dates.js';
 
 /**
  * Teamit se da cuenta de lo que pide un seguimiento y lo deja como recordatorio (sugerido, salvo que la persona haya
  * elegido «Apuntar solo» para ese origen). Solo con los datos de esa persona y solo leyendo: nunca cambia nada fuera.
  *
- *  - Incidencias (Gestión): las asignadas a la persona (buscar_tickets con su nombre de quien_soy) con fecha límite o de
- *    cierre cerca, «Esperando cliente» desde hace más de N días o una visita programada; y, en las que se movieron desde la
- *    última vez (como mucho 3), si alguien la menciona en el hilo y aún no ha contestado (ver_hilo_ticket).
- *  - Correo (Microsoft 365, si está conectado): lo que te piden con fecha y lo que prometiste («te lo envío el viernes»).
+ *  - Incidencias (Gestión): las abiertas asignadas a la persona (buscar_tickets con su nombre de quien_soy). buscar_tickets
+ *    no trae fechas (solo «actualizado» y «creado», en segundos desde 1970), así que la fecha de visita y la de cierre se leen
+ *    con ver_ticket, y solo de las incidencias cuyo «actualizado» cambió desde la última lectura (reminder_ticket_cache), con
+ *    tope por vuelta y por día. Con eso: fecha de cierre cerca, «Esperando cliente» desde hace más de N días, visitas y, en
+ *    las que se movieron (como mucho 3), si alguien la menciona en el hilo y aún no ha contestado (ver_hilo_ticket).
+ *  - Visitas del equipo (si está encendido): las incidencias abiertas de todo el equipo con fecha de visita en los próximos
+ *    N días: «Visita de Marc Esteve a Garriga OiS» a la hora de la visita (y aviso una hora antes). Si la visita se mueve,
+ *    el recordatorio se mueve con ella (no se duplica).
+ *  - Correo (Microsoft 365, si está conectado): lo que te piden con fecha, lo que prometiste («te lo envío el viernes») y
+ *    las visitas y citas («paso por vuestras oficinas el jueves»), con la persona del equipo y el cliente si se reconocen.
  *  - Vigilancias: los avisos con fecha límite.
  *
  * Primero lo seguro y gratis: fechas y campos que ya vienen en lo que devuelve la herramienta. El modelo barato (haiku, con
@@ -22,9 +29,14 @@ import { foldKeep, parseWhen, toolDate } from './reminder_dates.js';
  * Nunca se duplica: cada cosa tiene su clave (la incidencia y el motivo, el correo, el aviso).
  */
 
-export const DAY_CALLS = 24;      // llamadas a conectores o al modelo por persona y día
-export const DAY_USD = 0.25;      // gasto del modelo en leer correos, por persona y día
-export const CALL_USD = 0.03;
+// Cada llamada a un conector de la cuenta pasa por un modelo barato (haiku): cuenta como gasto. Los topes son por persona y día.
+export const DAY_CALLS = 50;      // llamadas a conectores o al modelo
+export const DAY_USD = 1.0;       // gasto estimado (conectores y lectura de correos)
+export const CALL_USD = 0.02;     // lo que se apunta por cada llamada a un conector
+export const VER_TICKET_PER_RUN = 8;   // ver_ticket por vuelta (solo de lo que cambió)
+export const MENTIONS_PER_RUN = 3;     // hilos leídos por vuelta
+export const TEAM_LIMIT = 300;         // incidencias del equipo que se miran (las más recientes)
+export const VISIT_LEAD_MIN = 60;      // las visitas avisan una hora antes
 export const WORK_HOURS = [7, 21];
 const DAY = 86_400_000;
 const pad = (n) => String(n).padStart(2, '0');
@@ -66,22 +78,38 @@ function pick(o, re) {
 }
 
 const CLOSED = /(resuelt|cerrad|closed|resolved|cancelad|finalizad|completad)/;
+// Gestión: 5000 RESUELTO, 6000 CERRADO. «ESPERANDO IT» (4000) no es esperar al cliente.
+const CLOSED_IDS = new Set([5000, 6000]);
 const WAITING = /(esperando (al |a |respuesta del? )?cliente|pendiente (del? )?cliente|waiting (for )?customer|en espera de cliente)/;
 
-/** Un ticket de Gestión, con lo que importa para los recordatorios. */
+/**
+ * Un ticket de Gestión, con lo que importa para los recordatorios. Forma real: buscar_tickets da id, asunto, estado
+ * ({ id, nombre }), organizacion, asignado_a, actualizado y creado (segundos desde 1970 en texto); ver_ticket añade
+ * fecha_visita, fecha_cierre, presencial, solicitante…
+ */
 export function normTicket(t) {
   const ref = str(pick(t, /^(id|numero|ticket_?id|ref|n)$/)).replace(/^#/, '').trim();
-  const sla = pick(t, /(sla|vencimiento|fecha_?limite|limite|due|deadline|fecha_?objetivo)/);
-  const close = pick(t, /(fecha_?(de_?)?cierre|cierre_?previst|prevision_?cierre)/);
+  const est = pick(t, /^(estado|status|state)$/);
+  const statusId = Number(est && typeof est === 'object' ? est.id : pick(t, /^(estado_?id|status_?id)$/));
+  const updated = pick(t, /^(actualizado|updated(_?at)?|modificado|fecha_?actualizacion|ultima_?actividad|last_?activity|ultimo_?movimiento)$/);
   return {
-    ref, title: clip(str(pick(t, /^(asunto|titulo|subject|title|resumen|summary|nombre)$/)), 160),
-    status: fold(str(pick(t, /^(estado|status|estado_?nombre|state)$/))),
-    client: clip(str(pick(t, /(organizacion|cliente|organization|client|empresa)/)), 80),
-    due: sla, close, visit: pick(t, /(visita|visit|cita|programad|scheduled)/),
-    updated: pick(t, /(actualiz|updated|modific|ultima_?actividad|last_?activity|ultimo_?movimiento)/),
+    ref, title: clip(str(pick(t, /^(asunto|titulo|subject|title|resumen|summary)$/)), 160),
+    status: fold(str(est ?? pick(t, /^(estado_?nombre|status_?name)$/))), status_id: Number.isFinite(statusId) && statusId > 0 ? statusId : null,
+    client: clip(str(pick(t, /^(organizacion|organizacion_?nombre|cliente|organization|client|empresa)$/)), 120),
+    assignee: clip(str(pick(t, /^(asignado_?a|asignado|tecnico|assignee|assigned_?to)$/)), 80),
+    due: pick(t, /^(sla|sla_?.*|vencimiento|fecha_?limite|limite|due(_?at|_?date)?|deadline|fecha_?objetivo)$/),
+    close: pick(t, /^(fecha_?(de_?)?cierre|cierre_?previst[oa]|prevision_?cierre)$/),
+    visit: pick(t, /^(fecha_?visita|visita(_?programada)?|fecha_?cita|cita|visit(_?date|_?at)?|scheduled(_?at)?)$/),
+    onsite: fold(str(pick(t, /^(presencial|on_?site)$/))),
+    updated, updated_raw: clip(str(updated), 40),
     link: str(pick(t, /^(url|enlace|link|web_?url|weblink)$/)),
   };
 }
+export const isClosed = (t) => CLOSED_IDS.has(t.status_id) || CLOSED.test(t.status);
+/** ¿La fecha lleva hora? Texto con HH:MM, o una marca de tiempo que no cae a medianoche. */
+const timedValue = (v, ms) => (/^\d{9,13}(\.\d+)?$/.test(String(v ?? '').trim()) || typeof v === 'number'
+  ? new Date(ms).getHours() + new Date(ms).getMinutes() > 0 : /\d{1,2}:\d{2}/.test(str(v)));
+const hm = (ms) => `${pad(new Date(ms).getHours())}:${pad(new Date(ms).getMinutes())}`;
 
 const ticketLabel = (t) => `Gestión #${t.ref}`;
 /** Una hora razonable para avisar: hoy a la siguiente hora en punto si es horario de trabajo, si no mañana a las 9. */
@@ -95,13 +123,13 @@ export function ticketFindings(tickets, { now = Date.now(), soonDays = 2, waitin
   const out = [];
   for (const raw of tickets) {
     const t = normTicket(raw);
-    if (!t.ref || !/^\d{1,10}$/.test(t.ref) || CLOSED.test(t.status)) continue;
-    const base = { source_ref: t.ref, source_label: ticketLabel(t), source_link: /^https:\/\//.test(t.link) ? t.link : '' };
+    if (!t.ref || !/^\d{1,10}$/.test(t.ref) || isClosed(t)) continue;
+    const base = { source_ref: t.ref, source_label: ticketLabel(t), source_link: /^https:\/\//.test(t.link) ? t.link : '', client: t.client };
     const name = `#${t.ref}${t.title ? ` · ${t.title}` : ''}`;
     for (const [field, what] of [[t.due, 'vence'], [t.close, 'cierre previsto']]) {
       const due = toolDate(field);
       if (due == null || due < startOf(now) - DAY || due > startOf(now) + (soonDays + 1) * DAY) continue;
-      const dueAt = /\d{1,2}:\d{2}/.test(str(field)) ? due : atHour(due, 9);
+      const dueAt = timedValue(field, due) ? due : atHour(due, 9);
       out.push({ ...base, kind: 'due', title: `${what === 'vence' ? 'Vence' : 'Cierre previsto'}: ${name}`, due_at: Math.max(now + 60_000, dueAt > now + 3 * 3_600_000 ? dueAt - 2 * 3_600_000 : dueAt),
         important: due < startOf(now) + DAY, reason: `La incidencia ${what === 'vence' ? 'vence' : 'tiene el cierre previsto'} el ${dayKey(due).split('-').reverse().join('/')}.`,
         source_key: `ticket:${t.ref}:${what === 'vence' ? 'due' : 'close'}:${dayKey(due)}` });
@@ -109,10 +137,11 @@ export function ticketFindings(tickets, { now = Date.now(), soonDays = 2, waitin
     }
     const visit = toolDate(t.visit);
     if (visit != null && visit >= startOf(now) && visit <= startOf(now) + (soonDays + 1) * DAY) {
-      const withTime = /\d{1,2}:\d{2}/.test(str(t.visit));
-      out.push({ ...base, kind: 'visit', title: `Visita programada: ${name}`, due_at: withTime ? Math.max(now + 60_000, visit - 3_600_000) : atHour(visit, 8, 30),
-        reason: `Hay una visita programada${t.client ? ` en ${t.client}` : ''}${withTime ? ` a las ${pad(new Date(visit).getHours())}:${pad(new Date(visit).getMinutes())}` : ''}.`,
-        source_key: `ticket:${t.ref}:visit:${dayKey(visit)}` });
+      const withTime = timedValue(t.visit, visit);
+      // A la hora de la visita (así sale bien en el calendario), y avisa una hora antes.
+      out.push({ ...base, kind: 'visit', title: `Visita programada: ${name}`, due_at: withTime ? visit : atHour(visit, 8, 30), lead_min: withTime ? VISIT_LEAD_MIN : 0,
+        person: t.assignee, reason: `Hay una visita programada${t.client ? ` en ${t.client}` : ''}${withTime ? ` a las ${hm(visit)}` : ''}.`,
+        source_key: `ticket:${t.ref}:visit:${withTime ? visit : dayKey(visit)}`, move_prefix: `ticket:${t.ref}:visit:` });
     }
     const upd = toolDate(t.updated);
     if (WAITING.test(t.status) && upd != null && upd < now - waitingDays * DAY) {
@@ -120,6 +149,34 @@ export function ticketFindings(tickets, { now = Date.now(), soonDays = 2, waitin
       out.push({ ...base, kind: 'waiting', title: `Seguimiento: ${name}`, due_at: nextSlot(now),
         reason: `Lleva ${days} días en «Esperando cliente» sin moverse${t.client ? ` (${t.client})` : ''}.`, source_key: `ticket:${t.ref}:waiting:${dayKey(upd)}` });
     }
+  }
+  return out;
+}
+
+/**
+ * Visitas del equipo: las incidencias abiertas de otros técnicos con fecha de visita en los próximos `days` días. Una por
+ * visita, con quién va (person), adónde (client) y la hora; la clave lleva la hora de la visita y move_prefix deja que una
+ * visita que se mueve mueva su recordatorio en vez de duplicarlo.
+ */
+export function teamVisitFindings(tickets, { now = Date.now(), days = 7, selfName = '' } = {}) {
+  const self = fold(selfName);
+  const out = [];
+  for (const raw of tickets) {
+    const t = normTicket(raw);
+    if (!t.ref || !/^\d{1,10}$/.test(t.ref) || isClosed(t)) continue;
+    if (self && fold(t.assignee) === self) continue; // las suyas ya salen como «Visita programada»
+    const visit = toolDate(t.visit);
+    if (visit == null || visit < now || visit > startOf(now) + (days + 1) * DAY) continue;
+    const withTime = timedValue(t.visit, visit);
+    const who = t.assignee || 'Alguien del equipo';
+    out.push({
+      kind: 'team_visit', title: clip(`Visita de ${who} a ${t.client || `la incidencia #${t.ref}`}`, 200),
+      note: clip([t.title, `Gestión #${t.ref}`].filter(Boolean).join('\n'), 600),
+      due_at: withTime ? visit : atHour(visit, 9), all_day: !withTime, lead_min: withTime ? VISIT_LEAD_MIN : 0,
+      person: t.assignee, client: t.client, source_ref: t.ref, source_label: ticketLabel(t), source_link: /^https:\/\//.test(t.link) ? t.link : '',
+      reason: `Visita programada en Gestión${withTime ? ` a las ${hm(visit)}` : ''}.`,
+      source_key: `team-visit:${t.ref}:${visit}`, move_prefix: `team-visit:${t.ref}:`,
+    });
   }
   return out;
 }
@@ -143,8 +200,10 @@ export function pendingMention(comments, selfName) {
 
 /* ---------- correo ---------- */
 
-const ASK = /(puedes|podrias|podeis|necesito|necesitamos|necesitaria|me envias|nos envias|enviame|envianos|mandame|me mandas|me pasas|pasame|nos pasas|confirmame|confirmanos|por favor|antes del?|como tarde|fecha limite|plazo|cuando puedas|recuerda|te pido|te pedimos|quedo a la espera|esperamos tu)/;
-const PROMISE = /(te lo envio|te envio|te lo mando|te mando|te lo paso|te paso|os envio|os lo envio|os mando|os paso|te llamo|os llamo|te digo algo|te confirmo|os confirmo|te contesto|lo reviso|lo miro|lo tengo listo|lo tendras|lo tendreis|te lo preparo|me pongo con ello)/;
+const ASK = /(puedes|podrias|podeis|necesito|necesitamos|necesitaria|me envias|nos envias|enviame|envianos|mandame|me mandas|me pasas|pasame|nos pasas|confirmame|confirmanos|por favor|antes del?|como tarde|fecha limite|plazo|cuando puedas|recuerda|te pido|te pedimos|quedo a la espera|esperamos tu|tienes que|teneis que|hay que|acuerdate de|no te olvides|pendiente de)/;
+const PROMISE = /(te lo envio|te envio|te lo mando|te mando|te lo paso|te paso|os envio|os lo envio|os mando|os paso|te llamo|os llamo|te digo algo|te confirmo|os confirmo|te contesto|lo reviso|lo miro|lo tengo listo|lo tendras|lo tendreis|te lo preparo|me pongo con ello|lo dejo hecho|me encargo)/;
+// Visitas y citas: alguien tiene que ir (o viene) a un sitio un día concreto.
+const VISIT = /(\b(?:ir|ire|ira|iremos|iran|vamos) a\b|\bpasar(?:e|a|emos|an)? por\b|pasamos por|me paso por|nos pasamos por|vendre a|vendra a|visita|visitar|\bcita\b|en vuestras oficinas|en sus oficinas|en nuestras oficinas|en vuestra oficina|en vuestras instalaciones|nos vemos el|nos vemos manana|quedamos el|quedamos manana|desplazamiento|desplazarme|presencial)/;
 
 export function normMail(m) {
   return {
@@ -158,22 +217,33 @@ export function normMail(m) {
   };
 }
 
-/** Correos que piden algo con fecha (recibidos) o en los que prometiste algo con fecha (enviados). Sin modelo. */
-export function mailFindings(mails, { sent = false, now = Date.now() } = {}) {
+/**
+ * Correos que piden algo con fecha (recibidos), en los que prometiste algo con fecha (enviados) o que hablan de una visita
+ * o una cita. Sin modelo. people (fichas de Personas) y orgs (organizaciones de Gestión ya guardadas): para rellenar quién
+ * y dónde cuando se reconocen en el correo.
+ */
+export function mailFindings(mails, { sent = false, now = Date.now(), people = [], orgs = [], db = null } = {}) {
   const found = [], unsure = [];
   for (const raw of mails) {
     const m = normMail(raw);
     if (!m.subject && !m.preview) continue;
     const text = `${m.subject}. ${m.preview}`;
     const f = fold(text);
-    if (!(sent ? PROMISE : ASK).test(f)) continue;
+    const visit = VISIT.test(f);
+    if (!(sent ? PROMISE : ASK).test(f) && !visit) continue;
     const ref = m.at ?? now;
     const when = parseWhen(text, ref);
     const key = `email:${m.id ? hash(m.id) : hash(m.subject + m.at)}`;
-    const base = { source_key: key, source_ref: m.subject, source_label: sent ? `Correo a ${m.to || 'un cliente'}` : `Correo de ${m.from || 'alguien'}`, source_link: /^https:\/\//.test(m.link) ? m.link : '', mail: m, sent };
+    const who = personIn(db, `${text} ${m.from} ${m.to}`, people);
+    const client = clientIn(`${text} ${m.from} ${m.to}`, orgs);
+    const base = { source_key: key, source_ref: m.subject, source_label: sent ? `Correo a ${m.to || 'un cliente'}` : `Correo de ${m.from || 'alguien'}`, source_link: /^https:\/\//.test(m.link) ? m.link : '', mail: m, sent,
+      person: who?.name ?? '', client };
     if (when.due_at != null && when.due_at > now - DAY && when.due_at < now + 120 * DAY) {
-      found.push({ ...base, title: clip(sent ? `Prometiste: ${m.subject || when.title}` : `Te piden: ${m.subject || when.title}`, 200), due_at: when.due_at,
-        reason: sent ? 'En un correo que enviaste te comprometiste con una fecha.' : `${m.from || 'Alguien'} te pide algo con fecha en un correo.` });
+      const what = visit ? (/\bcita\b|quedamos|nos vemos/.test(f) ? 'Cita' : 'Visita') : sent ? 'Prometiste' : 'Te piden';
+      found.push({ ...base, kind: visit ? 'visit' : 'mail', title: clip(`${what}: ${m.subject || when.title}`, 200), due_at: when.due_at, all_day: !!when.all_day,
+        lead_min: visit && !when.all_day ? VISIT_LEAD_MIN : 0,
+        reason: visit ? `${sent ? 'En un correo que enviaste' : `En un correo de ${m.from || 'alguien'}`} se habla de una visita o una cita con fecha.`
+          : sent ? 'En un correo que enviaste te comprometiste con una fecha.' : `${m.from || 'Alguien'} te pide algo con fecha en un correo.` });
     } else unsure.push(base);
   }
   return { found, unsure };
@@ -202,7 +272,7 @@ const READ_JSON = 'responde SOLO con el resultado de la herramienta en JSON, cop
 export function toolReader({ db, vault = null, runtime = null, env = process.env, caller = null }) {
   const call = caller ?? connectorCaller({ db, vault, runtime, env });
   const GESTION = /gesti/i, M365 = /outlook|microsoft|m365|office|365/i;
-  const where = { quien_soy: GESTION, buscar_tickets: GESTION, ver_hilo_ticket: GESTION, outlook_email_search: M365 };
+  const where = { quien_soy: GESTION, buscar_tickets: GESTION, ver_ticket: GESTION, ver_hilo_ticket: GESTION, outlook_email_search: M365 };
   return {
     has: (tool) => !!findReadTool(db, tool, where[tool] ?? /./),
     async read(tool, args) {
@@ -237,31 +307,108 @@ function budget(db, user, env, now) {
   };
 }
 
+/* ---------- lo leído de cada incidencia (ver_ticket) ---------- */
+
+const CACHE_FIELDS = /^(fecha_?visita|fecha_?cierre|fecha_?limite|presencial|asignado_?a|organizacion|asunto|estado|solicitante|tecnico_?externo|sla.*|url|enlace)$/;
+
+/** Lo que importa de ver_ticket (la respuesta puede venir tal cual o dentro de { ticket }). */
+export function ticketDetail(text) {
+  const o = jsonOf(text);
+  const t = o && typeof o === 'object' ? (o.id != null ? o : o.ticket ?? o.data ?? o) : null;
+  if (!t || typeof t !== 'object') return null;
+  const out = {};
+  for (const [k, v] of Object.entries(t)) if (CACHE_FIELDS.test(fold(k)) && (v == null || typeof v !== 'object' || k === 'estado')) out[k] = v;
+  return out;
+}
+
+function cacheOf(db, user, refs) {
+  const map = new Map();
+  const get = db.prepare('SELECT updated, data FROM reminder_ticket_cache WHERE user_id = ? AND ticket_ref = ?');
+  for (const ref of refs) {
+    const r = get.get(user.id, ref);
+    if (r) { try { map.set(ref, { updated: r.updated, data: JSON.parse(r.data) }); } catch { /* se vuelve a leer */ } }
+  }
+  return map;
+}
+
+/**
+ * Las incidencias con su detalle: se lee ver_ticket solo de las que no se han leído nunca o cuyo «actualizado» cambió, las
+ * propias primero y luego las más recientes, como mucho VER_TICKET_PER_RUN por vuelta (y dentro del tope del día). Lo que
+ * no da tiempo a leer se queda con lo de la última vez (mejor eso que nada) y se lee en la vuelta siguiente.
+ */
+async function withDetails(db, user, tools, money, own, team, cfg) {
+  const all = [...own, ...team];
+  const refs = [...new Set(all.map((t) => normTicket(t).ref).filter((r) => /^\d{1,10}$/.test(r)))];
+  const cache = cacheOf(db, user, refs);
+  let read = 0, skipped = 0;
+  if (tools.has('ver_ticket')) {
+    const max = Number(cfg.TEAMIT_REMINDERS_VER_TICKET ?? VER_TICKET_PER_RUN);
+    const seen = new Set();
+    const stale = all.map((raw, i) => ({ t: normTicket(raw), own: i < own.length }))
+      .filter(({ t }) => {
+        if (!/^\d{1,10}$/.test(t.ref) || seen.has(t.ref)) return false;
+        seen.add(t.ref);
+        return cache.get(t.ref)?.updated !== t.updated_raw;
+      })
+      .sort((a, b) => Number(b.own) - Number(a.own) || (toolDate(b.t.updated) ?? 0) - (toolDate(a.t.updated) ?? 0));
+    const save = db.prepare(`INSERT INTO reminder_ticket_cache (user_id, ticket_ref, updated, data, read_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (user_id, ticket_ref) DO UPDATE SET updated = excluded.updated, data = excluded.data, read_at = excluded.read_at`);
+    for (const { t } of stale) {
+      if (read >= max || !money.take(CALL_USD)) { skipped += 1; continue; }
+      read += 1;
+      const d = ticketDetail(await tools.read('ver_ticket', { id: Number(t.ref) }));
+      if (!d) continue;
+      save.run(user.id, t.ref, t.updated_raw, JSON.stringify(d), Date.now());
+      cache.set(t.ref, { updated: t.updated_raw, data: d });
+    }
+  }
+  // Lo de buscar_tickets manda (es más reciente); el detalle añade las fechas.
+  const merge = (raw) => { const c = cache.get(normTicket(raw).ref); return c ? { ...c.data, ...raw } : raw; };
+  return { own: own.map(merge), team: team.map(merge), read, skipped };
+}
+
 /* ---------- detectar ---------- */
 
 const SOURCE_OF = { outlook: 'email', teams: 'connector', calendario: 'connector', gestion: 'ticket' };
 
 /**
  * Busca lo que pide seguimiento para una persona y lo deja como recordatorio. Devuelve
- * { created, suggested, auto, sources: { ticket, email, connector: { status, found, created, note } } }.
+ * { created, suggested, auto, moved, sources: { ticket, team, email, connector: { status, found, created, note } } }.
  * tools: toolReader (o uno de mentira en las pruebas). runtime: para el modelo barato que lee correos sin fecha clara.
  */
-export async function detectForUser(db, user, { tools, runtime = null, env = process.env, now = Date.now() } = {}) {
+export async function detectForUser(db, user, { tools, runtime = null, env: cfg = process.env, now = Date.now() } = {}) {
   const s = getSettings(db, user, now);
-  const money = budget(db, user, env, now);
-  const out = { created: 0, suggested: 0, auto: 0, sources: {} };
-  const save = (source, list) => {
-    const mode = s.sources[source];
+  const money = budget(db, user, cfg, now);
+  const out = { created: 0, suggested: 0, auto: 0, moved: 0, sources: {} };
+  const people = (() => { try { return db.prepare('SELECT id, name, gestion_name FROM team_people WHERE active = 1 LIMIT 500').all(); } catch { return []; } })();
+  /** mode: suggest | auto, o 'active' para lo que la persona ya pidió con su ajuste (las visitas del equipo). */
+  const save = (source, list, mode = s.sources[source]) => {
     let n = 0;
     for (const f of list) {
       if (!f.title || n >= 15) continue;
-      const r = createReminder(db, user, {
-        title: f.title, note: f.note ?? '', due_at: f.due_at ?? null, all_day: !!f.all_day, important: !!f.important, source_key: f.source_key,
+      const who = f.person ? matchPerson(db, f.person, people) : null;
+      const body = {
+        title: f.title, note: f.note ?? '', due_at: f.due_at ?? null, all_day: !!f.all_day, important: !!f.important, lead_min: f.lead_min ?? 0,
+        person: who?.name ?? f.person ?? '', client: f.client ?? '', source_key: f.source_key,
         source_ref: f.source_ref, source_label: f.source_label, source_link: f.source_link, reason: f.reason,
-      }, { now, source, status: mode === 'auto' ? 'active' : 'suggested', createdBy: 'agent' });
+      };
+      // Una visita que se ha movido: se mueve el recordatorio que ya había (si sigue pendiente), no se crea otro.
+      if (f.move_prefix && !db.prepare('SELECT 1 AS x FROM reminders WHERE user_id = ? AND source = ? AND source_key = ?').get(user.id, source, f.source_key)) {
+        const old = db.prepare(`SELECT id FROM reminders WHERE user_id = ? AND source = ? AND source_key LIKE ? AND source_key <> ? AND status IN ('active', 'suggested')
+          ORDER BY created_at DESC LIMIT 1`).get(user.id, source, `${f.move_prefix}%`, f.source_key);
+        if (old) {
+          db.prepare(`UPDATE reminders SET source_key = ?, title = ?, note = ?, due_at = ?, all_day = ?, lead_min = ?, person = ?, person_id = ?, client = ?, reason = ?,
+              notified_at = NULL, updated_at = ? WHERE id = ?`)
+            .run(f.source_key, clip(body.title, 200), String(body.note).slice(0, 2000), body.due_at, body.all_day ? 1 : 0, body.lead_min, clip(body.person, 80), who?.id ?? null,
+              clip(body.client, 120), clip(body.reason, 300), now, old.id);
+          out.moved += 1;
+          continue;
+        }
+      }
+      const r = createReminder(db, user, body, { now, source, status: mode === 'auto' || mode === 'active' ? 'active' : 'suggested', createdBy: 'agent' });
       if (r.duplicate) continue;
       n += 1; out.created += 1;
-      if (mode === 'auto') out.auto += 1; else out.suggested += 1;
+      if (mode === 'auto' || mode === 'active') out.auto += 1; else out.suggested += 1;
     }
     return n;
   };
@@ -287,8 +434,8 @@ export async function detectForUser(db, user, { tools, runtime = null, env = pro
     note('connector', { found, created, note: 'Avisos de las vigilancias con fecha límite' });
   }
 
-  // Incidencias de Gestión.
-  if (s.sources.ticket !== 'off') {
+  // Incidencias de Gestión: las tuyas y, si está encendido, las visitas del equipo.
+  if (s.sources.ticket !== 'off' || s.team_visits) {
     try {
       if (!tools?.has('buscar_tickets')) note('ticket', { status: 'unavailable', note: 'Hace falta el conector de Gestión con «buscar_tickets».' });
       else {
@@ -298,24 +445,39 @@ export async function detectForUser(db, user, { tools, runtime = null, env = pro
           self = clip(str(pick(me ?? {}, /^(nombre|name|nombre_?completo|full_?name|display_?name)$/)), 80);
           if (self) db.prepare('UPDATE reminder_settings SET self_name = ? WHERE user_id = ?').run(self, user.id);
         }
-        if (!self) note('ticket', { status: 'unavailable', note: 'No sé tu nombre en Gestión (quien_soy no respondió).' });
-        else if (!money.take(CALL_USD)) note('ticket', { status: 'budget', note: 'Tope diario de consultas alcanzado.' });
-        else {
-          const list = listIn(jsonOf(await tools.read('buscar_tickets', { asignado: self, limite: 100 })));
-          const findings = ticketFindings(list, { now, soonDays: s.soon_days, waitingDays: s.waiting_days });
-          // Menciones: solo en las que se han movido desde la última vez, como mucho 3 hilos.
+        const open = (list) => list.filter((t) => { const n = normTicket(t); return n.ref && !isClosed(n); });
+        let own = [], team = [];
+        if (s.sources.ticket !== 'off') {
+          if (!self) note('ticket', { status: 'unavailable', note: 'No sé tu nombre en Gestión (quien_soy no respondió).' });
+          else if (!money.take(CALL_USD)) note('ticket', { status: 'budget', note: 'Tope diario de consultas alcanzado.' });
+          else own = open(listIn(jsonOf(await tools.read('buscar_tickets', { asignado: self, limite: 100 }))));
+        }
+        if (s.team_visits) {
+          if (!money.take(CALL_USD)) note('team', { status: 'budget', note: 'Tope diario de consultas alcanzado.' });
+          else team = open(listIn(jsonOf(await tools.read('buscar_tickets', { limite: TEAM_LIMIT })))).filter((t) => !self || fold(normTicket(t).assignee) !== fold(self));
+        }
+        const d = await withDetails(db, user, tools, money, own, team, cfg);
+        if (s.sources.ticket !== 'off' && !out.sources.ticket) {
+          const findings = ticketFindings(d.own, { now, soonDays: s.soon_days, waitingDays: s.waiting_days });
+          // Menciones: solo en las que se han movido desde la última vez, como mucho MENTIONS_PER_RUN hilos.
           if (tools.has('ver_hilo_ticket')) {
             const since = s.last_detect_at ?? now - 3 * DAY;
-            const moved = list.map(normTicket).filter((t) => t.ref && !CLOSED.test(t.status) && (toolDate(t.updated) ?? 0) > since).slice(0, 3);
+            const moved = d.own.map(normTicket).filter((t) => t.ref && (toolDate(t.updated) ?? 0) > since).slice(0, MENTIONS_PER_RUN);
             for (const t of moved) {
               if (!money.take(CALL_USD)) break;
               const thread = jsonOf(await tools.read('ver_hilo_ticket', { id: Number(t.ref), limite: 15 }));
               const m = pendingMention(listIn(thread), self);
-              if (m) findings.push({ title: `Te mencionan: #${t.ref}${t.title ? ` · ${t.title}` : ''}`, due_at: nextSlot(now), source_ref: t.ref, source_label: `Gestión #${t.ref}`,
+              if (m) findings.push({ title: `Te mencionan: #${t.ref}${t.title ? ` · ${t.title}` : ''}`, due_at: nextSlot(now), source_ref: t.ref, source_label: `Gestión #${t.ref}`, client: t.client,
                 source_link: /^https:\/\//.test(t.link) ? t.link : '', reason: `${m.author || 'Alguien'} te menciona y sigue sin respuesta: «${m.text}»`, source_key: `ticket:${t.ref}:mention:${m.at ?? hash(m.text)}` });
             }
           }
-          note('ticket', { found: findings.length, created: save('ticket', findings), note: `${list.length} incidencias tuyas revisadas` });
+          note('ticket', { found: findings.length, created: save('ticket', findings),
+            note: `${own.length} incidencias tuyas abiertas revisadas${d.read ? `, ${d.read} leídas en detalle` : ''}${d.skipped ? ` (${d.skipped} para la próxima vuelta)` : ''}` });
+        }
+        if (s.team_visits && !out.sources.team) {
+          const visits = teamVisitFindings(d.team, { now, days: s.visit_days, selfName: self });
+          // Las visitas del equipo las pidió la persona con su ajuste: se apuntan directamente (salen en el calendario).
+          note('team', { found: visits.length, created: save('ticket', visits, 'active'), note: `${team.length} incidencias abiertas del equipo revisadas` });
         }
       }
     } catch (err) { note('ticket', { status: 'failed', note: clip(err.message, 160) }); }
@@ -327,16 +489,17 @@ export async function detectForUser(db, user, { tools, runtime = null, env = pro
       if (!tools?.has('outlook_email_search')) note('email', { status: 'unavailable', note: 'Conecta Microsoft 365 para revisar el correo.' });
       else {
         const after = new Date(Math.max(s.last_detect_at ?? 0, now - 2 * DAY)).toISOString();
+        const orgs = cachedOrganizations();
         const found = [], unsure = [];
         let read = 0;
         for (const [args, sent] of [[{ afterDateTime: after, limit: 25 }, false], [{ folderName: 'Sent Items', order: 'newest', limit: 15 }, true]]) {
           if (!money.take(CALL_USD)) break;
           const mails = listIn(jsonOf(await tools.read('outlook_email_search', args))).filter((m) => sent || (toolDate(pick(m, /^(received(_?date_?time)?|date|fecha|datetime)$/)) ?? now) >= now - 2 * DAY);
           read += mails.length;
-          const r = mailFindings(mails, { sent, now });
+          const r = mailFindings(mails, { sent, now, people, orgs, db });
           found.push(...r.found); unsure.push(...r.unsure);
         }
-        if (unsure.length && runtime) found.push(...await mailsWithModel(db, runtime, user, unsure.slice(0, 8), { env, now, money }));
+        if (unsure.length && runtime) found.push(...await mailsWithModel(db, runtime, user, unsure.slice(0, 8), { env: cfg, now, money }));
         note('email', { found: found.length, created: save('email', found), note: `${read} correos revisados` });
       }
     } catch (err) { note('email', { status: 'failed', note: clip(err.message, 160) }); }
