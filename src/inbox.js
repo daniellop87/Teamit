@@ -4,6 +4,7 @@ import { answerQuestion } from './messaging.js';
 import { recordUndo } from './undo.js';
 import { changeSentence, forWhom } from './change_glance.js';
 import { timeNudges } from './timetrack.js';
+import { vaultInboxItems } from './vault_view.js';
 
 /**
  * Bandeja de lo que espera a una persona, en un solo sitio: preguntas de los agentes, decisiones (planes, cambios,
@@ -23,7 +24,7 @@ import { timeNudges } from './timetrack.js';
 
 const RECENT_MS = 14 * 86400e3;
 const RANK = { urgent: 0, normal: 1, info: 2 };
-const KIND_RANK = { question: 0, meeting: 0, approval: 1, change: 1, vm: 1, proposal: 2, notice: 2, blocked: 3, time: 3, review: 4 };
+const KIND_RANK = { question: 0, meeting: 0, approval: 1, change: 1, vm: 1, access: 1, reauth: 1, proposal: 2, notice: 2, blocked: 3, time: 3, review: 4 };
 /** Una reunión se recuerda (la mano se levanta) desde 15 minutos antes; deja de verse media hora después de empezar. */
 export const MEETING_SOON_MS = 15 * 60_000;
 export const MEETING_GONE_MS = 30 * 60_000;
@@ -44,7 +45,7 @@ const glance = (b, i) => ({
   ...(['user', 'other', 'none'].includes(b.owner_kind) ? { owner_kind: b.owner_kind } : {}),
 });
 
-export function buildInbox(db, user, access, now = Date.now()) {
+export function buildInbox(db, user, access, now = Date.now(), { vault = null } = {}) {
   const agents = new Map(db.prepare('SELECT id, name, title FROM agents').all().map((a) => [a.id, a]));
   const who = (id) => {
     const a = agents.get(id);
@@ -197,6 +198,12 @@ export function buildInbox(db, user, access, now = Date.now()) {
     }
   }
 
+  // Credenciales: lo que piden los agentes y los inicios de sesión que hay que repetir. Decide quien puede tocar el vault
+  // (hoy, solo los administradores: el resto ni ve las peticiones).
+  if (vault && access.admin) {
+    try { items.push(...vaultInboxItems(db, vault, { who })); } catch { /* el vault no debe dejar sin bandeja */ }
+  }
+
   // Trabajo terminado que espera tu visto bueno, y trabajo atascado.
   {
     const s = scope('t.project_id');
@@ -241,6 +248,7 @@ export function buildInbox(db, user, access, now = Date.now()) {
       waiting,
       urgent: items.filter((i) => i.severity === 'urgent').length,
       questions: items.filter((i) => i.kind === 'question').length,
+      credentials: items.filter((i) => i.kind === 'access' || i.kind === 'reauth').length,
       total: items.length,
     },
     at: now,
@@ -248,10 +256,10 @@ export function buildInbox(db, user, access, now = Date.now()) {
 }
 
 /** /api/inbox (la bandeja) y /api/questions/:id/answer (responder a un agente). */
-export async function inboxApi({ db, req, res, user, parts, h, access, worker }) {
+export async function inboxApi({ db, req, res, user, parts, h, access, worker, vault = null }) {
   const [resource, id, sub] = parts;
   if (resource === 'inbox' && !id && req.method === 'GET') {
-    h.send(res, 200, buildInbox(db, user, access));
+    h.send(res, 200, buildInbox(db, user, access, Date.now(), { vault }));
     return true;
   }
   if (resource === 'questions' && id && sub === 'answer' && req.method === 'POST') {

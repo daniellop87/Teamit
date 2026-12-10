@@ -41,7 +41,29 @@ const ALLOWED = {
   oauth_client: ['client_id', 'client_secret', 'refresh_token'],
   proxmox: ['secret'],
   service_key: ['key'],
+  oauth2: ['client_id', 'client_secret', 'refresh_token'],
 };
+
+/** Una concesión «para siempre» caduca el 1 de enero del año 3000. */
+export const FOREVER = 32_503_680_000_000;
+/** Duraciones que ofrece una persona al conceder: 1 h, hasta el final del día, 7 días o siempre. */
+export const GRANT_DURATIONS = ['1h', 'today', '7d', 'always'];
+/** Errores del servidor de tokens que significan «hay que volver a iniciar sesión» (no un fallo pasajero). */
+const REAUTH_ERRORS = new Set(['invalid_grant', 'interaction_required', 'consent_required', 'login_required', 'invalid_client', 'unauthorized_client']);
+
+/** Quién inició sesión, a partir del id_token (solo para enseñarlo: no se usa para decidir nada). Nunca guarda el token. */
+export function accountFromIdToken(idToken) {
+  if (typeof idToken !== 'string') return null;
+  const part = idToken.split('.')[1];
+  if (!part) return null;
+  try {
+    const c = JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
+    const clean = (v, n = 120) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f]/g, '').slice(0, n) : undefined);
+    const out = { username: clean(c.preferred_username ?? c.upn ?? c.email), name: clean(c.name), tenant: clean(c.tid, 60) };
+    for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
+    return Object.keys(out).length ? out : null;
+  } catch { return null; }
+}
 
 /** Valida y normaliza los campos SECRETOS de un secreto. */
 function normalizeFields(type, fields, params = {}) {
@@ -134,6 +156,7 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
   const tokenInflight = new Map();
   const tokenErrors = new Map();
   const pendingAuth = new Map(); // state -> { id, verifier, actor, exp, redirect }
+  const pendingDevice = new Map(); // flow_id -> { id, actor, device_code, interval, exp, nextAt }: solo en memoria
   const revealEnabled = () => env.TEAMIT_VAULT_ALLOW_REVEAL === '1';
   const revealLog = new Map(); // actor -> instantes (limite de ritmo)
   const denyLog = new Map(); // evita repetir el mismo rechazo a cada ejecucion
@@ -173,6 +196,7 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
       params: parse(r.params, {}),
       env: parse(r.env_map, []).map((m) => ({ env: m.env, as: m.as ?? 'env', kind: m.field ? 'secreto' : m.param ? 'parametro' : 'calculada' })),
       ...(r.type === 'oauth_client' && parse(r.params, {}).grant === 'authorization_code' ? { authorization: hasField(r, 'refresh_token') ? 'authorized' : 'pending' } : {}),
+      ...(r.type === 'oauth2' ? { oauth: oauthState(r) } : {}),
       expires_at: r.expires_at, rotate_every_days: days, version: r.version, created_by: r.created_by, created_at: r.created_at,
       updated_at: r.updated_at, last_rotated_at: r.last_rotated_at, last_used_at: r.last_used_at, use_count: r.use_count,
       expired: !!(r.expires_at && r.expires_at < at),
@@ -253,8 +277,79 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
 
   // ------------------------------------------------------------ seleccion y tokens OAuth
   const tokenKey = (r) => `${r.id}:${r.version}`;
-  const validToken = (r) => { const t = tokenCache.get(tokenKey(r)); return t && t.expires_at - 60_000 > now() ? t : null; };
-  const wantsToken = (r) => r.type === 'oauth_client' && ['token', 'both'].includes(parse(r.params, {}).inject);
+  // Margen para renovar antes de que caduque: los inicios de sesión de una persona (oauth2) se renuevan 5 minutos antes.
+  const marginOf = (r) => (r.type === 'oauth2' ? 300_000 : 60_000);
+  const validToken = (r) => {
+    let t = tokenCache.get(tokenKey(r));
+    if (!t && r.type === 'oauth2') t = loadToken(r);
+    return t && t.expires_at - marginOf(r) > now() ? t : null;
+  };
+  const wantsToken = (r) => r.type === 'oauth2' || (r.type === 'oauth_client' && ['token', 'both'].includes(parse(r.params, {}).inject));
+
+  // --- token de acceso de los inicios de sesión (oauth2): cifrado con la clave maestra, ligado al secreto y a su versión
+  const tokenRow = (id) => db.prepare('SELECT * FROM oauth_tokens WHERE secret_id = ?').get(id);
+  const tokenAad = (id, version) => `tok:${id}:${version}`;
+  function loadToken(r) {
+    const t = tokenRow(r.id);
+    if (!t || !t.ct || t.version !== r.version) return null;
+    try {
+      const access_token = open(kek, { iv: t.iv, tag: t.tag, ct: t.ct }, tokenAad(r.id, t.version)).toString('utf8');
+      const v = { access_token, expires_at: Number(t.expires_at), scope: parse(r.params, {}).scopes };
+      tokenCache.set(tokenKey(r), v);
+      return v;
+    } catch { return null; }
+  }
+  /** Guarda el estado del inicio de sesión. `token` (opcional) se cifra; la cuenta, el estado y el error no son secretos. */
+  function saveOAuthState(id, version, { token, account, status, error, signedIn } = {}) {
+    const cur = tokenRow(id);
+    const same = cur && cur.version === version;
+    const t = now();
+    const sealed = token ? seal(kek, Buffer.from(token.access_token), tokenAad(id, version)) : null;
+    const n = {
+      kid: sealed ? keyId(kek) : same ? cur.kid : null,
+      iv: sealed ? sealed.iv : same ? cur.iv : null,
+      tag: sealed ? sealed.tag : same ? cur.tag : null,
+      ct: sealed ? sealed.ct : same ? cur.ct : null,
+      expires_at: token ? token.expires_at : same ? cur.expires_at : null,
+      account: account ? json(account) : cur?.account ?? '{}',
+      status: status ?? cur?.status ?? 'pending',
+      last_error: error === undefined ? cur?.last_error ?? null : error,
+      signed_in_at: signedIn ? t : cur?.signed_in_at ?? null,
+      refreshed_at: token ? t : cur?.refreshed_at ?? null,
+    };
+    db.prepare(`INSERT INTO oauth_tokens (secret_id, version, kid, iv, tag, ct, expires_at, account, status, last_error, signed_in_at, refreshed_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (secret_id) DO UPDATE SET version = excluded.version, kid = excluded.kid, iv = excluded.iv, tag = excluded.tag, ct = excluded.ct,
+        expires_at = excluded.expires_at, account = excluded.account, status = excluded.status, last_error = excluded.last_error,
+        signed_in_at = excluded.signed_in_at, refreshed_at = excluded.refreshed_at, updated_at = excluded.updated_at`)
+      .run(id, version, n.kid, n.iv, n.tag, n.ct, n.expires_at, n.account, n.status, n.last_error, n.signed_in_at, n.refreshed_at, t);
+    if (token) tokenCache.set(`${id}:${version}`, token);
+  }
+  /** Estado público del inicio de sesión (sin tokens). */
+  function oauthState(r) {
+    const t = tokenRow(r.id);
+    const p = parse(r.params, {});
+    return {
+      provider: p.provider ?? 'generic', flow: p.flow ?? null, tenant: p.tenant ?? null, scopes: p.scopes ?? '',
+      status: t?.status ?? 'pending', account: parse(t?.account, {}) ?? {},
+      token_expires_at: t?.ct && t.version === r.version ? Number(t.expires_at) : null,
+      signed_in_at: t?.signed_in_at ?? null, refreshed_at: t?.refreshed_at ?? null, last_error: t?.last_error ?? null,
+    };
+  }
+  /** Qué cuenta ha iniciado sesión: el id_token o, en Microsoft y si los permisos lo dejan, Graph /me. */
+  async function accountOf(params, data) {
+    const fromId = accountFromIdToken(data.id_token);
+    if (fromId) return fromId;
+    if (params.provider !== 'microsoft' || !/graph\.microsoft\.com/.test(params.scopes ?? '')) return null;
+    try {
+      const res = await fetchImpl('https://graph.microsoft.com/v1.0/me?%24select=displayName,userPrincipalName,mail', { headers: { authorization: `Bearer ${data.access_token}`, accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(8000) });
+      if (!res.ok) return null;
+      const me = JSON.parse((await res.text()).slice(0, 20_000));
+      const clean = (v) => (typeof v === 'string' ? v.slice(0, 120) : undefined);
+      const out = { username: clean(me.userPrincipalName ?? me.mail), name: clean(me.displayName) };
+      return out.username || out.name ? out : null;
+    } catch { return null; }
+  }
 
   /** Que credenciales corresponden a una ejecucion (sin descifrar nada todavia). */
   function selectFor({ projectId, agentId, mode = 'plan', connectorIds = [], ticketId = null, runId = null, types = null }) {
@@ -265,10 +360,11 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     for (const r of db.prepare('SELECT * FROM secrets WHERE enabled = 1').all()) {
       if (INTERNAL_TYPES.has(r.type)) continue; // de uso interno: nunca llegan a un agente
       if (types && !types.includes(r.type)) continue; // p. ej. el Navegador solo recibe inicios de sesión web
-      if (r.scope === 'project' && r.project_id !== projectId) continue;
+      // Una concesión (una persona dijo que sí para este proyecto y este agente) vale aunque la credencial sea de otro proyecto.
+      const granted = grants.some((g) => g.secret_id === r.id && (g.agent_id === null || g.agent_id === agentId));
+      if (r.scope === 'project' && r.project_id !== projectId && !granted) continue;
       if (r.connector_id && !connectorIds.includes(r.connector_id)) continue;
       const allow = parse(r.agent_ids, []);
-      const granted = grants.some((g) => g.secret_id === r.id && (g.agent_id === null || g.agent_id === agentId));
       if (allow.length && !allow.includes(agentId) && !granted) continue;
       if (r.expires_at && r.expires_at < t) {
         const k = `${r.id}:${agentId}`;
@@ -281,10 +377,10 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     return { candidates, withheld };
   }
 
-  /** Llama al servidor de tokens del proveedor. Nunca se registra ni se devuelve nada de la peticion. */
-  async function callTokenEndpoint(params, fields, form) {
-    const url = new URL(params.token_url);
-    if (!canSendSecret(url)) throw new VaultError('token_url debe ser https');
+  /** Envía un formulario al proveedor (servidor de tokens o de códigos de dispositivo). Devuelve { ok, status, data, error }. */
+  async function postForm(endpoint, params, fields, form) {
+    const url = new URL(endpoint);
+    if (!canSendSecret(url)) throw new VaultError('La dirección del proveedor debe ser https');
     const headers = { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' };
     const body = new URLSearchParams(form);
     if (fields.client_id) {
@@ -300,30 +396,39 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     const text = (await res.text()).slice(0, 50_000);
     let data = {};
     try { data = JSON.parse(text); } catch { /* respuesta que no es JSON */ }
-    if (!res.ok || typeof data.access_token !== 'string') {
-      const code = typeof data.error === 'string' ? data.error.replace(/[^A-Za-z0-9_ .-]/g, '').slice(0, 60) : `HTTP ${res.status}`;
-      throw new VaultError(`El servidor de tokens rechazo la petición (${code})`, 502);
+    // Solo el código de error (p. ej. invalid_grant): la descripción del proveedor puede llevar datos y no se guarda.
+    const error = typeof data.error === 'string' ? data.error.replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 60) : null;
+    return { ok: res.ok, status: res.status, data, error };
+  }
+
+  /** Llama al servidor de tokens del proveedor. Nunca se registra ni se devuelve nada de la petición. */
+  async function callTokenEndpoint(params, fields, form) {
+    const r = await postForm(params.token_url, params, fields, form);
+    if (!r.ok || typeof r.data.access_token !== 'string') {
+      const e = new VaultError(`El servidor de tokens rechazo la petición (${r.error ?? `HTTP ${r.status}`})`, 502);
+      e.code = r.error ?? `http_${r.status}`;
+      throw e;
     }
-    return data;
+    return r.data;
   }
 
   const ttlOf = (data) => { const n = Number(data.expires_in); return Number.isFinite(n) && n > 0 ? Math.min(n, 86_400) : 3600; };
 
   /** Obtiene (o renueva) el token de acceso de una credencial OAuth y lo deja en memoria. Si el proveedor rota el refresh token, se guarda como version nueva. */
-  async function mint(r) {
+  async function mint(r, { force = false } = {}) {
     const key = tokenKey(r);
-    if (validToken(r)) return;
+    if (!force && validToken(r)) return;
     if (tokenInflight.has(key)) return tokenInflight.get(key);
     const job = (async () => {
       const fields = readVersion(r.id, r.version);
       const params = parse(r.params, {});
-      const grant = params.grant ?? 'client_credentials';
+      const grant = r.type === 'oauth2' ? 'refresh_token' : params.grant ?? 'client_credentials';
       const form = {};
       if (grant === 'client_credentials') {
         form.grant_type = 'client_credentials';
         if (params.audience) form.audience = params.audience;
       } else {
-        if (!fields.refresh_token) throw new VaultError('Pendiente de autorizar: todavía no hay refresh token (autoriza la credencial desde el panel)', 409);
+        if (!fields.refresh_token) throw new VaultError(r.type === 'oauth2' ? 'Falta iniciar sesión: entra desde Credenciales («Iniciar sesión»)' : 'Pendiente de autorizar: todavía no hay refresh token (autoriza la credencial desde el panel)', 409);
         form.grant_type = 'refresh_token';
         form.refresh_token = fields.refresh_token;
       }
@@ -334,7 +439,9 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
       if (grant !== 'client_credentials' && typeof data.refresh_token === 'string' && data.refresh_token.length >= MIN_VALUE && data.refresh_token !== fields.refresh_token) {
         version = api.setValue(r.id, { refresh_token: data.refresh_token }, { actor: 'system', reason: 'rotacion del refresh token por el proveedor' });
       }
-      tokenCache.set(`${r.id}:${version}`, { access_token: data.access_token, expires_at: now() + ttl * 1000, scope: typeof data.scope === 'string' ? data.scope.slice(0, 300) : params.scopes });
+      const token = { access_token: data.access_token, expires_at: now() + ttl * 1000, scope: typeof data.scope === 'string' ? data.scope.slice(0, 300) : params.scopes };
+      if (r.type === 'oauth2') saveOAuthState(r.id, version, { token, status: 'ok', error: null, account: accountFromIdToken(data.id_token) ?? undefined });
+      else tokenCache.set(`${r.id}:${version}`, token);
       audit('token_issued', { secret: r, detail: { grant, expires_in: ttl } });
     })();
     tokenInflight.set(key, job);
@@ -343,7 +450,9 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
       tokenErrors.delete(key);
     } catch (e) {
       tokenErrors.set(key, e.message);
-      audit('token_error', { secret: r, detail: { error: e.message.slice(0, 150) } });
+      audit('token_error', { secret: r, detail: { error: e.message.slice(0, 150), ...(e.code ? { code: e.code } : {}) } });
+      // Un inicio de sesión que el proveedor ya no acepta: hay que volver a entrar (la Bandeja lo avisa). Un fallo de red, no.
+      if (r.type === 'oauth2' && REAUTH_ERRORS.has(e.code)) saveOAuthState(r.id, r.version, { status: 'reauth', error: e.code });
       throw e;
     } finally {
       tokenInflight.delete(key);
@@ -456,15 +565,34 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
     },
 
     // ------------------------------------------------------------ concesiones y peticiones
-    grant({ secret_id, project_id, agent_id = null, hours = 24 }, actor, request_id = null) {
-      const r = row(secret_id);
+    /**
+     * Hasta cuándo vale una concesión. `duration`: '1h', 'today' (hasta el final del día, al menos 1 hora), '7d' o 'always'.
+     * Sin duración, `hours` (1 a 168, por defecto 24), como antes.
+     */
+    grantUntil({ duration, hours } = {}) {
+      const t = now();
+      if (duration !== undefined && duration !== null && duration !== '') {
+        if (!GRANT_DURATIONS.includes(duration)) throw new VaultError(`duration debe ser uno de: ${GRANT_DURATIONS.join(', ')}`);
+        if (duration === '1h') return t + 3_600_000;
+        if (duration === '7d') return t + 7 * 86_400_000;
+        if (duration === 'always') return FOREVER;
+        const end = new Date(t);
+        end.setHours(23, 59, 59, 999);
+        return Math.max(end.getTime(), t + 3_600_000);
+      }
       const h = Math.min(Math.max(Number(hours) || 24, 1), 168);
+      return t + h * 3_600_000;
+    },
+    grant({ secret_id, project_id, agent_id = null, hours = 24, duration = null }, actor, request_id = null) {
+      const r = row(secret_id);
+      const until = api.grantUntil({ duration, hours });
       const id = randomUUID();
-      db.prepare('INSERT INTO secret_grants (id, secret_id, agent_id, project_id, expires_at, granted_by, request_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, r.id, agent_id, project_id, now() + h * 3_600_000, actor, request_id, now());
-      audit('grant', { secret: r, actor, project_id, detail: { agent: agent_id, hours: h } });
+      db.prepare('INSERT INTO secret_grants (id, secret_id, agent_id, project_id, expires_at, granted_by, request_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, r.id, agent_id, project_id, until, actor, request_id, now());
+      audit('grant', { secret: r, actor, project_id, detail: { agent: agent_id, ...(duration ? { duration } : { hours: Math.round((until - now()) / 3_600_000) }) } });
       return id;
     },
-    grants: () => db.prepare('SELECT g.*, s.name AS secret_name FROM secret_grants g JOIN secrets s ON s.id = g.secret_id WHERE g.expires_at > ? ORDER BY g.expires_at').all(now()),
+    grants: () => db.prepare('SELECT g.*, s.name AS secret_name FROM secret_grants g JOIN secrets s ON s.id = g.secret_id WHERE g.expires_at > ? ORDER BY g.expires_at').all(now())
+      .map((g) => ({ ...g, forever: g.expires_at >= FOREVER })),
     revokeGrant(id, actor) {
       const g = db.prepare('SELECT * FROM secret_grants WHERE id = ?').get(id);
       if (!g) throw new VaultError('Concesión no encontrada', 404);
@@ -486,14 +614,15 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
       return id;
     },
     requests: ({ status } = {}) => db.prepare(`SELECT * FROM secret_requests ${status ? 'WHERE status = ?' : ''} ORDER BY created_at DESC LIMIT 200`).all(...(status ? [status] : [])),
-    decideRequest(id, decision, { actor, hours = 24, secret_id = null, note = '' }) {
+    request: (id) => db.prepare('SELECT * FROM secret_requests WHERE id = ?').get(id) ?? null,
+    decideRequest(id, decision, { actor, hours = 24, duration = null, secret_id = null, note = '' }) {
       const q = db.prepare('SELECT * FROM secret_requests WHERE id = ?').get(id);
       if (!q) throw new VaultError('Petición no encontrada', 404);
       if (q.status !== 'pending') throw new VaultError(`La petición ya esta ${q.status}`, 409);
       if (decision === 'approve') {
-        const sid = secret_id ?? q.secret_id;
+        const sid = secret_id || q.secret_id;
         if (!sid) throw new VaultError('Indica a que secreto se concede el acceso (secret_id): la petición no apuntaba a uno existente');
-        api.grant({ secret_id: sid, project_id: q.project_id, agent_id: q.agent_id, hours }, actor, id);
+        api.grant({ secret_id: sid, project_id: q.project_id, agent_id: q.agent_id, hours, duration }, actor, id);
         db.prepare("UPDATE secret_requests SET status = 'approved', secret_id = ?, decided_by = ?, decided_at = ?, note = ? WHERE id = ?").run(row(sid).id, actor, now(), String(note).slice(0, 500), id);
       } else if (decision === 'reject') {
         db.prepare("UPDATE secret_requests SET status = 'rejected', decided_by = ?, decided_at = ?, note = ? WHERE id = ?").run(actor, now(), String(note).slice(0, 500), id);
@@ -639,17 +768,21 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
 
     // ------------------------------------------------------------ OAuth con consentimiento (authorization code + PKCE)
     /** Inicia la autorizacion: devuelve la direccion a la que debe ir el administrador para conceder el acceso. */
-    oauthStart(id, actor) {
+    oauthStart(id, actor, { base = '' } = {}) {
       const r = row(id);
       const params = parse(r.params, {});
-      if (r.type !== 'oauth_client' || params.grant !== 'authorization_code') throw new VaultError('Esta credencial no usa autorización con consentimiento (grant authorization_code)', 409);
-      if (!publicUrl) throw new VaultError('Define TEAMIT_PUBLIC_URL (la dirección publica del panel): el proveedor devuelve al usuario a esa dirección después de autorizar', 409);
+      const codeFlow = (r.type === 'oauth_client' && params.grant === 'authorization_code') || (r.type === 'oauth2' && params.flow === 'authorization_code');
+      if (!codeFlow) throw new VaultError('Esta credencial no usa autorización con consentimiento (grant authorization_code)', 409);
+      // Sin dirección pública vale la del propio equipo (http://localhost o 127.0.0.1): los proveedores la admiten para apps de escritorio.
+      const loopback = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(base) ? base : '';
+      const site = publicUrl || loopback;
+      if (!site) throw new VaultError('Define TEAMIT_PUBLIC_URL (la dirección publica del panel): el proveedor devuelve al usuario a esa dirección después de autorizar', 409);
       prunePending();
       if (pendingAuth.size >= 20) throw new VaultError('Hay demasiadas autorizaciones en curso: espera unos minutos', 429);
       const fields = readVersion(r.id, r.version);
       const state = randomBytes(24).toString('base64url');
       const verifier = randomBytes(32).toString('base64url');
-      const redirect = new URL('/api/vault/oauth/callback', publicUrl).href;
+      const redirect = new URL('/api/vault/oauth/callback', site).href;
       const u = new URL(params.auth_url);
       u.searchParams.set('response_type', 'code');
       u.searchParams.set('client_id', fields.client_id);
@@ -684,9 +817,126 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
         throw new VaultError('El proveedor no devolvio un refresh token (suele hacer falta pedir acceso sin conexión: parámetro auth_params, por ejemplo access_type=offline&prompt=consent)', 502);
       }
       const version = api.setValue(r.id, { refresh_token: data.refresh_token }, { actor: p.actor, reason: 'autorizacion OAuth' });
-      tokenCache.set(`${r.id}:${version}`, { access_token: data.access_token, expires_at: now() + ttlOf(data) * 1000, scope: params.scopes });
+      const token = { access_token: data.access_token, expires_at: now() + ttlOf(data) * 1000, scope: params.scopes };
+      if (r.type === 'oauth2') saveOAuthState(r.id, version, { token, status: 'ok', error: null, signedIn: true, account: (await accountOf(params, data)) ?? undefined });
+      else tokenCache.set(`${r.id}:${version}`, token);
       audit('oauth_authorized', { secret: r, actor: p.actor, detail: { version } });
       return { name: r.name };
+    },
+
+    // ------------------------------------------------------------ inicio de sesión con código de dispositivo (RFC 8628)
+    /**
+     * Empieza el inicio de sesión: pide al proveedor un código para la persona. Devuelve lo que hay que enseñarle
+     * ({ flow_id, user_code, verification_uri, expires_in, interval }). El device_code no sale nunca del servidor.
+     */
+    async oauthDeviceStart(id, actor) {
+      const r = row(id);
+      const params = parse(r.params, {});
+      if (r.type !== 'oauth2' || !params.device_url) throw new VaultError('Esta credencial no inicia sesión con código de dispositivo', 409);
+      for (const [k, v] of pendingDevice) if (v.exp < now() || v.id === r.id) pendingDevice.delete(k); // uno a la vez por credencial
+      if (pendingDevice.size >= 20) throw new VaultError('Hay demasiados inicios de sesión en curso: espera unos minutos', 429);
+      const fields = readVersion(r.id, r.version);
+      const res = await postForm(params.device_url, params, { client_id: fields.client_id }, { scope: params.scopes });
+      const d = res.data;
+      if (!res.ok || typeof d.device_code !== 'string' || typeof d.user_code !== 'string') {
+        audit('oauth_error', { secret: r, actor, detail: { step: 'device_start', code: res.error ?? `http_${res.status}` } });
+        const hint = res.error === 'unauthorized_client' || res.error === 'invalid_client'
+          ? ': revisa el id de la aplicación y que tenga activado «Permitir flujos de clientes públicos»' : '';
+        throw new VaultError(`El proveedor no dio un código para iniciar sesión (${res.error ?? `HTTP ${res.status}`})${hint}`, 502);
+      }
+      const expiresIn = Math.min(Math.max(Number(d.expires_in) || 900, 60), 1800);
+      const interval = Math.min(Math.max(Number(d.interval) || 5, 1), 60);
+      const verification = (() => { try { const u = assertSafeUrl(d.verification_uri ?? d.verification_url); return canSendSecret(u) ? u.href : null; } catch { return null; } })();
+      const flowId = randomBytes(18).toString('base64url');
+      pendingDevice.set(flowId, { id: r.id, actor, device_code: d.device_code, interval, exp: now() + expiresIn * 1000, nextAt: now() });
+      audit('oauth_start', { secret: r, actor, detail: { flow: 'device_code' } });
+      return {
+        flow_id: flowId, user_code: String(d.user_code).slice(0, 40),
+        verification_uri: verification ?? (params.provider === 'microsoft' ? 'https://microsoft.com/devicelogin' : null),
+        expires_in: expiresIn, interval,
+      };
+    },
+
+    /**
+     * Un paso de la espera: pregunta una vez al proveedor si la persona ya ha entrado. Respeta el intervalo que pide el
+     * proveedor (y lo alarga con slow_down). Devuelve { status: pending|ok|declined|expired|error, interval, account?, error? }.
+     */
+    async oauthDevicePoll(flowId) {
+      const f = pendingDevice.get(String(flowId ?? ''));
+      if (!f) return { status: 'expired' };
+      const r = row(f.id);
+      if (f.exp < now()) { pendingDevice.delete(flowId); audit('oauth_denied', { secret: r, actor: f.actor, detail: { why: 'expired_token' } }); return { status: 'expired' }; }
+      if (now() < f.nextAt) return { status: 'pending', interval: f.interval };
+      f.nextAt = now() + f.interval * 1000;
+      const params = parse(r.params, {});
+      const fields = readVersion(r.id, r.version);
+      let res;
+      try {
+        res = await postForm(params.token_url, params, fields, { grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: f.device_code });
+      } catch (e) { return { status: 'pending', interval: f.interval, error: e.message }; } // red: se reintenta en la próxima vuelta
+      const d = res.data;
+      if (res.ok && typeof d.access_token === 'string') {
+        pendingDevice.delete(flowId);
+        if (typeof d.refresh_token !== 'string' || d.refresh_token.length < MIN_VALUE) {
+          audit('oauth_error', { secret: r, actor: f.actor, detail: { step: 'device_poll', code: 'sin_refresh_token' } });
+          return { status: 'error', error: 'El proveedor no devolvió un refresh token: añade offline_access a los permisos' };
+        }
+        const version = api.setValue(r.id, { refresh_token: d.refresh_token }, { actor: f.actor, reason: 'inicio de sesión (código de dispositivo)' });
+        const account = await accountOf(params, d);
+        saveOAuthState(r.id, version, { token: { access_token: d.access_token, expires_at: now() + ttlOf(d) * 1000, scope: params.scopes }, status: 'ok', error: null, signedIn: true, account: account ?? undefined });
+        audit('oauth_authorized', { secret: r, actor: f.actor, detail: { version, flow: 'device_code' } });
+        return { status: 'ok', name: r.name, account: account ?? {} };
+      }
+      if (res.error === 'authorization_pending') return { status: 'pending', interval: f.interval };
+      if (res.error === 'slow_down') { f.interval = Math.min(f.interval + 5, 60); f.nextAt = now() + f.interval * 1000; return { status: 'pending', interval: f.interval }; }
+      pendingDevice.delete(flowId);
+      if (res.error === 'authorization_declined' || res.error === 'access_denied') { audit('oauth_denied', { secret: r, actor: f.actor, detail: { why: res.error } }); return { status: 'declined' }; }
+      if (res.error === 'expired_token') { audit('oauth_denied', { secret: r, actor: f.actor, detail: { why: 'expired_token' } }); return { status: 'expired' }; }
+      audit('oauth_error', { secret: r, actor: f.actor, detail: { step: 'device_poll', code: res.error ?? `http_${res.status}` } });
+      return { status: 'error', error: `El proveedor rechazó el inicio de sesión (${res.error ?? `HTTP ${res.status}`})` };
+    },
+
+    /** Inicios de sesión que hay que repetir (el proveedor ya no acepta el refresh token). Sin secretos. */
+    oauthAttention() {
+      return db.prepare("SELECT s.*, o.last_error, o.updated_at AS since, o.account FROM oauth_tokens o JOIN secrets s ON s.id = o.secret_id WHERE o.status = 'reauth' AND s.enabled = 1 ORDER BY o.updated_at DESC")
+        .all().map((r) => ({ id: r.id, name: r.name, description: r.description, params: parse(r.params, {}), provider: parse(r.params, {}).provider ?? 'generic', account: parse(r.account, {}), error: r.last_error, since: r.since, scope: r.scope, project_id: r.project_id }));
+    },
+
+    /**
+     * Renueva antes de que caduquen los tokens de los inicios de sesión en uso (usados o renovados en las últimas 24 h):
+     * así un agente siempre recibe uno vigente y, si el proveedor ya no lo acepta, la Bandeja lo sabe antes de hacer falta.
+     */
+    async refreshDue({ within = 600_000 } = {}) {
+      const out = { refreshed: 0, failed: 0 };
+      const rows = db.prepare("SELECT s.* FROM secrets s JOIN oauth_tokens o ON o.secret_id = s.id WHERE s.type = 'oauth2' AND s.enabled = 1 AND o.status = 'ok'").all();
+      for (const r of rows) {
+        const st = tokenRow(r.id);
+        const active = Math.max(r.last_used_at ?? 0, st?.signed_in_at ?? 0) > now() - 86_400_000;
+        const exp = st?.version === r.version && st.ct ? Number(st.expires_at) : 0;
+        if (!active || exp - within > now()) continue;
+        try { await mint(r, { force: true }); out.refreshed += 1; } catch { out.failed += 1; }
+      }
+      return out;
+    },
+
+    /**
+     * Uso de cada credencial según su registro (últimos 30 días): qué agentes la han recibido, el último uso, la última
+     * prueba y el último fallo al pedir un token. Nunca valores.
+     */
+    usage() {
+      const out = {};
+      const rows = db.prepare("SELECT secret_id, action, actor, at, detail FROM vault_audit WHERE secret_id IS NOT NULL AND at > ? AND action IN ('use', 'internal_use', 'test', 'token_error', 'token_issued', 'oauth_authorized') ORDER BY at DESC LIMIT 5000").all(now() - 30 * 86_400_000);
+      for (const e of rows) {
+        const u = (out[e.secret_id] ??= { agents: [], last_use: null, last_test: null, last_token_error: null, last_token_ok: null });
+        if (e.action === 'use' || e.action === 'internal_use') {
+          u.last_use ??= { at: e.at, actor: e.actor };
+          const a = /^agent:(.+)$/.exec(e.actor)?.[1];
+          if (a && !u.agents.includes(a) && u.agents.length < 20) u.agents.push(a);
+        } else if (e.action === 'test') u.last_test ??= { at: e.at, ok: parse(e.detail, {}).ok ?? null };
+        else if (e.action === 'token_error') u.last_token_error ??= e.at;
+        else u.last_token_ok ??= e.at;
+      }
+      return out;
     },
 
     // ------------------------------------------------------------ probar una credencial
@@ -722,8 +972,11 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
       } else if (r.type === 'web_login') {
         result = { ...(await httpTest(params.login_url)), note: 'Solo comprueba que la pagina de acceso responde; no inicia sesion' };
         if (result.ok === false && result.status) result.ok = result.status < 500;
-      } else if (r.type === 'oauth_client' && params.token_url) {
+      } else if (r.type === 'oauth2' && !fields.refresh_token) {
+        result = { ok: null, note: 'Falta iniciar sesión: pulsa «Iniciar sesión» y entra con la cuenta que usarán los agentes' };
+      } else if ((r.type === 'oauth_client' && params.token_url) || r.type === 'oauth2') {
         tokenCache.delete(tokenKey(r));
+        if (r.type === 'oauth2') db.prepare('UPDATE oauth_tokens SET ct = NULL WHERE secret_id = ?').run(r.id); // pide uno nuevo de verdad
         try {
           await mint(r);
           const tk = tokenCache.get(tokenKey(row(r.id)));
@@ -741,6 +994,7 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
         expired: all.filter((s) => s.expired).map((s) => s.name),
         expiring: all.filter((s) => s.expiring_soon).map((s) => s.name),
         stale: all.filter((s) => s.stale).map((s) => s.name),
+        reauth: api.oauthAttention().map((s) => s.name),
         pending_requests: Number(db.prepare("SELECT COUNT(*) AS n FROM secret_requests WHERE status = 'pending'").get().n),
       };
     },
@@ -774,6 +1028,12 @@ export function createVault({ db, key, keyInfo = {}, env = process.env, now = ()
           const dek = open(kek, { iv: v.dek_iv, tag: v.dek_tag, ct: v.wrapped_dek }, `dek:${v.secret_id}:${v.version}`);
           const w = seal(next, dek, `dek:${v.secret_id}:${v.version}`);
           db.prepare('UPDATE secret_versions SET wrapped_dek = ?, dek_iv = ?, dek_tag = ?, kid = ? WHERE secret_id = ? AND version = ?').run(w.ct, w.iv, w.tag, keyId(next), v.secret_id, v.version);
+        }
+        // Los tokens de acceso guardados van cifrados con la clave maestra directamente: se vuelven a cifrar con la nueva.
+        for (const t of db.prepare('SELECT * FROM oauth_tokens WHERE ct IS NOT NULL').all()) {
+          const plain = open(kek, { iv: t.iv, tag: t.tag, ct: t.ct }, tokenAad(t.secret_id, t.version));
+          const w = seal(next, plain, tokenAad(t.secret_id, t.version));
+          db.prepare('UPDATE oauth_tokens SET iv = ?, tag = ?, ct = ?, kid = ? WHERE secret_id = ?').run(w.iv, w.tag, w.ct, keyId(next), t.secret_id);
         }
         setMeta('canary', json(seal(next, Buffer.from('teamit-vault'), 'canary')));
         setMeta('kid', keyId(next));

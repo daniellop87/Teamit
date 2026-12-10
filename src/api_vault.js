@@ -1,4 +1,5 @@
 import { VaultError } from './vault/vault.js';
+import { describedRequests, describedSecrets } from './vault_view.js';
 
 /**
  * API del vault (solo administradores). Ningun endpoint devuelve valores salvo `reveal`, que esta desactivado por
@@ -30,7 +31,8 @@ export async function vaultApi({ db, vault, req, res, url, user, parts, h }) {
   }
 
   if (area === 'secrets') {
-    if (!id && req.method === 'GET') { h.send(res, 200, vault.list({ project_id: q('project_id') ?? undefined })); return true; }
+    // Con nombre de persona, estado y quien la usa (?plain=1: tal cual, sin nada mas).
+    if (!id && req.method === 'GET') { h.send(res, 200, q('plain') === '1' ? vault.list({ project_id: q('project_id') ?? undefined }) : describedSecrets(db, vault, { project_id: q('project_id') ?? undefined })); return true; }
     if (!id && req.method === 'POST') {
       const b = await h.readJson(req);
       checkRefs(b);
@@ -61,7 +63,20 @@ export async function vaultApi({ db, vault, req, res, url, user, parts, h }) {
     // Probar la credencial (valida la clave SSH, hace una peticion de prueba o pide un token). No devuelve secretos.
     if (id && action === 'test' && req.method === 'POST') { h.send(res, 200, await vault.test(id, actor)); return true; }
     // OAuth con consentimiento: devuelve la direccion a la que debe ir el administrador para autorizar.
-    if (id && action === 'oauth' && parts[4] === 'start' && req.method === 'POST') { h.send(res, 200, vault.oauthStart(id, actor)); return true; }
+    if (id && action === 'oauth' && parts[4] === 'start' && req.method === 'POST') {
+      // En el propio equipo (Teamit de escritorio) la vuelta puede ser a http://localhost: los proveedores lo admiten.
+      const host = String(req.headers.host ?? '');
+      const base = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host) && !req.socket?.encrypted ? 'http://' + host : '';
+      h.send(res, 200, vault.oauthStart(id, actor, { base }));
+      return true;
+    }
+    // Inicio de sesion con codigo de dispositivo: empezar (codigo y direccion para la persona) y preguntar si ya ha entrado.
+    if (id && action === 'oauth' && parts[4] === 'device' && !parts[5] && req.method === 'POST') { h.send(res, 200, await vault.oauthDeviceStart(id, actor)); return true; }
+    if (id && action === 'oauth' && parts[4] === 'device' && parts[5] === 'poll' && req.method === 'POST') {
+      const b = await h.readJson(req);
+      h.send(res, 200, await vault.oauthDevicePoll(b.flow_id));
+      return true;
+    }
     if (id && action === 'reveal' && req.method === 'POST') {
       const b = await h.readJson(req);
       h.send(res, 200, { fields: vault.reveal(id, actor, b.reason) });
@@ -70,10 +85,10 @@ export async function vaultApi({ db, vault, req, res, url, user, parts, h }) {
   }
 
   if (area === 'requests') {
-    if (!id && req.method === 'GET') { h.send(res, 200, vault.requests({ status: q('status') ?? undefined })); return true; }
+    if (!id && req.method === 'GET') { h.send(res, 200, describedRequests(db, vault, { status: q('status') ?? undefined })); return true; }
     if (id && ['approve', 'reject'].includes(action) && req.method === 'POST') {
       const b = await h.readJson(req);
-      h.send(res, 200, vault.decideRequest(id, action, { actor, hours: b.hours, secret_id: b.secret_id, note: b.note }));
+      h.send(res, 200, vault.decideRequest(id, action, { actor, hours: b.hours, duration: b.duration, secret_id: b.secret_id, note: b.note }));
       return true;
     }
   }

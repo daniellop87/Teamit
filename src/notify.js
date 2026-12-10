@@ -87,6 +87,8 @@ export function createNotifier(db, { url, events = DEFAULT_NOTIFY_EVENTS, public
       case 'watch_item_reminder':
         // Igual que los urgentes: al canal compartido solo va que hay un recordatorio, nunca el contenido del aviso.
         return `Recordatorio: vuelve un aviso que pospusiste (vigilancia "${clean(e.detail?.watch, 60)}"). Abre Avisos en Teamit.`;
+      case 'secret_reauth':
+        return `Hay que volver a iniciar sesion en la credencial ${clean(e.detail?.secret, 80)}: los agentes no la reciben hasta entonces. Hazlo en Teamit, Credenciales.`;
       case 'secret_stale':
         return `Credencial sin rotar mas de lo previsto: ${clean(e.detail?.secret, 80)}.`;
       default:
