@@ -4,7 +4,7 @@ TM.view('bandeja', {
   title: 'Bandeja', icon: 'inbox', group: '', order: 3, wide: true,
   async render(root, param, ctx) {
     const { h, ui, api, icon } = TM;
-    const DECIDE = new Set(['approval', 'change', 'vm', 'proposal']);
+    const DECIDE = new Set(['approval', 'change', 'vm', 'access', 'reauth', 'proposal']);
     const TABS = [
       { id: 'todo', label: 'Todo' },
       { id: 'urgente', label: 'Urgente', test: (i) => i.severity === 'urgent' },
@@ -331,6 +331,7 @@ TM.view('bandeja', {
       if (it.ticket_id && !(it.origin && it.origin.task)) f.push({ icon: 'board', title: 'Abrir la tarea', run: () => TM.go('tablero', it.ticket_id) });
       if (it.kind === 'change') f.push({ icon: 'out', title: 'Ver en Aprobaciones', run: () => TM.go('aprobaciones') });
       if (it.kind === 'vm') f.push({ icon: 'out', title: 'Ver máquinas', run: () => TM.go('maquinas') });
+      if (it.kind === 'access' || it.kind === 'reauth') f.push({ icon: 'out', title: 'Ver en Credenciales', run: () => { location.hash = it.link; } });
       if (it.kind === 'proposal') f.push({ icon: 'chat', title: 'Ver la conversación', run: () => TM.go('conversacion') });
       return f;
     }
@@ -348,7 +349,7 @@ TM.view('bandeja', {
         view: false,
         noTask: !!o.noTask,
         extra: extraFor(it),
-        open: it.kind === 'notice' || it.kind === 'meeting' ? () => openAviso(it.id) : it.ticket_id ? () => TM.go('tablero', it.ticket_id) : null,
+        open: it.kind === 'notice' || it.kind === 'meeting' ? () => openAviso(it.id) : it.kind === 'access' || it.kind === 'reauth' ? () => { location.hash = it.link; } : it.ticket_id ? () => TM.go('tablero', it.ticket_id) : null,
         later: it.kind === 'notice' ? (e) => snoozeMenu(e.currentTarget, watchItem(it.id) || it) : null,
         onDone: () => {
           const c = cards.get(it.key); if (c) c.done = true;

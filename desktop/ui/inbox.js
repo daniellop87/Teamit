@@ -20,6 +20,7 @@
   const VERB = {
     question: 'te pregunta', approval: 'pide permiso', change: 'quiere cambiar algo', vm: 'pide una máquina',
     proposal: 'te propuso', notice: 'ha visto algo', blocked: 'se ha atascado', review: 'ha terminado', meeting: 'te prepara una reunión', time: 'te recuerda',
+    access: 'pide una credencial', reauth: 'necesita que vuelvas a entrar',
   };
 
   /** «en 12 min», «ahora», «hace 5 min»: para lo que tiene hora (reuniones). */
@@ -55,6 +56,12 @@
     // Una pantalla de Teamit (#/tiempo…): se abre la aplicación en ella.
     if (action.method === 'OPEN' && /^#\//.test(action.path)) { await inv('open_teamit', { path: action.path }); return; }
     if (action.method === 'OPEN') { await inv('open_url', { url: action.path }); return; }
+    // Ir a una pantalla de Teamit (p. ej. crear la credencial que pide un agente): dentro de la app, o abriendo Teamit.
+    if (action.method === 'GO') {
+      const hash = '#' + String(action.path).replace(/^#?\/?/, '/');
+      if (inApp()) location.hash = hash; else await inv('open_teamit', { path: '/' + hash });
+      return;
+    }
     const body = action.reply ? { answer: text } : action.redirect ? { text } : action.body;
     const path = action.path.startsWith('/api/') ? action.path : '/api/' + action.path.replace(/^\//, '');
     await api(path, { method: action.method, body });
@@ -63,7 +70,7 @@
 
   const DONE = {
     answer: 'Respuesta enviada', approve: 'Aprobado', reject: 'Rechazado', apply: 'Hecho', dismiss: 'Descartado',
-    redirect: 'Se lo he pasado: lo vuelve a estudiar', accept: 'Encargado al equipo', snooze: 'Vuelve en 1 hora', done: 'Dado por bueno', redo: 'Vuelve a la cola', retry: 'Reintentando', open: 'Abierto',
+    redirect: 'Se lo he pasado: lo vuelve a estudiar', accept: 'Encargado al equipo', grant: 'Acceso concedido', snooze: 'Vuelve en 1 hora', done: 'Dado por bueno', redo: 'Vuelve a la cola', retry: 'Reintentando', open: 'Abierto',
   };
 
   /* ---------- de un vistazo ----------
@@ -184,7 +191,7 @@
 
   const KIND_ORDER = { deadline: 0, age: 1, count: 2, money: 3, person: 4, status: 5 };
   // Qué se pide decidir en cada tipo cuando no lo dice el propio elemento.
-  const DECIDE = { approval: '¿Le das permiso para actuar?', change: '¿Aplico el cambio?', vm: '¿Le creas la máquina?', proposal: '¿Seguimos adelante?', review: '¿Lo das por bueno?', blocked: 'Necesita ayuda para seguir' };
+  const DECIDE = { access: '¿Le das acceso?', reauth: 'Vuelve a iniciar sesión', approval: '¿Le das permiso para actuar?', change: '¿Aplico el cambio?', vm: '¿Le creas la máquina?', proposal: '¿Seguimos adelante?', review: '¿Lo das por bueno?', blocked: 'Necesita ayuda para seguir' };
 
   /**
    * De un vistazo: { tldr, decide, facts: [{kind,label,value,sub,tone,title}], chips: [...hasta 4], dates: {opened,last,due,today} }.
@@ -279,11 +286,12 @@
     out: '<path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5"/>',
     board: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M10 4v16"/>',
     org: '<path d="M4 21V5l8-2v18M12 9h8v12M7 8h2M7 12h2M7 16h2M15 13h2M15 17h2"/>',
+    key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M15 8l2 2"/>',
     bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/>',
     mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
   };
   // En la tarjeta compacta, cada acción secundaria es un icono (con su nombre al pasar el ratón y para el lector de pantalla).
-  const ACT_ICON = { redirect: 'chat', snooze: 'clock', dismiss: 'x', reject: 'x', redo: 'undo', retry: 'undo', open: 'out', done: 'check', apply: 'check', approve: 'check', accept: 'check' };
+  const ACT_ICON = { grant: 'check', create: 'key', pick: 'eye', login: 'out', redirect: 'chat', snooze: 'clock', dismiss: 'x', reject: 'x', redo: 'undo', retry: 'undo', open: 'out', done: 'check', apply: 'check', approve: 'check', accept: 'check' };
   const svg = (name, size = 12) => '<svg class="it-ic" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICON[name] || ICON.status) + '</svg>';
   function chipHtml(c) {
     const title = c.tip || [c.label, c.value, c.title].filter(Boolean).join(' · ');
@@ -455,7 +463,7 @@
         box.replaceChildren(done);
         box.classList.add('is-done');
       } else {
-        box.querySelectorAll('.opts, .reply, .it-foot, .redir, .err').forEach((n) => n.remove());
+        box.querySelectorAll('.opts, .reply, .it-foot, .redir, .it-choices, .err').forEach((n) => n.remove());
         done = el('<div class="done"><span class="ok">✓</span><span class="grow">' + esc(label) + '</span></div>');
         box.append(done);
       }
@@ -475,7 +483,7 @@
     const run = async (action, textValue, btn) => {
       if (btn) btn.disabled = true;
       err.hidden = true;
-      try { await act(item, action, textValue); finish(DONE[action.id] || 'Hecho', action); }
+      try { await act(item, action, textValue); if (action.method === 'GO') { if (btn) btn.disabled = false; return; } finish(DONE[action.id] || 'Hecho', action); }
       catch (e) { err.textContent = e.message; err.hidden = false; if (btn) btn.disabled = false; }
     };
 
@@ -524,6 +532,27 @@
       foot.after(rb);
       rb.focusInput();
     };
+    // Una acción con opciones (Conceder: 1 hora, hoy, 7 días, siempre): al pulsarla se eligen en la misma tarjeta.
+    const openChoices = (a, btn) => {
+      foot.hidden = true;
+      err.hidden = true;
+      const row = el('<div class="it-choices" role="group"><span class="it-choices-q"></span></div>');
+      row.setAttribute('aria-label', a.label);
+      row.firstChild.textContent = a.choicesLabel || '¿Durante cuánto tiempo?';
+      const close = () => { row.remove(); foot.hidden = false; if (btn) btn.focus(); };
+      for (const c of a.choices) {
+        const b = el('<button type="button" class="btn soft"></button>');
+        b.textContent = c.label;
+        b.onclick = (e) => { e.stopPropagation(); row.querySelectorAll('button').forEach((x) => { x.disabled = true; }); run({ ...a, body: c.body }, null, null).then(() => { if (!box.classList.contains('is-done') && !box.querySelector('.done')) { row.querySelectorAll('button').forEach((x) => { x.disabled = false; }); } }); };
+        row.append(b);
+      }
+      const cancel = el('<button type="button" class="btn ghost">Cancelar</button>');
+      cancel.onclick = (e) => { e.stopPropagation(); close(); };
+      row.append(cancel);
+      row.addEventListener('click', (e) => e.stopPropagation());
+      foot.after(row);
+      const first = row.querySelector('button'); if (first) setTimeout(() => first.focus(), 0);
+    };
     if (g.decide && !hasRedirect) {
       const d = el('<div class="it-decide">' + svg('arrow', 12) + '<span></span></div>');
       d.lastChild.textContent = g.decide;
@@ -545,7 +574,7 @@
       const b = el('<button class="btn" type="button"></button>');
       b.className = 'btn ' + (main ? 'primary' : a.redirect || !hasRedirect ? 'soft' : 'ghost');
       b.textContent = a.label;
-      b.onclick = a.redirect ? () => openRedirect(a, b) : () => run(a, null, b);
+      b.onclick = a.redirect ? () => openRedirect(a, b) : Array.isArray(a.choices) && a.choices.length ? () => openChoices(a, b) : () => run(a, null, b);
       acts.append(b);
     }
     if (opts.later) {
