@@ -1,0 +1,37 @@
+/* Mi tiempo: la línea del día y las propuestas de imputación. Sobrio: sin barras de color a la izquierda ni brillos. */
+.tl { display: flex; flex-direction: column; gap: 6px; }
+.tl-bar { position: relative; height: 34px; border-radius: 8px; background: var(--s1); border: 1px solid var(--line); overflow: hidden; }
+.tl-b { position: absolute; top: 5px; bottom: 5px; border-radius: 4px; background: var(--s4); cursor: pointer; min-width: 2px; transition: filter .15s; }
+.tl-b:hover { filter: brightness(1.25); }
+.tl-b.unknown { background: var(--s4); box-shadow: inset 0 0 0 1px var(--line2); }
+.tl-b.done { opacity: .45; cursor: default; }
+.tl-ticks { position: relative; height: 16px; font-size: 11px; color: var(--tx4); }
+.tl-ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.tl-ticks span:first-child { transform: none; }
+.tl-legend { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tl-legend .sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-left: 8px; }
+.tl-legend .sw:first-child { margin-left: 0; }
+.tl-legend .sw.unknown { background: var(--s4); box-shadow: inset 0 0 0 1px var(--line2); }
+.tl-legend .sw.gap { background: var(--s1); box-shadow: inset 0 0 0 1px var(--line); }
+.tl-legend .sw.done { background: var(--tx3); opacity: .45; }
+
+.tps { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+.tp { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg2); }
+.tp.nk { background: transparent; border-style: dashed; }
+.tp-sw { width: 10px; height: 10px; border-radius: 50%; margin-top: 11px; flex: none; background: var(--s4); }
+.tp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.tp-name { font-weight: 600; }
+.tp-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex: none; }
+.tp .input.t-ref { width: 96px; flex: none; font-family: var(--mono); font-size: 12.5px; }
+.tp .input.t-min { width: 72px; text-align: right; }
+.tp .input.t-desc { font-size: 12.5px; color: var(--tx2); }
+
+.tw-bar { display: flex; height: 8px; border-radius: 4px; background: var(--s2); overflow: hidden; }
+.tw-bar .done { background: var(--ok); opacity: .7; }
+.tw-bar .pend { background: var(--warn); opacity: .55; }
+
+.tm-switch .seg { flex-wrap: nowrap; white-space: nowrap; }
+
+/* «Ahora» arriba de Mi tiempo y en la tarjeta de Hoy. */
+.tm-now { margin-bottom: 14px; padding: 14px 16px; }
+.tm-nowline { padding-top: 8px; border-top: 1px solid var(--line); cursor: default; }

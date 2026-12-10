@@ -19,7 +19,7 @@
   // Qué hace cada tipo, en una frase corta junto al nombre de quien lo pide.
   const VERB = {
     question: 'te pregunta', approval: 'pide permiso', change: 'quiere cambiar algo', vm: 'pide una máquina',
-    proposal: 'te propuso', notice: 'ha visto algo', blocked: 'se ha atascado', review: 'ha terminado', meeting: 'te prepara una reunión',
+    proposal: 'te propuso', notice: 'ha visto algo', blocked: 'se ha atascado', review: 'ha terminado', meeting: 'te prepara una reunión', time: 'te recuerda',
   };
 
   /** «en 12 min», «ahora», «hace 5 min»: para lo que tiene hora (reuniones). */
@@ -52,6 +52,8 @@
   /** Ejecuta una acción del elemento. Para responder a una pregunta, `text` es la respuesta. */
   async function act(item, action, text) {
     // Abrir algo de fuera (el enlace de la reunión): lo abre Windows, no Teamit.
+    // Una pantalla de Teamit (#/tiempo…): se abre la aplicación en ella.
+    if (action.method === 'OPEN' && /^#\//.test(action.path)) { await inv('open_teamit', { path: action.path }); return; }
     if (action.method === 'OPEN') { await inv('open_url', { url: action.path }); return; }
     const body = action.reply ? { answer: text } : action.redirect ? { text } : action.body;
     const path = action.path.startsWith('/api/') ? action.path : '/api/' + action.path.replace(/^\//, '');

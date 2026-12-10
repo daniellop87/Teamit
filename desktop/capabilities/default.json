@@ -8,6 +8,7 @@
     "strip",
     "hand",
     "edge",
+    "ahora",
     "main"
   ],
   "permissions": [
@@ -31,6 +32,7 @@
     "allow-win-ctl",
     "allow-open-url",
     "allow-save-backup",
+    "allow-time-tracking",
     "core:window:allow-start-dragging"
   ]
 }

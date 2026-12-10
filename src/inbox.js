@@ -3,6 +3,7 @@ import { listActions } from './connector_actions.js';
 import { answerQuestion } from './messaging.js';
 import { recordUndo } from './undo.js';
 import { changeSentence, forWhom } from './change_glance.js';
+import { timeNudges } from './timetrack.js';
 
 /**
  * Bandeja de lo que espera a una persona, en un solo sitio: preguntas de los agentes, decisiones (planes, cambios,
@@ -22,7 +23,7 @@ import { changeSentence, forWhom } from './change_glance.js';
 
 const RECENT_MS = 14 * 86400e3;
 const RANK = { urgent: 0, normal: 1, info: 2 };
-const KIND_RANK = { question: 0, meeting: 0, approval: 1, change: 1, vm: 1, proposal: 2, notice: 2, blocked: 3, review: 4 };
+const KIND_RANK = { question: 0, meeting: 0, approval: 1, change: 1, vm: 1, proposal: 2, notice: 2, blocked: 3, time: 3, review: 4 };
 /** Una reunión se recuerda (la mano se levanta) desde 15 minutos antes; deja de verse media hora después de empezar. */
 export const MEETING_SOON_MS = 15 * 60_000;
 export const MEETING_GONE_MS = 30 * 60_000;
@@ -219,6 +220,9 @@ export function buildInbox(db, user, access, now = Date.now()) {
       });
     }
   }
+
+  // Mi tiempo: al final del día (y los viernes, la semana), una tarjeta tranquila con lo que falta por imputar. Solo tuya.
+  try { items.push(...timeNudges(db, user, now)); } catch { /* sin datos de tiempo */ }
 
   items.sort((a, b) => RANK[a.severity] - RANK[b.severity] || KIND_RANK[a.kind] - KIND_RANK[b.kind]
     || (a.starts_at && b.starts_at ? a.starts_at - b.starts_at : 0) || b.created_at - a.created_at);

@@ -13,6 +13,7 @@ import { ensureReviewTeam, recoverOrphanReviews } from './review/engine.js';
 import { recoverOrphanChats } from './chat.js';
 import { recoverOrphanWatchRuns, startWatcher } from './watch.js';
 import { recoverOrphanActions } from './connector_actions.js';
+import { recoverOrphanEntries, startTimeRetention } from './timetrack.js';
 import { seedToolUsage } from './toolmemory.js';
 import { fillDefaults, refreshStale } from './mcp/registry.js';
 import { actionMode } from './approvals.js';
@@ -45,6 +46,7 @@ if (orphanReviews) console.log(`Evaluaciones de disenos interrumpidas por el ult
 const orphanChats = recoverOrphanChats(db);
 recoverOrphanWatchRuns(db);
 recoverOrphanActions(db);
+recoverOrphanEntries(db);
 if (orphanChats) console.log(`Conversaciones con el IT Manager interrumpidas por el ultimo apagado: ${orphanChats}.`);
 
 // Si el servidor se cayo a mitad de una ejecucion, se cierran las que quedaron colgadas (y su ticket queda Bloqueado).
@@ -168,6 +170,8 @@ if (runtimeName === 'claude' && sandboxCfg.mode === 'none') {
 }
 
 // Vigilancias proactivas: el IT Manager revisa el correo, los tickets o lo que se le haya pedido, cada cierto tiempo.
+// Mi tiempo: la actividad de más de 30 días se borra sola (al arrancar y cada hora).
+const stopTimeRetention = startTimeRetention(db);
 const stopWatcher = process.env.TEAMIT_WATCH_DISABLED === '1' ? () => {} : startWatcher(db, runtime, vault, { intervalMs: Number(process.env.TEAMIT_WATCH_TICK_MS ?? 60_000) });
 
 let shutdown = () => {};
@@ -229,6 +233,7 @@ shutdown = async (reason, code = 0) => {
   backups.stop();
   stopWatchdog();
   stopWatcher();
+  stopTimeRetention();
   server.close();
   server.closeAllConnections();
   process.exit(code);

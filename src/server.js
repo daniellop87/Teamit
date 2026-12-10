@@ -16,6 +16,7 @@ import { AgentError, createAgent, validateAgent } from './agents.js';
 import { makeAccess, targetOf } from './access.js';
 import { approvalsApi } from './api_approvals.js';
 import { inboxApi } from './inbox.js';
+import { timeApi } from './api_time.js';
 import { autonomyFields } from './autonomy.js';
 import { recordUndo, undoApi } from './undo.js';
 import { vaultApi } from './api_vault.js';
@@ -132,6 +133,8 @@ export function createApp({
   app = null,
   // Laboratorio: en las pruebas se puede sustituir el cliente de Proxmox y el sondeo del certificado.
   lab = {},
+  // Mi tiempo: en las pruebas se sustituye la llamada al conector que imputa (nunca se llama a uno de verdad).
+  timeCaller = null, timeClock = null,
 }) {
   // `bus` reparte los avisos de cambio a los paneles abiertos (flujo /api/stream); `worker` es la cola de ejecuciones.
   const events = bus ?? new EventEmitter();
@@ -335,6 +338,8 @@ export function createApp({
       if (await chatApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await inboxApi({ db, req, res, user, parts, h: helpers, access, worker: jobs })) return undefined;
+      // Mi tiempo: solo los datos de quien pregunta (ni siquiera un administrador ve los de otra persona).
+      if (await timeApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, caller: timeCaller, clock: timeClock })) return undefined;
       if (await undoApi({ db, req, res, user, parts, h: helpers, worker: jobs })) return undefined;
       if (await labApi({ db, vault, vms, labTests, worker: jobs, req, res, user, parts, h: helpers, access, ...lab })) return undefined;
       if (await vmsApi({ db, vault, vms, req, res, url, user, parts, h: helpers, access })) return undefined;
@@ -868,7 +873,8 @@ export function createApp({
         // Auditoria generica de todo cambio hecho por una persona (sin cuerpos: nunca contrasenas ni secretos).
         const [resource, rid] = url.pathname.split('/').filter(Boolean).slice(1);
         // La voz lleva su propio registro (con duración y tamaño, sin audio ni texto): no se repite aquí ni avisa a los paneles.
-        if (user && req.method !== 'GET' && resource !== 'auth' && resource !== 'voice' && res.statusCode < 400) {
+        // Mi tiempo tampoco: el escritorio manda muestras cada pocos minutos y lo que importa (imputar) lleva su propio registro.
+        if (user && req.method !== 'GET' && resource !== 'auth' && resource !== 'voice' && resource !== 'time' && res.statusCode < 400) {
           logEvent(db, { actor: `user:${user.username}`, type: `${resource}.${req.method.toLowerCase()}`, entity_type: resource, entity_id: rid ?? res.auditEntity ?? null });
           events.emit('event', { type: 'changed', resource, id: rid ?? res.auditEntity ?? null });
         }
