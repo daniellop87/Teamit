@@ -463,6 +463,8 @@
       fi = 0;
       focusBox = h('div', { class: 'ba-focus', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Repasar de una en una' });
       document.body.append(focusBox);
+      // Lo que tenía el foco debajo (una fila, una línea) no debe recibir las teclas de «Repasar».
+      if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
       document.addEventListener('keydown', onKey, true);
       drawFocus();
     }
@@ -494,7 +496,6 @@
       focusKey = it.key;
       const s = sourceLine(it);
       const prim = M().primaryAction(it.actions);
-      const kb = (k) => h('span', { class: 'ba-kb' }, k);
       const o = { after: () => advance(it) };
       const keys = h('div', { class: 'ba-btns ba-fkeys' });
       if (prim && !(prim.reply || prim.redirect)) keys.append(withKb(ui.btn(short(prim), { primary: true, onclick: (e) => primaryClick(it, prim, e.currentTarget, o) }), 'Intro'));
@@ -507,7 +508,6 @@
         questionOf(it) ? h('p', { class: 'ba-fq' }, questionOf(it)) : null,
         reply, keys,
         h('div', { class: 'ba-det' }, whatBlock(it), dataBlock(it), srcBlock(it)), footBlock(it)));
-      void kb;
       if (reply) setTimeout(() => { const i = focusBox && focusBox.querySelector('.ba-reply-in'); if (i) i.focus(); }, 0);
     }
     function withKb(btn, k) { btn.append(h('span', { class: 'ba-kb' }, k)); return btn; }
@@ -537,6 +537,7 @@
       const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       if (k === 'Escape') { e.preventDefault(); e.stopPropagation(); closeFocus(); return; }
       if (!it || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (['Enter', 'h', 'm', 'd'].includes(k)) e.stopPropagation();
       if (k === 'Enter') {
         e.preventDefault();
         const prim = M().primaryAction(it.actions);
