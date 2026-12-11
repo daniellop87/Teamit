@@ -66,7 +66,14 @@ function fakeMicrosoft() {
       if (path.startsWith('/organization')) return reply(200, { value: [{ id: TENANT, displayName: 'Contoso Ibérica' }] });
       // graphScopes: 'key' (la lista llega por la clave alternativa), 'filter' (solo con $filter sin $select) o 'none' (nunca llega).
       const graphSp = (withScopes) => ({ id: 'graph-sp-id', appId: GRAPH_APP_ID, ...(withScopes ? { oauth2PermissionScopes: ALL_SCOPES.map((v) => ({ id: `id-${v}`, value: v })) } : {}) });
-      if (path.startsWith(`/servicePrincipals(appId='${GRAPH_APP_ID}')`)) return reply(200, graphSp(mode.graphScopes === 'key'));
+      if (path.startsWith(`/servicePrincipals(appId='${GRAPH_APP_ID}')`)) {
+        // 'huge': como la Graph de verdad, cientos de permisos con sus descripciones (bastante más de medio megabyte).
+        if (mode.graphScopes === 'huge') {
+          const filler = Array.from({ length: 1500 }, (_, n) => ({ id: `id-extra-${n}`, value: `Extra${n}.Read.All`, adminConsentDescription: 'x'.repeat(400), userConsentDescription: 'y'.repeat(400) }));
+          return reply(200, { id: 'graph-sp-id', appId: GRAPH_APP_ID, oauth2PermissionScopes: [...filler, ...ALL_SCOPES.map((v) => ({ id: `id-${v}`, value: v }))] });
+        }
+        return reply(200, graphSp(mode.graphScopes === 'key'));
+      }
       if (path.startsWith(`/servicePrincipals?$filter=appId eq '${GRAPH_APP_ID}'`)) return reply(200, { value: [graphSp(mode.graphScopes === 'filter' && !path.includes('$select'))] });
       if (path.startsWith('/applications') && method === 'GET') {
         const tag = /tags\/any\(t:t eq '([^']+)'\)/.exec(path)?.[1];
@@ -438,4 +445,14 @@ test('inquilino que no devuelve la lista de permisos de Graph: se pide con $filt
   const createdB = b.ms.calls.find((c) => c.method === 'POST' && c.url === `${GRAPH}/applications`).body;
   assert.deepEqual(createdB.requiredResourceAccess, [{ resourceAppId: GRAPH_APP_ID, resourceAccess: [] }]);
   assert.equal(b.ms.st.grants[0].scope, want.join(' '));
+});
+
+test('la Graph de verdad devuelve más de medio megabyte de permisos: se lee entera y la aplicación sale con sus ids', async () => {
+  const ctx = setup();
+  ctx.ms.mode.graphScopes = 'huge';
+  const { after } = await bootstrap(ctx);
+  assert.equal(after.step, 'connect', after.error?.message);
+  const want = connectScopes(connectProvider('microsoft'), ['directory', 'mail'], false);
+  const created = ctx.ms.calls.find((c) => c.method === 'POST' && c.url === `${GRAPH}/applications`).body;
+  assert.deepEqual(created.requiredResourceAccess[0].resourceAccess, want.map((s) => ({ id: `id-${s}`, type: 'Scope' })));
 });
