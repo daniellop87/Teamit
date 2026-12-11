@@ -14,11 +14,19 @@ import { buildChatPrompt } from '../src/chat.js';
 import { compactPrompt } from '../src/chat_context.js';
 import { panelPromptLines } from '../src/panel.js';
 import { expertPrompt } from '../src/experts.js';
+import { reminderChatLines } from '../src/reminders.js';
+import { prefChatLines } from '../src/userlearn.js';
+import { createPerson, peopleContextLines } from '../src/people.js';
+import { proposalPromptLines } from '../src/connector_actions.js';
+import { nativePromptLines } from '../src/mcp/native.js';
+import { redirectPromptLines } from '../src/runner.js';
+import { HYPOTHESIS_METHOD } from '../src/lab.js';
+import { createSubagents } from '../src/subagents.js';
 
 export const NOW = Date.UTC(2026, 11, 11, 9, 0);
 
 /** Quita lo aleatorio: las etiquetas de los bloques de datos (enc_…, chat_…, rec_…). */
-export const normalize = (s) => String(s).replace(/\b([a-z]+)([_-])[0-9a-f]{6,16}\b/g, '$1$2X');
+export const normalize = (s) => String(s).replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g, 'UUID').replace(/\b([a-z]+)([_-])[0-9a-f]{6,16}\b/g, '$1$2X');
 
 export function freshDb() {
   const db = openDb(':memory:');
@@ -69,6 +77,23 @@ export async function buildSnapshots(db) {
     let brief = null;
     await backfillBriefs(db, async (text) => { brief = text; return '```resumenes\n[]\n```'; }, { username: 'root' }, { now: NOW });
     out.brief = brief;
+
+    // Piezas que van dentro de otros prompts (con datos que activan cada rama).
+    out.reminders_chat = reminderChatLines(db, 'root', { now: NOW, tag: 'rec_fixed' }).join('\n');
+    out.prefs_chat = prefChatLines(db, 'root', { now: NOW, tag: 'pref_fixed' }).join('\n');
+    if (!db.prepare("SELECT 1 AS x FROM team_people WHERE name = 'Marta Gil'").get()) createPerson(db, { name: 'Marta Gil', gestion_id: '42' });
+    out.people_chat = peopleContextLines(db, { query: 'Marta', now: NOW, chat: true }).join('\n');
+    out.people_ticket = peopleContextLines(db, { query: 'Marta', now: NOW }).join('\n');
+    out.proposals = proposalPromptLines([{ slug: 'gestion', name: 'Gestión', tools: [{ name: 'crear_ticket', description: 'Crea', schema: 'titulo*' }] }]).join('\n');
+    const mcp = (writes) => ({ writes, servers: [{ id: 'c1', name: 'Gestión', description: 'Tickets', tools: [{ name: 'ver', full: 'mcp__g__ver', write: false, description: 'Ver' }] }] });
+    out.native_write = nativePromptLines(mcp(true)).join('\n');
+    out.native_read = nativePromptLines(mcp(false)).join('\n');
+    out.redirect = redirectPromptLines({ decided_by: 'root', title: 'Cerrar', connector_name: 'Gestión', tool: 'editar', arguments: '{"a":1}', reason: 'porque', note: 'mejor no' }).join('\n');
+    out.hypothesis = HYPOTHESIS_METHOD.join('\n');
+    out.subagent = (() => {
+      createSubagents(db, { ticket: db.prepare("SELECT * FROM tickets WHERE id = 'snap-t'").get(), agent: db.prepare("SELECT * FROM agents WHERE id = 'it-manager'").get(), plan: [{ name: 'Ayudante', role: 'Ayuda con backups' }], env: {} });
+      return db.prepare("SELECT system_prompt FROM agents WHERE kind = 'sub' AND name = 'Ayudante'").get()?.system_prompt ?? '';
+    })();
   } finally {
     if (prevReq === undefined) delete process.env.TEAMIT_REQUIRE_AUDIT; else process.env.TEAMIT_REQUIRE_AUDIT = prevReq;
     if (prevWd === undefined) delete process.env.TEAMIT_WORKDIR; else process.env.TEAMIT_WORKDIR = prevWd;

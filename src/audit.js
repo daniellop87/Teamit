@@ -1,4 +1,5 @@
 import { autonomyOf } from './autonomy.js';
+import { defaultText } from './prompts.js';
 import { randomUUID } from 'node:crypto';
 import { logEvent } from './events.js';
 import { createMemory } from './memory.js';
@@ -23,11 +24,7 @@ const MAX_INVENTORY_PER_RUN = 50;
 export const auditRequired = (env = process.env) => env.TEAMIT_REQUIRE_AUDIT !== '0';
 export const maxAuditAgeDays = (env = process.env) => Number(env.TEAMIT_AUDIT_MAX_AGE_DAYS ?? 180);
 
-const AUDITOR_RULES =
-  'Eres auditor: independiente, objetivo y riguroso. Trabajas SIEMPRE en solo lectura (no modificas nada), ' +
-  'no das nada por sentado, y toda afirmacion lleva su evidencia (que has mirado: fichero, salida de un comando de solo lectura, ' +
-  'pagina oficial). Si no puedes comprobar algo, lo registras como laguna, no como hecho. Sigues buenas practicas reconocidas (CIS Controls, NIST CSF, ISO 27001) ' +
-  'y senalas tambien lo que FALTA, no solo lo que hay.';
+const AUDITOR_RULES = defaultText('auditoria.reglas');
 
 /** Areas de auditoria: un auditor especializado por area. */
 export const AUDIT_AREAS = [

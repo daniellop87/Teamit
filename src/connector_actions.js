@@ -1,4 +1,5 @@
 import { recordUndo } from './undo.js';
+import { getPrompt } from './prompts.js';
 import { randomUUID } from 'node:crypto';
 import { RunError } from './errors.js';
 import { availableConnectors } from './connectors.js';
@@ -33,12 +34,12 @@ export function proposableCatalog(db, projectId) {
 export function proposalPromptLines(catalog) {
   if (!catalog.length) return [];
   return [
-    'Cambios en sistemas reales que puedes PROPONER (no los ejecutas tú: los aprueba una persona y los hace el sistema con los argumentos exactos que indiques):',
+    getPrompt(null, 'tickets.cambios.cabecera'),
     ...catalog.flatMap((c) => [
       `- ${c.slug}: ${c.name}`,
       ...c.tools.map((t) => `    · ${t.name}: ${t.description}${t.schema ? ` (argumentos: ${t.schema}; * = obligatorio)` : ''}`),
     ]),
-    `Para proponerlos añade al final un bloque \`\`\`cambios con un array JSON (máximo ${MAX_PROPOSALS_PER_RUN}): [{"connector":"<nombre corto del conector>","tool":"<herramienta>","arguments":{...},"title":"qué se cambia, en una frase","reason":"por qué","para":"nombre y apellido de la persona a la que se asigna trabajo, solo si se asigna a alguien"}]. Propón solo cambios concretos y comprobados.`,
+    getPrompt(null, 'tickets.cambios.formato', { max: MAX_PROPOSALS_PER_RUN }),
   ];
 }
 

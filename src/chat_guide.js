@@ -1,4 +1,5 @@
 import { isNative, listMcp, mcpOf } from './mcp/registry.js';
+import { getPrompt, promptLines } from './prompts.js';
 import { webLinkLines } from './mcp/weblinks.js';
 
 /**
@@ -45,11 +46,10 @@ export function teamitGuideLines(db, { admin = false, projectId = 'general' } = 
     'Teamit (la aplicación en la que habláis). Conoces sus pantallas y llevas a la persona a la que toca:',
     ...sections.map(([id, name, what]) => `- ${name} (#/${id}): ${what}`),
     '',
-    'Enlaces directos: cuando hables de algo que la persona puede ver o hacer en Teamit (revisar un ticket, aprobar un cambio, pegar una credencial, activar una integración…), pon un enlace Markdown con la ruta: [Pegar la credencial de Gestión](#/integraciones/gestion-bandit/credenciales). La pantalla lo convierte en un botón que lleva allí. Usa solo rutas de esta lista; no inventes otras ni pongas direcciones http de Teamit.',
-    'Si una herramienta de un sistema responde 401/403 o «credencial no válida», di claramente que ese sistema rechaza la credencial y enlaza a su pestaña de credenciales; no lo confundas con un fallo tuyo ni con falta de permisos en Teamit.',
+    ...promptLines(db, 'chat.guia.enlaces'),
     ...(integrations.length ? ['Integraciones ahora mismo:', ...integrations] : ['No hay integraciones activas: si hace falta un sistema, enlaza a #/integraciones.']),
     '',
-    'Ponlo fácil: cuando hables de una incidencia, un proyecto, un correo o cualquier elemento concreto de otro sistema, pon también su enlace web [Abrir la incidencia 18600](https://…) para que la persona lo abra con un clic.',
+    ...promptLines(db, 'chat.guia.enlaces_web'),
     ...webLinkLines(db),
   ];
 }

@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { getPrompt, promptLines } from './prompts.js';
 import { callAgent } from './agentcall.js';
 import { billingMode } from './billing.js';
 import { estimateTokens } from './toolbudget.js';
@@ -81,15 +82,13 @@ function plainSummary(previous, messages) {
 }
 
 /** El encargo para el modelo que resume. */
-export function compactPrompt({ previous, messages, focus = '' }) {
+export function compactPrompt({ previous, messages, focus = '', db = null }) {
   const tag = `conv_${randomBytes(8).toString('hex')}`;
   let body = messages.map(historyLine).join('\n');
   if (body.length > COMPACT_INPUT_MAX) body = `[…]\n${body.slice(-COMPACT_INPUT_MAX)}`;
   return [
     '[[COMPACT]]',
-    'Resume esta conversación entre una persona y el IT Manager (un agente de IA de un equipo de IT) para que el IT Manager pueda seguir el hilo sin leerla entera.',
-    'Conserva SIEMPRE, con sus datos exactos: decisiones tomadas, tareas abiertas y quién las tiene, números de ticket, incidencia o proyecto, nombres de personas, clientes, sistemas y conectores, fechas, cifras, preguntas pendientes y lo último que se estaba haciendo.',
-    'Quita saludos, repeticiones y explicaciones ya cerradas. Escribe en español, en viñetas cortas, como mucho 350 palabras. No inventes nada.',
+    ...promptLines(db, 'chat.resumen'),
     focus ? `La persona pide que el resumen se centre en: ${focus}` : '',
     previous ? 'Ya había un resumen de la parte más antigua: intégralo en el nuevo.' : '',
     '',
@@ -118,7 +117,7 @@ export async function compactConversation({ db, runtime, conv, agent, env = proc
   try {
     summary = String(await callAgent({
       db, runtime, env, agent, projectId: conv.project_id,
-      text: compactPrompt({ previous, messages: fold, focus: want }),
+      text: compactPrompt({ previous, messages: fold, focus: want, db }),
       runId: `chat-compact-${conv.id}-${Date.now()}`,
       maxUsd: Number(env.TEAMIT_COMPACT_MAX_USD ?? 0.1),
       model,

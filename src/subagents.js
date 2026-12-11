@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { getPrompt } from './prompts.js';
 import { prompt } from './seed.js';
 import { setDeclaredSkills } from './skills.js';
 import { ticketDepth } from './messaging.js';
@@ -35,7 +36,7 @@ export function createSubagents(db, { ticket, agent, plan, env = process.env }) 
       typeof item.title === 'string' && item.title.trim() ? item.title.trim().slice(0, 150) : `Subagente de ${agent.name}`,
       agent.department,
       agent.id,
-      `${prompt(role)}\nEres un subagente temporal creado por ${agent.name} para una tarea concreta: centrate en ella y devuelve un resultado claro.`,
+      `${prompt(role)}\n${getPrompt(db, 'agentes.subagente', { agente: agent.name })}`,
       now,
       agent.id,
     );

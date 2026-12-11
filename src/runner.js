@@ -1,4 +1,5 @@
 import { execFile, spawn, spawnSync } from 'node:child_process';
+import { getPrompt, promptLines } from './prompts.js';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,7 +15,7 @@ import { noteToolHealth } from './mcp/registry.js';
 import { createMemory, maintainMemory, memoryLines, retrieve, touch } from './memory.js';
 import { peopleContextLines } from './people.js';
 import { agentReminders, ticketOwner } from './reminders.js';
-import { WORK_RULES, learnToolUse, toolMemoryLines } from './toolmemory.js';
+import { learnToolUse, toolMemoryLines, workRules } from './toolmemory.js';
 import { panelPromptLines, stripPanel } from './panel.js';
 import { pickConnectors, rankConnectors, toolBudget, toolSearchEnv, toolSearchOn } from './toolbudget.js';
 import { resolveConsulta, sendMessages, takeNotices, ticketDepth } from './messaging.js';
@@ -25,7 +26,8 @@ import { budgetStatus, route } from './router.js';
 import { learnSkills, matchSkills, skillsLine } from './skills.js';
 import { createSubagents, expireIdleSubagents } from './subagents.js';
 import { brokerEndpoint, createBroker, writeTvmShim } from './vm-broker.js';
-import { HYPOTHESIS_METHOD } from './lab.js';
+import { hypothesisMethod } from './lab.js';
+import { withSkillDocs } from './skill_docs.js';
 import { agentEnv, egressAllowList, loadSandboxConfig, prependPath, runInSandbox, sandboxPreflight } from './sandbox.js';
 import { RunError } from './errors.js';
 import { nativeMcp, nativePromptLines } from './mcp/native.js';
@@ -644,12 +646,12 @@ export function redirectPromptLines(a) {
     `Cambio que propusiste: «${a.title}» en ${a.connector_name} › ${a.tool}, con estos argumentos: ${String(args).slice(0, 3000)}`,
     ...(a.reason ? [`Por que lo propusiste: ${a.reason}`] : []),
     `Lo que quiere en su lugar (sus palabras): «${a.note}»`,
-    'Vuelve a estudiarlo con esta indicacion. No hagas ningun cambio por tu cuenta: si hace falta un cambio, proponlo de nuevo (una persona lo aprobara); si no hace falta ninguno, responde explicando que has visto y por que.',
+    getPrompt(null, 'tickets.redirect'),
     '',
   ];
 }
 
-function buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines = [], actionLines = [], secretLines = [], vmLines = [], mcpLines = [], peopleLines = [] }) {
+function buildPrompt({ db = null, ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines = [], actionLines = [], secretLines = [], vmLines = [], mcpLines = [], peopleLines = [] }) {
   const history = comments.length
     ? comments.map((c) => `- ${c.author}: ${String(c.body).slice(0, 2000)}`).join('\n')
     : '(sin comentarios)';
@@ -679,17 +681,14 @@ function buildPrompt({ ticket, comments, reports, project, connectors, agent, me
           '',
         ]
       : [];
+  const proto = promptLines(db, 'tickets.protocolo');
   const protocol = [
-    'Protocolo opcional: al final de tu respuesta puedes anadir bloques ```nombre con un array JSON:',
-    '- memoria: [{"kind":"leccion|hecho|procedimiento|decision","title","body","tags":[...]}] solo para lo que merezca recordarse (soluciones verificadas, decisiones, trampas). Nunca guardes secretos ni datos personales.',
-    '- habilidades: ["tema", ...] los temas que has ejercitado.',
-    '- mensaje: [{"to":"persona","body","options":["respuesta corta", ...]}] para preguntar a la persona responsable un dato o una decision que solo ella puede dar (el ticket espera su respuesta y luego continuas). Usalo poco y con una pregunta concreta; si puedes averiguarlo tu, hazlo.'
+    ...proto.slice(0, -1),
+    proto.at(-1)
       + (peers.length ? ` Tambien a otro agente: {"to":"id","body","kind":"consulta|aviso","wait":true} (consulta = te responde y continuas). Agentes: ${peers.map((p) => `${p.id} (${p.title})`).join('; ')}.` : ''),
     // Recordatorios: lo apuntado va a la persona responsable del ticket (ver ticketOwner en reminders.js), sugerido.
-    '- recordatorios: [{"titulo","cuando":"el jueves a las 10" o AAAA-MM-DD HH:MM,"nota","persona","cliente"}] cosas con fecha que la persona responsable debe recordar o hacer (una visita a un cliente, un seguimiento, algo prometido). Maximo 5; solo se apuntan en sus Recordatorios: no crean incidencias ni escriben en Gestion.',
-    canSpawn
-      ? '- subagente: [{"name","role","skills":[...],"task":{"title","description","priority"}}] crea un subagente temporal para una tarea concreta (max. 2 por respuesta; si un agente existente ya sirve, delega en el).'
-      : '',
+    ...promptLines(db, 'tickets.protocolo.recordatorios'),
+    canSpawn ? getPrompt(db, 'tickets.protocolo.subagente') : '',
     '',
   ].filter((l) => l !== '');
   return [
@@ -717,14 +716,12 @@ function buildPrompt({ ticket, comments, reports, project, connectors, agent, me
     history,
     '',
     ...(mcpLines.length ? [...mcpLines, ''] : []),
-    'Trabaja este ticket desde tu rol. Entrega: diagnostico o plan, pasos concretos, riesgos y que debe aprobar una persona.',
     // En modo plan, Claude Code guarda el plan en un fichero suyo (~/.claude/plans) que la persona no ve desde Teamit.
-    'Pon el resultado COMPLETO en tu respuesta final: es lo unico que se guarda en el ticket. No remitas a ficheros de plan ni a rutas internas de Claude Code.',
+    ...promptLines(db, 'tickets.entrega'),
     ...(reports.length
       ? [
           '',
-          'Tienes un equipo a tu cargo. Si conviene repartir trabajo, anade al final un bloque ```delegar con un array JSON',
-          'de objetos {"assignee_id","title","description","priority"} (priority: low, medium, high o urgent).',
+          ...promptLines(db, 'tickets.delegar'),
           'Solo puedes delegar en estas personas (entre parentesis su cargo y habilidades con nivel 0-1): ' +
             reports.map((r) => `${r.id} (${r.title}${r.skills ? '; ' + r.skills : ''})`).join('; ') + '.',
         ]
@@ -763,7 +760,9 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   let agent = db.prepare('SELECT * FROM agents WHERE id = ?').get(ticket.assignee_id);
   if (agent.retired_at) throw new RunError(`${agent.name} esta retirado: reasigna el ticket`, 409);
   // El prompt del experto se regenera en cada ejecucion para reflejar sus fuentes actuales.
-  if (agent.kind === 'expert') agent = { ...agent, system_prompt: expertPrompt(agent) };
+  if (agent.kind === 'expert') agent = { ...agent, system_prompt: expertPrompt(agent, db) };
+  // Habilidades asignadas en «Cerebro» (documentos con nombre): van completas al final de sus instrucciones.
+  agent = withSkillDocs(db, agent);
   const busy = db.prepare("SELECT 1 AS x FROM runs WHERE agent_id = ? AND status = 'running'").get(agent.id);
   if (busy) throw new RunError(`${agent.name} ya esta ejecutando otro ticket`, 409);
 
@@ -823,12 +822,11 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       ? [
           `MODO ACCION: ${approval.decided_by?.replace('user:', '') ?? 'una persona'} ha aprobado este plan:`,
           approval.plan_text,
-          'Ejecuta SOLO lo aprobado, en ese orden. Si necesitas algo fuera del plan, detente y explicalo en lugar de hacerlo. Al terminar, informa de lo que hiciste y verifica el resultado.',
+          getPrompt(db, 'tickets.modo_accion'),
           '',
         ]
       : [
-          'MODO PLAN: este proyecto permite actuar solo tras la aprobacion de una persona. No ejecutes nada ahora (solo lectura). Termina con un PLAN DE ACCIONES numerado y exacto:',
-          'que harias (comandos, ficheros, orden), el riesgo de cada paso y como revertirlo. Una persona aprobara este plan y solo se ejecutara lo aprobado.',
+          ...promptLines(db, 'tickets.modo_plan'),
           '',
         ])];
   const notices = takeNotices(db, agent.id);
@@ -842,13 +840,13 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     ? [
         ...(secrets.used.length
           ? [
-              'Credenciales disponibles (variables de entorno; las marcadas "fichero" contienen la RUTA de un fichero). Usalas por su nombre y NUNCA imprimas, registres ni copies sus valores:',
+              getPrompt(db, 'tickets.credenciales'),
               ...secrets.used.map((u) => `- ${u.env.map((e) => (u.file_env.includes(e) ? `${e} (fichero)` : e)).join(', ')}: ${u.name} (${u.level === 'write' ? 'escritura' : 'lectura'})${u.hint ? `. Uso: ${u.hint}` : ''}`),
             ]
           : []),
         ...(secrets.errors.length ? [`Credenciales con problemas (no disponibles; avisa para que un administrador las revise): ${secrets.errors.map((e) => e.name).join(', ')}.`] : []),
         ...(secrets.withheld.length ? [`Credenciales de escritura que tendras solo cuando una persona apruebe tu plan: ${secrets.withheld.map((w) => w.name).join(', ')}.`] : []),
-        'Si necesitas una credencial que no tienes, pidela con un bloque ```acceso ([{"secret":"nombre de la credencial o del servicio","reason":"una frase corta: para que la necesitas"}]); una persona decide y le llega a la Bandeja. Nunca pidas ni escribas valores.',
+        getPrompt(db, 'tickets.credenciales.pedir'),
         '',
       ]
     : [];
@@ -866,9 +864,9 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
         `Plantillas: ${cat.templates.map((t) => `${t.name} (${t.os}, hasta ${t.max_cores} CPU y ${t.max_memory_mb} MB${t.approval === 'required' ? ', requiere aprobacion de una persona' : ''})`).join('; ')}.`,
         `Limites: ${cat.quotas.max_vms} maquinas a la vez, ${cat.quotas.max_creates_per_run} nuevas por ejecucion, caducan a las ${cat.ttl_hours.default} h (maximo ${cat.ttl_hours.max} h; amplia con tvm extend si hace falta).`,
         mine.length ? `Maquinas actuales: ${mine.map((v) => `${v.name} [${v.os}, ${v.status}${v.ip ? `, ${v.ip}` : ''}]`).join('; ')}.` : 'Ahora no hay ninguna maquina creada.',
-        'Normas: crea solo lo que necesites, prueba dentro de la maquina (no en el servidor), destruyela con `tvm destroy` al terminar, haz `tvm snapshot` antes de cambios arriesgados. No metas credenciales en comandos: se registran (tapadas) y quedan en el historial. Si algo es denegado por la politica, no intentes rodearlo: explicalo en tu informe.',
+        getPrompt(db, 'tickets.maquinas.normas'),
         // El laboratorio existe para esto: que una duda se resuelva con una prueba y no con una opinion.
-        ...HYPOTHESIS_METHOD,
+        ...hypothesisMethod(db),
         '',
       ];
     }
@@ -909,7 +907,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     }
   }
   const mcpLines = [...nativePromptLines(mcp, { first: mcp ? rankConnectors(db, mcp.servers, { text: query }) : null }), ...(browser?.promptLines ?? []), ...proposalPromptLines(proposable)];
-  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...WORK_RULES, ...panelPromptLines('ticket'), ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
+  const prompt = buildPrompt({ db, ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...workRules(db), ...panelPromptLines('ticket', db), ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
   db.prepare(
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)
      VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)`,

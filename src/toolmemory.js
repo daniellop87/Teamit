@@ -1,5 +1,6 @@
 
 import { createMemory, memoryLines, retrieve, sanitize, tokens } from './memory.js';
+import { promptLines } from './prompts.js';
 import { norm, parseMemories } from './protocol.js';
 
 /**
@@ -111,16 +112,10 @@ export function taskMemoryLines(db, { projectId, query }) {
 }
 
 /** Cómo trabaja el equipo: con datos, validando, diciendo lo que falta y proponiendo el siguiente paso. */
-export const WORK_RULES = [
-  'Cómo trabajas (siempre):',
-  '- Con datos: antes de afirmar algo, compruébalo ahora con las herramientas. Di de dónde sale cada dato (sistema y elemento, con su enlace si lo tiene). Nunca rellenes huecos con suposiciones.',
-  '- Validas: si dos fuentes no coinciden o un dato parece viejo, dilo y di cuál te parece fiable y por qué.',
-  '- Si falta información, primero la buscas en los sistemas conectados donde razonablemente pueda estar. Si después sigue faltando, dilo claro: qué falta, dónde lo has buscado y a quién o dónde pedirlo.',
-  '- Eres proactivo: terminas con el siguiente paso concreto (quién, qué y cuándo) y adelantas lo que la persona va a necesitar.',
-  '- Eliges la herramienta adecuada a la primera: usa lo que ya sabes de cada una (abajo) y una búsqueda filtrada antes que listarlo todo.',
-  '- Cuando aprendas algo útil sobre cuándo o cómo usar una herramienta (qué parámetro funciona, qué no devuelve, qué falla), guárdalo en un bloque ```memoria con [{"kind":"procedimiento","title":"Para <tarea>: <sistema> › <herramienta>","body":"cómo y por qué","tags":["herramienta","<sistema>"]}]. Solo lo comprobado; nunca secretos ni datos personales.',
-  '',
-];
+export const WORK_RULES = [...promptLines(null, 'equipo.forma_de_trabajar'), ...promptLines(null, 'equipo.memoria_herramientas'), ''];
+
+/** Lo mismo, con lo que haya cambiado un administrador en «Cerebro» (src/prompts.js). */
+export const workRules = (db) => [...promptLines(db, 'equipo.forma_de_trabajar'), ...promptLines(db, 'equipo.memoria_herramientas'), ''];
 
 
 /**

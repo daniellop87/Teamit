@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { promptLines } from './prompts.js';
 import { isIP } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 import { isInsecureTls } from './proxmox.js';
@@ -282,16 +283,17 @@ export function createLabTests({ db, vault, vms, createClient, now = () => Date.
 
 // ------------------------------------------------------------------ hipotesis
 
-export const HYPOTHESIS_METHOD = [
-  'MÉTODO PARA VALIDAR HIPÓTESIS. Cuando haya que comprobar, reproducir o validar algo (o tengas una duda que una prueba pueda resolver), no opines: pruébalo en una máquina.',
-  '1) Escribe la hipótesis y qué resultado la confirmaría y cuál la refutaría, ANTES de probar. 2) Crea la máquina mínima necesaria (varias si hay que comparar), prepara el escenario y haz `tvm snapshot` antes de cada cambio para poder repetirlo. 3) Ejecuta la prueba y guarda la evidencia literal: el comando, su código de salida y la parte relevante de la salida. 4) Destruye lo que hayas creado.',
-  'Termina tu informe con estas cuatro líneas por cada hipótesis, tal cual:',
-  'HIPÓTESIS: <lo que se quería comprobar>',
-  'PRUEBA: <qué hiciste, en qué máquinas>',
-  'EVIDENCIA: <comando, código de salida y salida relevante>',
-  'CONCLUSIÓN: CONFIRMADA | REFUTADA | NO CONCLUYENTE — <por qué>',
-  'Si no has podido probarlo (falta una plantilla, la política lo deniega, la máquina no arranca), la conclusión es NO CONCLUYENTE con el motivo. Nunca des por probado algo que no has ejecutado.',
-];
+/** Los pasos y el formato del informe (lo que va en los tickets «Validar: …»). */
+function hypothesisSteps(db) {
+  return [...promptLines(db, 'laboratorio.metodo.pasos'), ...promptLines(db, 'laboratorio.metodo.formato')];
+}
+
+/** El método (con lo que haya cambiado un administrador en «Cerebro»; el formato del informe está bloqueado). */
+export function hypothesisMethod(db) {
+  return [...promptLines(db, 'laboratorio.metodo.intro'), ...hypothesisSteps(db)];
+}
+
+export const HYPOTHESIS_METHOD = hypothesisMethod(null);
 
 const VERDICTS = [[/^CONFIRMADA?\b/i, 'confirmed'], [/^REFUTADA?\b/i, 'refuted'], [/^NO\s+CONCLUYENTE\b/i, 'inconclusive']];
 
@@ -326,7 +328,7 @@ export function createHypothesis(db, { projectId, statement, expected = '', assi
     `HIPÓTESIS: ${text}`,
     ...(exp ? [`QUÉ SE ESPERA VER SI ES CIERTA: ${exp}`] : []),
     '',
-    ...HYPOTHESIS_METHOD.slice(1),
+    ...hypothesisSteps(db),
   ].join('\n');
   db.exec('BEGIN');
   try {

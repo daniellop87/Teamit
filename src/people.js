@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { getPrompt, promptLines } from './prompts.js';
 import { logEvent } from './events.js';
 import { fold, gestionTarget } from './timetrack.js';
 import { assignSignal, boostCandidates } from './userlearn.js';
@@ -712,10 +713,8 @@ export function peopleContextLines(db, { query = '', budget = CONTEXT_CHARS, now
   }
   const rule = chat
     ? [
-      'Para asignar una incidencia, proyecto o tarea de Gestión a una de estas personas NO lo hagas tú ni con otra herramienta: propónlo en el bloque ```acciones con',
-      '  {"type": "assign_person", "kind": "ticket|project|task", "ref": "<número en Gestión>", "person_id": "<id de persona de la lista>", "reason": "por qué ella, en una frase"}',
-      '  y la persona decide. Antes mira la incidencia (ver_ticket) y elige por: categoría ↔ habilidades, Nivel de la incidencia ↔ nivel de la persona, cliente que conoce, carga abierta y si está hoy. Da 1–3 nombres con su motivo. Solo se puede asignar a quien tiene técnico de Gestión.',
+      ...promptLines(db, 'personas.asignar.chat'),
     ]
-    : ['Si propones que una persona haga algo, di quién y por qué (habilidad, nivel, cliente, carga, disponibilidad). Asignarle trabajo en Gestión lo aprueba siempre una persona.'];
+    : [getPrompt(db, 'personas.asignar.tickets')];
   return [...head, ...lines, ...extra, ...rule];
 }
