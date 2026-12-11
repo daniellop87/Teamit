@@ -659,4 +659,21 @@ def('aprendizaje.duda.chat.formato', 'Aprendizaje', 'Una duda al empezar la conv
   'Si en este mensaje ya responde a la duda, pon al final un bloque ```duda con {"id": "<id de la duda>", "respuesta": "<lo que ha dicho, corto>"} (o "No lo sé" si no quiere contestar).',
   { locked: 'formato' });
 
+/* ================================================================ IT Manager: «Modo conversación» (voz, src/voice_spoken.js) */
+
+def('chat.voz', 'IT Manager', 'Modo conversación: qué se dice en voz alta',
+  'Solo cuando la persona habla con el IT Manager en «Modo conversación»: además de la respuesta escrita, un bloque ```voz con lo que Teamit le dice en voz alta (ElevenLabs). Si falta, Teamit resume solo las primeras frases.',
+  L('La persona te está hablando en «Modo conversación»: tu respuesta se ve en pantalla y, además, Teamit le dice en voz alta lo que pongas en un bloque ```voz al final del mensaje.',
+    'Escribe la respuesta como siempre (con tablas, listas o detalle si hace falta) y termina con:',
+    '```voz',
+    '<lo que le dices en voz alta>',
+    '```',
+    'Lo de voz: de 1 a 3 frases cortas, en castellano hablado y natural, como se lo dirías por teléfono. Sin markdown, tablas, listas, enlaces, código, rutas, identificadores largos ni cifras que no se entiendan de oído. Si la respuesta escrita tiene más detalle, acaba con «Te lo dejo en pantalla».'),
+  { locked: 'formato' });
+def('chat.voz.seguridad', 'IT Manager', 'Modo conversación: la voz nunca confirma un cambio',
+  'En «Modo conversación» el IT Manager no hace cambios en ningún sistema: los propone y la persona los aprueba en pantalla, con un clic. Un «sí» dicho en voz alta no confirma nada.',
+  L('En este modo NO haces cambios en ningún sistema (Gestión, Microsoft 365 ni ninguno): si hace falta un cambio, PROPÓNLO como acción para que la persona lo apruebe en pantalla, y en el bloque ```voz dile «Necesito que lo confirmes en pantalla».',
+    'Un «sí», «vale» o «hazlo» dicho en voz alta no confirma nada: la confirmación es siempre visual y explícita, con el botón.'),
+  { locked: 'aprobacion' });
+
 for (const e of ENTRIES) if (!PROMPTS.has(e.id)) PROMPTS.set(e.id, Object.freeze({ ...e, vars: Object.freeze([...e.vars]) }));

@@ -28,6 +28,7 @@ import { ContextError, KEEP_RECENT, RECENT_CHARS, RECENT_MESSAGES, clearContext,
 import { chatReminder, chatReminderBlock, reminderChatLines } from './reminders.js';
 import { chatPrefBlock, prefChatLines, recordSignal } from './userlearn.js';
 import { chatDudaBlock, dudaChatLines } from './aprendizaje.js';
+import { spokenVersion } from './voice_spoken.js';
 
 export const MANAGER_ID = 'it-manager';
 export const MAX_MESSAGE = 8000;
@@ -81,7 +82,7 @@ function touchLive(id, { quiet = false } = {}) {
 }
 
 // panel: el resumen visual (panel.js) no se lee como texto; se guarda aparte y se dibuja en el mensaje.
-const BLOCK_KINDS = '(?:acciones|consultas|memoria|recordatorios|preferencias|duda|panel)';
+const BLOCK_KINDS = '(?:acciones|consultas|memoria|recordatorios|preferencias|duda|panel|voz)';
 const DONE_BLOCKS = new RegExp('```' + BLOCK_KINDS + '[ \\t]*\\r?\\n[\\s\\S]*?```', 'gi');
 const OPEN_BLOCK = new RegExp('```' + BLOCK_KINDS, 'i');
 
@@ -271,7 +272,7 @@ export function listConversations(db, username) {
 export function getConversation(db, id) {
   const conversation = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(id);
   if (!conversation) return null;
-  const rows = db.prepare('SELECT id, role, body, is_error, interrupted, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at, rowid').all(id);
+  const rows = db.prepare('SELECT id, role, body, is_error, interrupted, spoken, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at, rowid').all(id);
   // El panel de cada respuesta (del IT Manager o de «Hazme un panel»), si lo tiene.
   const panels = storedPanels(db, 'chat', rows.filter((m) => m.role === 'assistant').map((m) => m.id));
   const messages = rows.map((m) => ({ ...m, is_error: Number(m.is_error) === 1, interrupted: Number(m.interrupted) === 1,
@@ -418,7 +419,7 @@ function labLines(project, db = null) {
   ];
 }
 
-export function buildChatPrompt({ db, conv, history, message, catalog = [], results = '', canQuery = false, native = null, vault = null, summary = '', first = null }) {
+export function buildChatPrompt({ db, conv, history, message, catalog = [], results = '', canQuery = false, native = null, vault = null, summary = '', first = null, voice = false }) {
   const team = db
     .prepare("SELECT id, name, title, department FROM agents WHERE retired_at IS NULL AND kind != 'sub' ORDER BY department, name")
     .all()
@@ -510,6 +511,9 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     );
   }
 
+  // «Modo conversación»: la respuesta también se dice en voz alta (bloque ```voz) y en este turno no se cambia nada.
+  if (voice) out.push('', ...promptLines(db, 'chat.voz'), ...promptLines(db, 'chat.voz.seguridad'));
+
   out.push(
     '',
     getPrompt(db, 'chat.datos', { etiqueta: tag }),
@@ -553,7 +557,7 @@ export function parseQueries(output) {
  * se descarta todo lo que no cumpla el formato, se limitan tamaños y el agente o la herramienta deben existir.
  */
 export function parseActions(db, output, catalog = [], { projectId = 'general' } = {}) {
-  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```(?:memoria|recordatorios|preferencias|duda|panel)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
+  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```(?:memoria|recordatorios|preferencias|duda|panel|voz)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
   const valid = new Set(db.prepare('SELECT id FROM agents WHERE retired_at IS NULL').all().map((a) => a.id));
   const actions = [];
   const seenAccess = new Set();
@@ -637,6 +641,8 @@ export function parseActions(db, output, catalog = [], { projectId = 'general' }
  * opts.context va delante del mensaje solo en el prompt de este turno (no se guarda ni se ve);
  * opts.proposeOnly: en este turno el IT Manager solo consulta y propone (sin escrituras directas aunque el interruptor esté encendido).
  * opts.queueIfBusy = false: si está respondiendo, error 409 en vez de cola (lo usa «Pedir otra cosa», que lleva contexto propio).
+ * opts.voice: el mensaje llega del «Modo conversación» (voiceTurnRules): la respuesta lleva su versión hablada y en este
+ *   turno no se escribe nada en ningún sistema ni se confirma nada (la confirmación es siempre visual, en pantalla).
  */
 export function sendMessage(db, runtime, conversationId, body, env = process.env, vault = null, opts = {}) {
   const text = queueText(body);
@@ -674,7 +680,7 @@ function startTurn(db, runtime, conversationId, text, env, vault, opts = {}) {
   const turn = { turnId: randomUUID(), raw: '', text: '', activity: 'Pensando…', startedAt: now, controller: new AbortController(), stop: null, tools: new Map() };
   turns.set(conversationId, turn);
   touchLive(conversationId);
-  runTurn(db, runtime, conversationId, opts.context ? `${opts.context}\n\n${text}` : text, env, vault, { proposeOnly: !!opts.proposeOnly, turn, raw: opts.context ? '' : text })
+  runTurn(db, runtime, conversationId, opts.context ? `${opts.context}\n\n${text}` : text, env, vault, { proposeOnly: !!opts.proposeOnly, voice: !!opts.voice, turn, raw: opts.context ? '' : text })
     .catch((err) => console.error(err))
     .finally(() => {
       activeTurns.delete(conversationId);
@@ -715,7 +721,16 @@ async function runQuery({ db, pool, catalog, conversationId, turnId, round, q, n
   return `[${n}] ${conn?.name ?? q.connector} › ${q.tool}(${JSON.stringify(q.arguments).slice(0, 300)})\n${status === 'ok' ? text : `NO SE PUDO: ${error}`}`;
 }
 
-async function runTurn(db, runtime, conversationId, message, env, vault, { proposeOnly = false, turn = null, raw = '' } = {}) {
+/**
+ * Lo que puede hacer un turno. En «Modo conversación» (voice) nunca se escribe directamente en un sistema (los cambios
+ * se proponen y se aprueban con un clic) y un «sí» dicho en voz alta no confirma nada: hay que hacerlo en pantalla.
+ */
+export function voiceTurnRules({ voice = false, proposeOnly = false } = {}) {
+  return { write: !proposeOnly && !voice, confirmByText: !voice, timeTurn: !proposeOnly || voice, spoken: !!voice };
+}
+
+async function runTurn(db, runtime, conversationId, message, env, vault, { proposeOnly = false, voice = false, turn = null, raw = '' } = {}) {
+  const rules = voiceTurnRules({ voice, proposeOnly });
   let conv = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(conversationId);
   // Sin `turn` (llamada directa, p. ej. en pruebas) se trabaja igual, solo que nadie lo ve en directo ni lo puede parar.
   turn ??= { turnId: randomUUID(), raw: '', text: '', activity: '', startedAt: Date.now(), controller: new AbortController(), stop: null, tools: new Map() };
@@ -742,13 +757,19 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
   // Si el runtime no atiende a la señal, la respuesta se da por parada igualmente (lo que llegue después se descarta).
   const stopped = new Promise((_, reject) => signal.addEventListener('abort', () => reject(abortError(signal)), { once: true }));
   stopped.catch(() => {});
-  const finish = (body, isError, actions = [], { interrupted = false, panel = null } = {}) => {
+  const finish = (body, isError, actions = [], { interrupted = false, panel = null, output = null } = {}) => {
     const now = Date.now();
+    // En «Modo conversación», lo que se dice en voz alta (del bloque ```voz o resumido de lo que se ve).
+    let spoken = null;
+    if (rules.spoken) {
+      spoken = isError ? 'No he podido responder. Te lo dejo en pantalla.'
+        : spokenVersion({ output: output ?? body, visible: body, needsConfirm: actions.length > 0 }).text || null;
+    }
     db.exec('BEGIN');
     try {
       const messageId = randomUUID();
-      db.prepare('INSERT INTO chat_messages (id, conversation_id, role, body, is_error, interrupted, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(messageId, conversationId, 'assistant', body, isError ? 1 : 0, interrupted ? 1 : 0, now);
+      db.prepare('INSERT INTO chat_messages (id, conversation_id, role, body, is_error, interrupted, spoken, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(messageId, conversationId, 'assistant', body, isError ? 1 : 0, interrupted ? 1 : 0, spoken, now);
       if (panel) savePanel(db, { kind: 'chat', refId: messageId, source: 'agente', panel, createdBy: conv.created_by ?? '', now });
       const insert = db.prepare('INSERT INTO chat_actions (id, conversation_id, message_id, kind, title, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
       for (const a of actions) insert.run(randomUUID(), conversationId, messageId, a.kind, a.title, JSON.stringify(a.payload), now);
@@ -766,9 +787,9 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
   try {
     // Apuntar tiempo («apunta 45 min al 18615…») o confirmarlo («sí»): lo prepara «Mi tiempo» y se propone «Imputar»; nada se
     // imputa sin el clic o el «sí» de la persona. Lo demás sigue al IT Manager.
-    if (!proposeOnly && raw) {
+    if (rules.timeTurn && raw) {
       show({ activity: 'Pensando…' });
-      const timed = await Promise.race([stopped, chatTimeTurn({ db, runtime, env, vault, conv, text: raw }).catch(() => null)]);
+      const timed = await Promise.race([stopped, chatTimeTurn({ db, runtime, env, vault, conv, text: raw, confirm: rules.confirmByText }).catch(() => null)]);
       if (signal.aborted) throw abortError(signal);
       if (timed) {
         turn.text = timed.body;
@@ -805,7 +826,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
     const catalog = restrictCatalog(mcpCatalog(db, projectId), chatSettings);
     // Con Claude Code de verdad, el IT Manager usa los conectores directamente (incluidos los de la cuenta de Claude Code).
     // Con otros runtimes (demostración, pruebas) se mantiene el protocolo de consultas que ejecuta Teamit.
-    const openNative = async (only = null) => withSkills(restrictMcp(await nativeMcp({ db, vault, projectId, runId: `chat-${turnId}`, write: !proposeOnly, only }), chatSettings), skills, { own: false });
+    const openNative = async (only = null) => withSkills(restrictMcp(await nativeMcp({ db, vault, projectId, runId: `chat-${turnId}`, write: rules.write, only }), chatSettings), skills, { own: false });
     native = runtime.nativeMcp?.() ? await openNative() : null;
     // Herramientas que se le enseñan: todas si caben (con Claude Code se difieren sus definiciones); si no, solo las de
     // los conectores que encajan con el mensaje y la conversación, y siempre Gestión.
@@ -839,7 +860,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
         const canQuery = !!pool && round <= MAX_ROUNDS && calls < MAX_CALLS_PER_TURN;
         // Cada vuelta empieza una respuesta nueva: lo de la vuelta anterior (antes de las consultas) se descarta.
         if (round > 1) show({ raw: '', text: '', activity: 'Pensando…' });
-        const prompt = buildChatPrompt({ db, conv, history, message, catalog: promptCatalog, results, canQuery, native, vault, summary, first });
+        const prompt = buildChatPrompt({ db, conv, history, message, catalog: promptCatalog, results, canQuery, native, vault, summary, first, voice });
         const promptTokens = estimateTokens(prompt) + estimateTokens(manager.system_prompt ?? '');
         const conversationTokens = estimateTokens(summary) + history.reduce((n, m) => n + estimateTokens(historyLine(m)), 0) + estimateTokens(message) + estimateTokens(results);
         const output = await Promise.race([stopped, callAgent({
@@ -893,7 +914,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
           const body = [visible || (actions.length ? 'Te propongo esto:' : ''), noted.join('\n')].filter(Boolean).join('\n\n');
           // Lo último que se enseña en directo es exactamente lo que queda guardado.
           turn.text = body;
-          finish(body, false, actions, { panel });
+          finish(body, false, actions, { panel, output });
           return;
         }
         const batch = queries.slice(0, Math.min(MAX_CALLS_PER_ROUND, MAX_CALLS_PER_TURN - calls));

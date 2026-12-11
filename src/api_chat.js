@@ -72,7 +72,10 @@ export async function chatApi({ db, runtime, vault, settings, worker = null, req
   if (id && id !== 'actions' && sub === 'messages' && req.method === 'POST') {
     own(id);
     const body = await h.readJson(req);
-    const { queued } = sendMessage(db, runtime, id, body.body, env, vault);
+    // «Modo conversación» (voice: true): nunca va a la cola (se habla por turnos) y en ese turno no se escribe ni se
+    // confirma nada; la respuesta lleva lo que se dice en voz alta (spoken).
+    const voice = body.voice === true;
+    const { queued } = sendMessage(db, runtime, id, body.body, env, vault, voice ? { voice: true, queueIfBusy: false } : {});
     h.send(res, 202, { ...getConversation(db, id), queued });
     return true;
   }
