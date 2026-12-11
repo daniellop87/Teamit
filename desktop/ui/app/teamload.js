@@ -6,9 +6,9 @@
 //   TM.teamLoad.refresh(onDone)        «Actualizar»: pide una pasada y avisa cuando acaba.
 //   TM.teamLoad.follow(onDone)         si hay una pasada en marcha, avisa cuando acaba.
 //   TM.teamLoad.counters(row, onPick)  contadores con icono: Incidencias, Proyectos, Tareas, Velas.
-//   TM.teamLoad.level(row)             la etiqueta del nivel (neutra: Baja, Media, Alta, Saturada).
+//   TM.teamLoad.level(row, { prefix })  la etiqueta del nivel (neutra: Baja, Media, Alta, Saturada; o «Carga alta»).
 //   TM.teamLoad.stamp(data, onDone)    «Actualizado hace X min» y el botón para releer.
-//   TM.teamLoad.detail(box, id, kind, { onTab })  el detalle de una persona: sus listas, con enlace a Gestión.
+//   TM.teamLoad.detail(box, id, kind, { onTab, stamp })  el detalle de una persona: sus listas, con enlace a Gestión.
 //   TM.teamLoad.open(id, kind)         ese detalle en un panel lateral.
 //   TM.teamLoad.widget()               el bloque «Equipo ahora» de Hoy (se refresca solo cada 3 min mientras se ve).
 (function () {
@@ -70,7 +70,8 @@
     }));
   }
 
-  const level = (row) => (row && row.level ? h('span', { class: 'tl-level', title: row.why || '' }, row.level_label) : null);
+  /** El nivel (neutro). o.prefix: «Carga alta» donde, solo, «Alta» se podría confundir (tarjetas, ficha). */
+  const level = (row, o = {}) => (row && row.level ? h('span', { class: 'tl-level', title: row.why || '' }, o.prefix ? 'Carga ' + row.level_label.toLowerCase() : row.level_label) : null);
 
   function stamp(d, onDone) {
     const t = !d ? '' : d.refreshing ? 'Leyendo Gestión…' : d.refreshed_at ? 'Actualizado ' + TM.ago(d.refreshed_at) : d.status === 'unavailable' ? 'Sin Gestión' : 'Sin leer todavía';
@@ -124,7 +125,7 @@
     paint();
     box.replaceChildren(h('div', { class: 'tl-detail' },
       h('div', { class: 'tl-why' }, level(d), h('span', { class: 'muted small' }, d.why ? d.why.replace(/^[^:]+:\s*/, '') : ''),
-        h('span', { class: 'muted small', style: 'margin-left:auto' }, d.refreshed_at ? 'Leído ' + TM.ago(d.refreshed_at) : '')),
+        o.stamp === false ? null : h('span', { class: 'muted small', style: 'margin-left:auto' }, d.refreshed_at ? 'Leído ' + TM.ago(d.refreshed_at) : '')),
       tabs, list));
   }
 
@@ -148,10 +149,13 @@
     const linked = (d && d.people ? d.people : []).filter((p) => p.linked);
     const unlinked = (d && d.people ? d.people : []).filter((p) => !p.linked).length;
     const n = (v) => (v == null ? '—' : String(v));
-    const ticketSub = [t.urgent != null ? t.urgent + (t.urgent === 1 ? ' urgente' : ' urgentes') : null, t.unassigned != null ? t.unassigned + ' sin asignar' : null, t.new_today != null ? t.new_today + (t.new_today === 1 ? ' nueva hoy' : ' nuevas hoy') : null].filter(Boolean).join(' · ');
+    // Mientras no se sepa la prioridad de todas (se lee poco a poco), las urgentes son «al menos».
+    const prioPartial = t.urgent != null && t.priority_known != null && t.priority_known < t.tickets_open;
+    const ticketSub = [t.urgent != null ? (prioPartial ? '≥' : '') + t.urgent + (t.urgent === 1 ? ' urgente' : ' urgentes') : null, t.unassigned != null ? t.unassigned + ' sin asignar' : null, t.new_today != null ? t.new_today + (t.new_today === 1 ? ' nueva hoy' : ' nuevas hoy') : null].filter(Boolean).join(' · ');
     const sat = linked.filter((p) => p.level === 'saturada' || p.level === 'alta');
     const kpis = h('div', { class: 'tl-kpis' },
-      kpi('Incidencias abiertas', known ? n(t.tickets_open) : '—', known ? ticketSub : '', 'ticket', { title: t.urgent == null && known ? 'Gestión no ha dado la prioridad de las incidencias todavía' : null }),
+      kpi('Incidencias abiertas', known ? n(t.tickets_open) : '—', known ? ticketSub : '', 'ticket', { title: !known ? null : t.urgent == null ? 'Gestión no ha dado la prioridad de las incidencias todavía'
+        : prioPartial ? 'Prioridad leída en ' + t.priority_known + ' de ' + t.tickets_open + ' incidencias; el resto se lee en las próximas pasadas' : null }),
       kpi('Proyectos activos', known ? n(t.projects_active) : '—', known && t.tasks_open ? t.tasks_open + (t.tasks_open === 1 ? ' tarea abierta' : ' tareas abiertas') : '', 'folder'),
       kpi('Velas abiertas', known ? n(t.horizons_open) : '—', '', 'sail'),
       kpi('Con carga alta', known && linked.length ? String(sat.length) : '—', linked.length ? 'de ' + linked.length + (linked.length === 1 ? ' persona' : ' personas') : '', 'team', { onclick: () => TM.go('personas') }));

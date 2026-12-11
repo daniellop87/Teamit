@@ -115,7 +115,7 @@
       const loadOf = (id) => ((teamLoad && teamLoad.people) || []).find((x) => x.person_id === id) || null;
       const linked = (p) => !!(p.gestion_id || p.gestion_name);
       const UNLINKED_HINT = admin ? 'Edita su ficha y pon su técnico de Gestión, o usa «Traer de Gestión».' : 'Un administrador puede enlazarla con su técnico de Gestión.';
-      /** La fila de carga de la tarjeta: contadores (cada uno abre su lista) y el nivel. */
+      /** La fila de carga de la tarjeta: los contadores (cada uno abre su lista). El nivel va al pie, a la derecha. */
       function loadRow(p) {
         if (!p.active) return null;
         if (!linked(p)) return h('div', { class: 'pp-loadrow' }, h('span', { class: 'pp-unlinked', title: UNLINKED_HINT }, icon('plug', 13), 'Sin vincular a Gestión'));
@@ -124,7 +124,7 @@
           return h('div', { class: 'pp-loadrow' }, h('span', { class: 'pp-unlinked', title: teamLoad && teamLoad.note ? teamLoad.note : '' }, icon('clock', 13),
             teamLoad && teamLoad.refreshing ? 'Leyendo su carga en Gestión…' : teamLoad && teamLoad.available === false ? 'Sin conector de Gestión' : 'Carga sin leer todavía'));
         }
-        return h('div', { class: 'pp-loadrow' }, TM.teamLoad.counters(r, (kind) => openPerson(p.id, kind)), TM.teamLoad.level(r));
+        return h('div', { class: 'pp-loadrow' }, TM.teamLoad.counters(r, (kind) => openPerson(p.id, kind)));
       }
       const byId = (id) => people.find((p) => p.id === id) || null;
       const pending = () => assignments.filter((a) => a.status === 'proposed');
@@ -140,7 +140,8 @@
           loadRow(p),
           h('div', { class: 'pp-foot' }, todayTag(p),
             !p.agent_visible ? h('span', { class: 'pp-hid', title: 'Oculta a los agentes' }, icon('eyeoff', 14)) : null,
-            !p.active ? ui.badge('Inactiva') : null));
+            !p.active ? ui.badge('Inactiva') : null,
+            p.active && TM.teamLoad ? TM.teamLoad.level(loadOf(p.id), { prefix: true }) : null));
       }
 
       const sumBox = h('div', { class: 'team-sum' });
@@ -281,14 +282,14 @@
         const a = p.availability || { days: [], absences: [] };
         const nodes = [];
         nodes.push(h('div', { class: 'pp-hero' }, av(p, 'lg'),
-          h('div', { class: 'grow', style: 'min-width:0' }, h('div', { class: 'row wrap', style: 'gap:6px' }, levelBadge(p), todayTag(p), TM.teamLoad ? TM.teamLoad.level(loadOf(p.id)) : null,
+          h('div', { class: 'grow', style: 'min-width:0' }, h('div', { class: 'row wrap', style: 'gap:6px' }, levelBadge(p), todayTag(p), TM.teamLoad ? TM.teamLoad.level(loadOf(p.id), { prefix: true }) : null,
             p.agent_visible ? ui.badge('Visible para los agentes', '', { title: 'Los agentes la tienen en cuenta' }) : ui.badge('Oculta a los agentes', 'warn')),
           h('div', { class: 'muted small', style: 'margin-top:6px' }, p.today ? p.today.label : ''))));
 
         // Carga ahora en Gestión: sus incidencias, proyectos, tareas y velas (con enlace a cada una).
         if (TM.teamLoad && p.active) {
           const loadBox = h('div');
-          TM.teamLoad.detail(loadBox, id, openKind, { onTab: (k) => { openKind = k; } });
+          TM.teamLoad.detail(loadBox, id, openKind, { onTab: (k) => { openKind = k; }, stamp: false });
           nodes.push(ui.card({ title: 'Carga ahora en Gestión', icon: 'board', right: TM.teamLoad.stamp(teamLoad, () => reload()), body: loadBox }));
         }
 

@@ -17,7 +17,8 @@
 
 /* Personas: fila de carga en cada tarjeta y barra de orden y filtro */
 .pp-loadrow { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 26px; }
-.pp-loadrow .tl-level { margin-left: auto; }
+.pp-foot .tl-level { margin-left: auto; }
+.pp-foot .pp-hid + .tl-level { margin-left: 0; }
 .pp-unlinked { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--tx3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pp-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: -6px 0 6px; }
 .pp-tools .team-sum { margin: 0; }
@@ -43,7 +44,9 @@
 .ask-bar + .tl-widget { margin-top: 18px; }
 .tl-wgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 16px 22px; align-items: start; min-width: 0; }
 @media (max-width: 1050px) { .tl-wgrid { grid-template-columns: minmax(0, 1fr); } }
-.tl-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; min-width: 0; }
+/* Incidencias ocupa toda la fila (su detalle es el más largo); debajo, proyectos, velas y carga alta. */
+.tl-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; min-width: 0; }
+.tl-kpis > .pn-kpi:first-child { grid-column: 1 / -1; }
 .tl-kpis .pn-kpi-v { font-size: 24px; }
 .tl-kpis .pn-kpi-d { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
 .tl-kpi-click { cursor: pointer; }
