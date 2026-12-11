@@ -810,10 +810,15 @@
           col.append(h('div', { class: 'cv-bubble bad selectable' }, icon('x', 14), h('div', { class: 'grow' }, m.body)));
           if (isLast && !thinking()) col.append(h('div', { class: 'cv-acts-row' }, ui.btn('Reintentar', { small: true, icon: 'refresh', onclick: () => retryLast() })));
         } else {
+          // De un vistazo: el panel de la respuesta (si lo tiene) y, si el texto es largo, plegado debajo.
+          if (m.panel && TM.panel) col.append(TM.panel.box({ panel: m.panel, source: m.panel_source, ctx: { reply: (text) => { input.value = text; input.dispatchEvent(new Event('input')); input.focus(); } } }));
           if (m.body) {
             const body = ui.md(m.body);
             body.classList.add('cv-md');
-            col.append(body);
+            if (m.panel && TM.panel && m.body.length > 600) {
+              const chev = icon('chev', 13); chev.classList.add('chev');
+              col.append(h('details', { class: 'pn-fold', 'data-k': 'pn' + m.id }, h('summary', null, chev, 'Ver el texto completo'), h('div', { class: 'pn-fold-b' }, body)));
+            } else col.append(body);
           }
           if (m.interrupted) col.append(h('div', { class: 'cv-cut', title: 'Paraste esta respuesta antes de que terminara' }, '(interrumpido)'));
         }
@@ -826,7 +831,10 @@
               setTimeout(() => { copy.replaceChildren(icon('copy', 14), 'Copiar'); copy.classList.remove('done'); }, 1600);
             } catch { TM.toast('No se ha podido copiar', { kind: 'bad' }); }
           } }, icon('copy', 14), 'Copiar');
-          col.append(h('div', { class: 'cv-msg-tools' }, copy));
+          // «Hazme un panel» en las respuestas largas que no lo traen (una llamada pequeña; se guarda).
+          const mk = !m.panel && TM.panel && String(m.body || '').length > 300 && S.conv
+            ? TM.panel.makeBtn('chat', m.id, async () => { const d = await api('chat/' + encodeURIComponent(S.conv.id)); S.sig = ''; applyData(d); }) : null;
+          col.append(h('div', { class: 'cv-msg-tools' }, copy, mk));
         }
         return h('div', { class: 'cv-msg bot' }, ui.avatar(mgr), col);
       }

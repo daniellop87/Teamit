@@ -21,6 +21,7 @@ import { setTimeDeps } from './timeassist.js';
 import { peopleApi } from './api_people.js';
 import { remindersApi } from './api_reminders.js';
 import { userPrefsApi } from './api_userprefs.js';
+import { panelsApi, ticketPanels } from './api_panels.js';
 import { autonomyFields } from './autonomy.js';
 import { recordUndo, undoApi } from './undo.js';
 import { vaultApi } from './api_vault.js';
@@ -178,7 +179,9 @@ export function createApp({
       ? Number(db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE status = 'queued' AND (priority < ? OR (priority = ? AND enqueued_at < ?))").get(job.priority, job.priority, job.enqueued_at).n) + 1
       : null;
     const approval = db.prepare('SELECT id, status, decided_by, decided_at, note, expires_at, created_at, plan_run_id, consumed_run_id FROM approvals WHERE ticket_id = ? ORDER BY created_at DESC LIMIT 1').get(id) ?? null;
-    return { ...ticket, comments, runs, subtickets, messages, waiting_on: waitingOn(db, id), job, queue_position: position, last_failed_job: lastJob, approval };
+    // Paneles: el de arriba (de un vistazo) y el de cada comentario de un agente, con el texto sin el bloque ```panel.
+    const pn = ticketPanels(db, ticket, comments);
+    return { ...ticket, comments: pn.comments, panel: pn.panel, runs, subtickets, messages, waiting_on: waitingOn(db, id), job, queue_position: position, last_failed_job: lastJob, approval };
   }
 
   async function authApi(req, res, user, sub) {
@@ -361,6 +364,8 @@ export function createApp({
       if (await remindersApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, tools: reminderTools })) return undefined;
       // Lo que sé de ti: solo las preferencias de quien pregunta.
       if (await userPrefsApi({ db, req, res, user, parts, h: helpers })) return undefined;
+      // Paneles: «Hazme un panel», el panel del día y las decisiones que se resuelven en el servidor.
+      if (await panelsApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, access })) return undefined;
       if (await undoApi({ db, req, res, user, parts, h: helpers, worker: jobs })) return undefined;
       if (await labApi({ db, vault, vms, labTests, worker: jobs, req, res, user, parts, h: helpers, access, ...lab })) return undefined;
       if (await vmsApi({ db, vault, vms, req, res, url, user, parts, h: helpers, access })) return undefined;

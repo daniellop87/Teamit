@@ -550,6 +550,35 @@ TM.view('tablero', {
       return { av: ui.avatar({ id: 'p:' + name, name }, 'sm'), name };
     }
 
+    /* ---------- paneles (app/panel.js) ---------- */
+    // «Responder» en una decisión: deja el texto en la caja de comentarios para que lo revises y lo envíes tú.
+    const replyBox = (text) => { const b = dctx && dctx.body.querySelector('.tk-compose textarea'); if (b) { b.value = text; b.focus(); b.scrollIntoView({ block: 'center' }); } };
+    function panelTop(t) {
+      const p = t.panel;
+      if (p && p.panel) return TM.panel.box({ panel: p.panel, source: p.source, kind: 'ticket', id: t.id, onMade: () => drawTicket(true), ctx: { reply: replyBox } });
+      // Sin panel y con bastante texto: solo el botón para hacerlo.
+      const chars = (t.description || '').length + t.comments.reduce((n, c) => n + String(c.body || '').length, 0);
+      return chars > 280 ? TM.panel.box({ panel: null, kind: 'ticket', id: t.id, onMade: () => drawTicket(true) }) : null;
+    }
+    function textFold(t) {
+      const key = 'texto';
+      const chev = icon('chev', 13); chev.classList.add('chev');
+      const body = h('div', { class: 'pn-fold-b' });
+      const n = t.comments.length;
+      const el = h('details', { class: 'pn-fold', open: openDetails.has(key) },
+        h('summary', null, chev, 'Ver el texto completo', h('span', { class: 'muted small' }, ['descripción', n ? n + (n === 1 ? ' comentario' : ' comentarios') : ''].filter(Boolean).join(' · '))), body);
+      el.addEventListener('toggle', () => { if (el.open) openDetails.add(key); else openDetails.delete(key); });
+      return { el, body };
+    }
+    // Un comentario de un agente con panel: el panel y su texto plegado debajo.
+    // Si ese panel ya es el de arriba, el comentario va solo con su texto (no se repite).
+    function commentBody(c, t) {
+      if (!c.panel || !TM.panel || (t && t.panel && t.panel.comment_id === c.id)) return ui.md(c.body);
+      const chev = icon('chev', 13); chev.classList.add('chev');
+      return h('div', { class: 'col', style: 'gap:8px;margin-top:6px' }, TM.panel.box({ panel: c.panel, source: 'agente', flat: true, ctx: { reply: replyBox } }),
+        c.body ? h('details', { class: 'pn-fold' }, h('summary', null, chev, 'Ver el texto'), h('div', { class: 'pn-fold-b' }, ui.md(c.body))) : null);
+    }
+
     function ticketBody(t, changes, plan) {
       const out = [];
       const parent = t.parent_id ? tickets.find((x) => x.id === t.parent_id) : null;
@@ -557,6 +586,10 @@ TM.view('tablero', {
         ui.status(t.status), ui.prio(t.priority), originBadge(t.origin),
         h('span', { class: 'muted small' }, 'Creada ' + TM.ago(t.created_at)),
         t.parent_id ? h('a', { class: 'small', onclick: () => openTicket(t.parent_id) }, 'Tarea principal' + (parent ? ': ' + parent.title : '')) : null));
+      // De un vistazo: el panel va primero; la descripción y los comentarios, plegados en «Ver el texto completo».
+      const pn = TM.panel ? panelTop(t) : null;
+      if (pn) out.push(pn);
+      const fold = t.panel && pn ? textFold(t) : null;
 
       // Trabajo en marcha y botones principales.
       const job = t.job;
@@ -598,8 +631,9 @@ TM.view('tablero', {
       }
 
       // Descripción.
-      out.push(sec('Descripción', ui.btn('Editar', { small: true, ghost: true, icon: 'edit', onclick: editDescription })),
-        t.description ? h('div', { class: 'tk-desc' }, ui.md(t.description)) : h('div', { class: 'muted small' }, 'Sin descripción.'));
+      const desc = [sec('Descripción', ui.btn('Editar', { small: true, ghost: true, icon: 'edit', onclick: editDescription })),
+        t.description ? h('div', { class: 'tk-desc' }, ui.md(t.description)) : h('div', { class: 'muted small' }, 'Sin descripción.')];
+      if (fold) { fold.body.append(...desc); out.push(fold.el); } else out.push(...desc);
 
       // Cambios propuestos en sistemas externos para esta tarea.
       if (changes.length) out.push(sec('Cambios en tus sistemas'), h('div', { class: 'col' }, changes.map(changeItem)));
@@ -618,12 +652,13 @@ TM.view('tablero', {
         drawTicket(true);
       };
       box.onkeydown = (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); send(); } };
-      out.push(sec('Comentarios' + (t.comments.length ? ' (' + t.comments.length + ')' : '')),
+      const thread = [sec('Comentarios' + (t.comments.length ? ' (' + t.comments.length + ')' : '')),
         t.comments.length ? h('div', { class: 'tk-thread' }, t.comments.map((c) => {
           const w = who(c.author);
-          return h('div', { class: 'tk-c' }, w.av, h('div', { class: 'grow' }, h('div', { class: 'row', style: 'gap:8px' }, h('b', null, w.name), h('span', { class: 'muted small' }, TM.ago(c.created_at))), ui.md(c.body)));
-        })) : null,
-        h('div', { class: 'tk-compose' }, box, h('div', { class: 'row end' }, h('span', { class: 'muted small grow' }, 'Ctrl+Intro para enviar'), ui.btn('Comentar', { icon: 'send', onclick: send }))));
+          return h('div', { class: 'tk-c' }, w.av, h('div', { class: 'grow' }, h('div', { class: 'row', style: 'gap:8px' }, h('b', null, w.name), h('span', { class: 'muted small' }, TM.ago(c.created_at))), commentBody(c, t)));
+        })) : null];
+      if (fold) { fold.body.append(...thread.filter(Boolean)); out.push(sec('Comentar')); } else out.push(...thread);
+      out.push(h('div', { class: 'tk-compose' }, box, h('div', { class: 'row end' }, h('span', { class: 'muted small grow' }, 'Ctrl+Intro para enviar'), ui.btn('Comentar', { icon: 'send', onclick: send }))));
 
       // Mensajes entre agentes.
       const msgs = t.messages.filter((m) => !(m.kind === 'pregunta' && m.status === 'pending'));

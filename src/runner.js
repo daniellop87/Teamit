@@ -15,6 +15,7 @@ import { createMemory, maintainMemory, memoryLines, retrieve, touch } from './me
 import { peopleContextLines } from './people.js';
 import { agentReminders, ticketOwner } from './reminders.js';
 import { WORK_RULES, learnToolUse, toolMemoryLines } from './toolmemory.js';
+import { panelPromptLines, stripPanel } from './panel.js';
 import { pickConnectors, rankConnectors, toolBudget, toolSearchEnv, toolSearchOn } from './toolbudget.js';
 import { resolveConsulta, sendMessages, takeNotices, ticketDepth } from './messaging.js';
 import {
@@ -768,7 +769,9 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
 
   const comments = db
     .prepare('SELECT author, body FROM (SELECT author, body, created_at FROM ticket_comments WHERE ticket_id = ? ORDER BY created_at DESC LIMIT ?) ORDER BY created_at')
-    .all(ticketId, MAX_HISTORY);
+    .all(ticketId, MAX_HISTORY)
+    // El panel de un comentario es un resumen visual de su texto: al modelo le basta el texto.
+    .map((c) => ({ ...c, body: stripPanel(c.body) }));
   const commentCount = Number(db.prepare('SELECT COUNT(*) AS n FROM ticket_comments WHERE ticket_id = ?').get(ticketId).n);
   const reports = db
     .prepare('SELECT id, title FROM agents WHERE manager_id = ? AND retired_at IS NULL')
@@ -906,7 +909,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     }
   }
   const mcpLines = [...nativePromptLines(mcp, { first: mcp ? rankConnectors(db, mcp.servers, { text: query }) : null }), ...(browser?.promptLines ?? []), ...proposalPromptLines(proposable)];
-  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...WORK_RULES, ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
+  const prompt = buildPrompt({ ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...WORK_RULES, ...panelPromptLines('ticket'), ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
   db.prepare(
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)
      VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -988,7 +991,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       made.findings = got.findings;
       made.inventory = got.inventory;
       for (const id of got.findings) logEvent(db, { actor, type: 'finding_created', entity_type: 'finding', entity_id: id, project_id: projectId });
-      saveReport(db, ticket, stripBlocks(output));
+      saveReport(db, ticket, stripPanel(stripBlocks(output)));
     }
     if (opts.vault) {
       for (const r of parseBlock(output, 'acceso').slice(0, 3)) {

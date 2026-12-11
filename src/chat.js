@@ -2,6 +2,8 @@ import { recordUndo } from './undo.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { RunError, abortError, slaHours } from './runner.js';
 import { parseBlock } from './protocol.js';
+import { extractPanel, panelPromptLines } from './panel.js';
+import { savePanel, storedPanels } from './panel_store.js';
 import { callAgent } from './agentcall.js';
 import { createReview, runReview } from './review/engine.js';
 import { assertCallable, checkArgs, createMcpPool, credentialsNewer, grantAccess, isNative, isPinned, listMcp, mcpCatalog, mcpOf, noteToolHealth, toolsOf } from './mcp/registry.js';
@@ -73,7 +75,8 @@ function touchLive(id, { quiet = false } = {}) {
   if (!quiet) for (const fn of changeFns) { try { fn(id); } catch { /* quien escucha nunca rompe el chat */ } }
 }
 
-const BLOCK_KINDS = '(?:acciones|consultas|memoria|recordatorios|preferencias)';
+// panel: el resumen visual (panel.js) no se lee como texto; se guarda aparte y se dibuja en el mensaje.
+const BLOCK_KINDS = '(?:acciones|consultas|memoria|recordatorios|preferencias|panel)';
 const DONE_BLOCKS = new RegExp('```' + BLOCK_KINDS + '[ \\t]*\\r?\\n[\\s\\S]*?```', 'gi');
 const OPEN_BLOCK = new RegExp('```' + BLOCK_KINDS, 'i');
 
@@ -263,8 +266,11 @@ export function listConversations(db, username) {
 export function getConversation(db, id) {
   const conversation = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(id);
   if (!conversation) return null;
-  const messages = db.prepare('SELECT id, role, body, is_error, interrupted, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at, rowid').all(id)
-    .map((m) => ({ ...m, is_error: Number(m.is_error) === 1, interrupted: Number(m.interrupted) === 1 }));
+  const rows = db.prepare('SELECT id, role, body, is_error, interrupted, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at, rowid').all(id);
+  // El panel de cada respuesta (del IT Manager o de «Hazme un panel»), si lo tiene.
+  const panels = storedPanels(db, 'chat', rows.filter((m) => m.role === 'assistant').map((m) => m.id));
+  const messages = rows.map((m) => ({ ...m, is_error: Number(m.is_error) === 1, interrupted: Number(m.interrupted) === 1,
+    ...(panels.has(m.id) ? { panel: panels.get(m.id).panel, panel_source: panels.get(m.id).source } : {}) }));
   const actions = db.prepare('SELECT * FROM chat_actions WHERE conversation_id = ? ORDER BY created_at, rowid').all(id).map(publicAction);
   const tool_calls = db
     .prepare('SELECT id, message_id, round, connector_name, tool, arguments, status, result_preview, error, duration_ms FROM chat_tool_calls WHERE conversation_id = ? ORDER BY created_at, rowid')
@@ -318,6 +324,7 @@ export function contextReport(db, conversationId, env = process.env) {
 }
 
 export function deleteConversation(db, id) {
+  db.prepare("DELETE FROM panels WHERE kind = 'chat' AND ref_id IN (SELECT id FROM chat_messages WHERE conversation_id = ?)").run(id);
   db.prepare('DELETE FROM chat_conversations WHERE id = ?').run(id);
   changedAt.delete(id);
 }
@@ -477,6 +484,7 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     ...teamitGuideLines(db, { admin, projectId }),
     '',
     ...WORK_RULES,
+    ...panelPromptLines('chat'),
     ...toolMemoryLines(db, { query: message }),
     ...taskMemoryLines(db, { projectId, query: message }),
   ];
@@ -556,7 +564,7 @@ export function parseQueries(output) {
  * se descarta todo lo que no cumpla el formato, se limitan tamaños y el agente o la herramienta deben existir.
  */
 export function parseActions(db, output, catalog = [], { projectId = 'general' } = {}) {
-  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```(?:memoria|recordatorios|preferencias)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
+  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```(?:memoria|recordatorios|preferencias|panel)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
   const valid = new Set(db.prepare('SELECT id FROM agents WHERE retired_at IS NULL').all().map((a) => a.id));
   const actions = [];
   const seenAccess = new Set();
@@ -745,13 +753,14 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
   // Si el runtime no atiende a la señal, la respuesta se da por parada igualmente (lo que llegue después se descarta).
   const stopped = new Promise((_, reject) => signal.addEventListener('abort', () => reject(abortError(signal)), { once: true }));
   stopped.catch(() => {});
-  const finish = (body, isError, actions = [], { interrupted = false } = {}) => {
+  const finish = (body, isError, actions = [], { interrupted = false, panel = null } = {}) => {
     const now = Date.now();
     db.exec('BEGIN');
     try {
       const messageId = randomUUID();
       db.prepare('INSERT INTO chat_messages (id, conversation_id, role, body, is_error, interrupted, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run(messageId, conversationId, 'assistant', body, isError ? 1 : 0, interrupted ? 1 : 0, now);
+      if (panel) savePanel(db, { kind: 'chat', refId: messageId, source: 'agente', panel, createdBy: conv.created_by ?? '', now });
       const insert = db.prepare('INSERT INTO chat_actions (id, conversation_id, message_id, kind, title, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
       for (const a of actions) insert.run(randomUUID(), conversationId, messageId, a.kind, a.title, JSON.stringify(a.payload), now);
       db.prepare('UPDATE chat_tool_calls SET message_id = ? WHERE turn_id = ?').run(messageId, turnId);
@@ -874,7 +883,9 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
           try { noted = chatReminderBlock(db, conv, output); } catch { /* los recordatorios nunca rompen la respuesta */ }
           // Lo que dice que prefiere, para siempre: a «Lo que sé de ti» (solo suyo), con una línea corta en la respuesta.
           try { noted.push(...chatPrefBlock(db, conv, output)); } catch { /* las preferencias nunca rompen la respuesta */ }
-          if (!visible && !actions.length && !noted.length) throw new Error('El IT Manager devolvió una respuesta vacía');
+          // El panel (```panel): validado y recortado (panel.js); se guarda con el mensaje y no sale en su texto.
+          const { panel } = extractPanel(output);
+          if (!visible && !actions.length && !noted.length && !panel) throw new Error('El IT Manager devolvió una respuesta vacía');
           // Los conectores se cierran antes de dar la respuesta por terminada: "libre" significa que no queda nada vivo.
           await pool?.closeAll();
           pool = null;
@@ -882,7 +893,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
           const body = [visible || (actions.length ? 'Te propongo esto:' : ''), noted.join('\n')].filter(Boolean).join('\n\n');
           // Lo último que se enseña en directo es exactamente lo que queda guardado.
           turn.text = body;
-          finish(body, false, actions);
+          finish(body, false, actions, { panel });
           return;
         }
         const batch = queries.slice(0, Math.min(MAX_CALLS_PER_ROUND, MAX_CALLS_PER_TURN - calls));

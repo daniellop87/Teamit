@@ -10,6 +10,8 @@ TM.view('hoy', {
       p ? api('tickets?project_id=' + encodeURIComponent(p.id)).catch(() => []) : [],
       p ? api('projects/' + p.id + '/audit').catch(() => null) : null,
     ]);
+    // Panel del día: solo datos (tareas, avisos, recordatorios, visitas, horas), sin IA.
+    const dayPanel = TM.panel ? await api('panels/today' + (p ? '?project_id=' + encodeURIComponent(p.id) : '')).then((r) => r.panel).catch(() => null) : null;
     const me = state.me || {};
     const hour = new Date().getHours();
     const hello = hour < 7 ? 'Buenas noches' : hour < 14 ? 'Buenos días' : hour < 21 ? 'Buenas tardes' : 'Buenas noches';
@@ -84,6 +86,7 @@ TM.view('hoy', {
       h('div', { class: 'hello' }, h('div', { class: 'muted small date' }, new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' })),
         h('h1', null, hello + ', ' + (me.username || '')), h('div', { class: 'pulse-line' }, h('span', { class: 'pdot' + (c.urgent ? ' urgent' : c.waiting ? ' wait' : box.running.length ? ' busy' : '') }), pulse)),
       askBar,
+      dayPanel ? h('div', { class: 'today-panel' }, TM.panel.box({ panel: dayPanel, source: 'agente', title: 'Panel del día' })) : null,
       h('div', { class: 'today' }, h('div', null, ui.section('Te espera', waiting.length ? ui.btn('Bandeja', { small: true, ghost: true, icon: 'inbox', onclick: () => TM.go('bandeja') }) : null), waitCol), h('div', null, ui.section('El equipo'), right)),
     );
     ctx.onChange(() => TM.refresh());

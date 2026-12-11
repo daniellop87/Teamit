@@ -1,6 +1,6 @@
 {
   "name": "teamit",
-  "version": "0.3.29",
+  "version": "0.3.30",
   "description": "Un equipo de IT completo hecho de agentes de IA: organigrama, tickets, ejecucion y supervision humana.",
   "type": "module",
   "private": true,
