@@ -348,9 +348,11 @@ export async function chatTimeTurn({ db, runtime, env = process.env, vault = nul
   const ready = drafts.every((d) => REF_RE.test(d.ticket_ref));
   const lines = drafts.map((d) => itemText(d, today));
   const missing = drafts.filter((d) => !d.ticket_ref);
+  const habit = items.find((it) => it.learned);
+  const usual = habit ? ` Lo he rellenado con lo que sueles con ${habit.client || 'ese cliente'}.` : '';
   const body = ready
-    ? `Preparado: ${list(lines)}. ¿Lo imputo?`
-    : `Preparado: ${list(lines)}, pero ${missing.length === 1 ? 'falta el ticket' : 'faltan tickets'}. Elígelo en el calendario o crea la incidencia, y lo imputo.`;
+    ? `Preparado: ${list(lines)}.${usual} ¿Lo imputo?`
+    : `Preparado: ${list(lines)}, pero ${missing.length === 1 ? 'falta el ticket' : 'faltan tickets'}. Elígelo en el calendario o crea la incidencia, y lo imputo.${usual}`;
   const title = drafts.length === 1 ? `Imputar ${itemText(drafts[0], today)}` : `Imputar ${drafts.length} ratos (${fmtMinutes(drafts.reduce((a, d) => a + d.minutes, 0))})`;
   const payload = {
     entry_ids: drafts.map((d) => d.id), ready, day: drafts[0].day,
