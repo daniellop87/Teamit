@@ -20,3 +20,27 @@
 .st-meta { color: var(--tx3); font-size: 12px; }
 .st-acts { display: flex; gap: 2px; flex: none; }
 @media (max-width: 1100px) { .st-stats { grid-template-columns: 1fr; } .st-gsub { display: none; } }
+
+/* Diario de aprendizaje: pestañas Diario, Dudas, Propuestas, Esta semana y Ajustes. Mismo estilo sobrio. */
+.ap-tab { margin-top: 12px; min-width: 0; }
+.ap-days { gap: 2px; }
+.ap-none { padding: 2px 2px 6px; }
+.ap-focus { border-color: var(--line2); background: var(--s2); }
+.ap-opts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.ap-free { gap: 8px; margin-top: 8px; min-width: 0; }
+.ap-free .input { flex: 1; min-width: 0; }
+.ap-prop { padding: 14px 16px; min-width: 0; }
+.ap-diff { font-family: var(--mono, ui-monospace, Consolas, monospace); font-size: 12.5px; line-height: 1.55; background: var(--s0, var(--bg)); border: 1px solid var(--line); border-radius: var(--r); padding: 8px 10px; max-height: 340px; overflow: auto; }
+.ap-dl { display: flex; gap: 8px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--tx3); }
+.ap-dl.add { color: var(--ok, #7fd29a); }
+.ap-dl.del { color: var(--bad, #f08a8a); text-decoration: line-through; text-decoration-color: rgba(240, 138, 138, .5); }
+.ap-op { width: 10px; flex: none; }
+.ap-week { display: flex; flex-direction: column; gap: 2px; padding: 8px; }
+.ap-wl { display: flex; gap: 8px; align-items: flex-start; padding: 7px 8px; border-radius: var(--r); color: var(--tx); text-decoration: none; line-height: 1.5; }
+.ap-wl:hover { background: var(--s2); }
+.ap-wl > span:first-child { color: var(--tx3); margin-top: 3px; }
+.ap-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.ap-set { display: flex; flex-direction: column; gap: 14px; padding: 16px; min-width: 0; }
+.ap-line { gap: 12px; align-items: center; }
+.ap-set .num { text-align: right; white-space: nowrap; }
+@media (max-width: 1100px) { .ap-cols { grid-template-columns: 1fr; } }
