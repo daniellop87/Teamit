@@ -179,7 +179,9 @@
       const r = h('div', { class: 'bl-row sev-' + x.sev + (isOpen ? ' open' : '') + (sel.has(it.key) ? ' sel' : ''), role: 'button', tabindex: '0', 'aria-expanded': String(isOpen), dataset: { key: it.key } },
         h('label', { class: 'bl-ck', onclick: (e) => e.stopPropagation() }, ck),
         h('span', { class: 'bl-dot', title: BV.SEV_LABEL[x.sev], 'aria-label': BV.SEV_LABEL[x.sev], role: 'img' }),
-        h('span', { class: 'bl-ttl', title: it.title || '' }, it.title || ''),
+        h('span', { class: 'bl-ttlw' }, h('span', { class: 'bl-ttl', title: it.title || '' }, it.title || ''),
+          // Avisos vivos: lo que cambió desde que llegó se marca «Actualizado» (el detalle dice qué).
+          it.updated ? h('span', { class: 'bl-upd', title: (Inbox.checkText(it) || {}).text || 'Puesto al día' }, 'Actualizado') : null),
         h('span', { class: 'bl-sec' }, secondary(it, x)),
         dateCell(it, x));
       const toggle = () => { open.has(it.key) ? (open.delete(it.key), full.delete(it.key)) : open.add(it.key); update(); };
@@ -244,12 +246,14 @@
         more.push({ label: a.label, icon: a.id === 'dismiss' || a.id === 'reject' ? 'x' : a.id === 'assign' ? 'person' : 'chev', danger: a.id === 'dismiss' || a.id === 'reject', run: () => run(it, a, null) });
       }
       if (it.kind === 'notice' || it.kind === 'meeting') more.push({ label: 'Ver por qué', icon: 'eye', run: () => env.openAviso(it.id) });
+      if ((it.kind === 'notice' || it.kind === 'meeting') && env.recheckOne) more.push({ label: 'Comprobar ahora', icon: 'sync', run: () => env.recheckOne(it.id) });
       for (const e of env.extraFor(it) || []) more.push({ label: e.title, icon: e.icon === 'out' ? 'out' : e.icon, run: e.run });
       more.push('-', { label: 'Ver la tarjeta entera', icon: 'list', run: () => { full.add(it.key); update(); } });
       row1.append(btn('Más', 'ghost bl-more', (b) => ui.menu(b, more)));
       return h('div', { class: 'bl-detail' },
         h('div', { class: 'bl-question selectable' }, question),
         context && context !== question ? h('div', { class: 'bl-context selectable', title: context }, context) : null,
+        Inbox.checkLine ? Inbox.checkLine(it) : null,
         row1);
     }
 

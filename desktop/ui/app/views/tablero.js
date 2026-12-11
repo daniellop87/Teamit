@@ -276,10 +276,13 @@ TM.view('tablero', {
       const card = h('div', { class: 'tk aviso sev-' + (i.severity || 'normal'), tabindex: '0', role: 'button', 'aria-label': 'Ver por qué: ' + i.title,
         onclick: () => { if (!justDragged) open(); } },
         h('div', { class: 'tk-tags' }, ui.badge(sev[0], sev[1], { dot: true }), originBadge(b.source),
-          i.reminded_at ? ui.badge('Recordatorio', 'blue', { title: 'Lo pospusiste y ha vuelto' }) : null),
+          i.reminded_at ? ui.badge('Recordatorio', 'blue', { title: 'Lo pospusiste y ha vuelto' }) : null,
+          i.updated ? ui.badge('Actualizado', 'blue', { title: i.check_note || 'Puesto al día con lo último de su origen' }) : null),
         h('div', { class: 'tk-title' }, i.title),
         b.who ? h('div', { class: 'tk-foot' }, ui.avatar({ id: 'p:' + b.who, name: b.who }, 'sm'), h('span', { class: 'ellipsis', title: b.who }, b.who), h('span', { class: 'tk-due', title: TM.datetime(i.created_at) }, TM.ago(i.created_at))) : null,
         TM.avisoWhy(i),
+        // Avisos vivos: cuándo se comprobó en su origen y qué cambió.
+        window.Inbox && Inbox.checkLine ? Inbox.checkLine({ check: i.checked_at ? { at: i.checked_at, state: i.check_state, note: i.check_note, changes: i.check_changes || [] } : null }) : null,
         line('Te piden', b.ask), line('Propone', b.action),
         // Las preguntas y los botones son los del aviso (los eligió el IT Manager, o los de reserva): los mismos que en la Bandeja.
         (i.acciones || []).length ? TM.avisoQuestions(i, { onChange: reload }) : null,
