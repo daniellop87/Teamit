@@ -2,7 +2,7 @@
 // preparado el equipo. Tú solo revisas y confirmas: «Hacer esto» enseña el cambio exacto y no hace nada sin tu «sí».
 // A la izquierda, por categorías (como en Gestión); a la derecha, la propuesta del elemento elegido.
 TM.view('te-esperan', {
-  title: 'Te esperan en Gestión', icon: 'ticket', group: 'Trabajo', order: 6, admin: true, wide: true,
+  title: 'Te esperan en Gestión', navTitle: 'Te esperan', icon: 'ticket', group: 'Trabajo', order: 6, admin: true, wide: true,
   async render(root, param, ctx) {
     const { h, ui, api, icon } = TM;
     const bad = (e) => TM.toast(e.message, { kind: 'bad' });
@@ -31,9 +31,9 @@ TM.view('te-esperan', {
     function row(it) {
       const [plab, ptone] = PREP[it.prep_status] || [it.prep_status, ''];
       return h('button', { class: 'pe-row' + (it.id === selected ? ' on' : '') + (it.status === 'manual' ? ' manual' : ''), type: 'button', onclick: () => select(it.id) },
-        h('div', { class: 'pe-row-t ellipsis' }, it.title || refText(it)),
+        h('div', { class: 'pe-row-t' }, it.title || refText(it)),
         h('div', { class: 'pe-row-m' },
-          h('span', { class: 'ellipsis' }, [refText(it), ageText(it)].filter(Boolean).join(' · ')),
+          h('span', { class: 'pe-row-ref' }, [refText(it), ageText(it)].filter(Boolean).join(' · ')),
           h('span', { class: 'grow' }),
           it.urgent ? ui.badge('Urgente', 'bad') : null,
           it.status === 'manual' ? ui.badge('Lo haces tú', 'blue') : it.turn === 'other' ? ui.badge(it.owner ? 'De ' + it.owner : 'De otra persona', '') : ui.badge(plab, ptone, { dot: true })));
@@ -112,11 +112,16 @@ TM.view('te-esperan', {
         h('div', { class: 'grow', style: 'min-width:0' }, h('b', null, 'Propuesta de ' + (p.agent_name || 'el equipo')), p.agent_title ? h('span', { class: 'muted small' }, ' · ' + p.agent_title) : null),
         p.edited ? ui.badge('Cambiada por ' + (p.edited_by || 'ti'), 'blue') : null,
         p.demo ? ui.badge('Demostración', 'warn', { title: 'Sin un modelo de verdad: elige la primera opción válida.' }) : null));
-      if (p.recommendation) prop.append(h('div', { class: 'pe-rec selectable' }, p.recommendation));
-      if (p.option_label) {
+      // Si la has cambiado, manda tu elección; lo que proponía el agente queda debajo, en pequeño.
+      if (p.edited) {
+        prop.append(h('div', { class: 'pe-rec selectable' }, p.option_label || 'Tu elección'));
+        if (p.recommendation) prop.append(h('div', { class: 'muted small selectable' }, 'Lo que proponía ' + (p.agent_name || 'el equipo') + ': ' + p.recommendation));
+      } else if (p.recommendation) prop.append(h('div', { class: 'pe-rec selectable' }, p.recommendation));
+      if (p.option_label && !p.edited) {
         const vals = Object.values(p.values || {});
         prop.append(h('div', { class: 'pe-opt' }, icon('check', 13), h('span', null, p.option_label), ...vals.map((v) => h('span', { class: 'pe-val' }, v))));
       }
+      if (p.edited && Object.keys(p.values || {}).length) prop.append(h('div', { class: 'pe-opt' }, ...Object.values(p.values).map((v) => h('span', { class: 'pe-val' }, v))));
       if (p.text) prop.append(h('div', { class: 'pe-quote selectable' }, p.text));
       if (p.valid && p.summary && p.summary.length) {
         prop.append(h('div', { class: 'pe-change' },

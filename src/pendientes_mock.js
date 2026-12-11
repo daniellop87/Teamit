@@ -15,7 +15,7 @@ export function mockPendienteReply(prompt) {
   const out = {
     opcion: key, valores,
     texto: needsText ? 'Texto de demostración: con un modelo de verdad aquí iría el motivo o la respuesta redactados.' : '',
-    recomendacion: `Demostración: ${rest.replace(/\.?\s*(En "valores"|Escribe en "texto").*$/, '').trim()}.`,
+    recomendacion: `Demostración: ${rest.replace(/\.?\s*(En "valores"|Escribe en "texto").*$/, '').trim().replace(/\.$/, '')}.`,
     porque: 'Propuesta de demostración (sin modelo de verdad): elige la primera opción válida. Con agentes reales, el especialista leería la incidencia y explicaría aquí por qué.',
     leido: ['Demostración: lo leído de Gestión está a la derecha, en «Lo que ha leído».'],
   };

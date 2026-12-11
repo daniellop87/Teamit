@@ -18,9 +18,9 @@
 .pe-row:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .pe-row.on { border-color: var(--line3); background: var(--s2); }
 .pe-row.manual { opacity: .7; }
-.pe-row-t { font-size: 13.5px; color: var(--tx); font-weight: 560; }
-.pe-row-m { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--tx3); min-width: 0; }
-.pe-row-m > .ellipsis { min-width: 0; }
+.pe-row-t { font-size: 13.5px; color: var(--tx); font-weight: 560; overflow-wrap: anywhere; }
+.pe-row-m { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12px; color: var(--tx3); min-width: 0; }
+.pe-row-ref { min-width: 0; overflow-wrap: anywhere; }
 
 .pe-empty { display: flex; gap: 10px; align-items: center; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--s1); color: var(--ok); }
 .pe-empty b { color: var(--tx); }

@@ -14,7 +14,7 @@
       if (!vs.length) continue;
       if (g) side.append(h('div', { class: 'nav-group' }, g));
       for (const v of vs) {
-        side.append(h('a', { class: 'nav', dataset: { view: v.name }, href: '#/' + v.name }, icon(v.icon, 17), h('span', { class: 'grow ellipsis' }, v.title), h('span', { class: 'count', id: 'count-' + v.name, hidden: true })));
+        side.append(h('a', { class: 'nav', dataset: { view: v.name }, href: '#/' + v.name, title: v.navTitle ? v.title : null }, icon(v.icon, 17), h('span', { class: 'grow ellipsis' }, v.navTitle || v.title), h('span', { class: 'count', id: 'count-' + v.name, hidden: true })));
       }
     }
     const me = state.me || {};
