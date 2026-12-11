@@ -270,6 +270,8 @@
       const decide = (box.items || []).filter((i) => ['approval', 'change', 'vm'].includes(i.kind)).length;
       setCount('aprobaciones', decide, decide ? 'hot' : '');
       setCount('recordatorios', c.reminders || 0, '');
+      // «Te esperan en Gestión»: lo tuyo cuenta desde que entra (como en Gestión); lo de otros, no.
+      setCount('te-esperan', c.gestion || 0, c.gestion ? 'hot' : '');
       $('#logo').classList.toggle('live', (box.running || []).length > 0);
       TM.emit('inbox', box);
     } catch { /* sin conexión: lo dice cada pantalla */ }
