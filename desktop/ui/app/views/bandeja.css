@@ -1,57 +1,12 @@
-/* bandeja */
-.inbox-v-notes:empty { display: none; }
-.inbox-v-notes { margin-bottom: 14px; }
-.inbox-v-tabs { margin-bottom: 18px; overflow-x: auto; max-width: 100%; }
-.inbox-v-tabs .tabs { flex-wrap: nowrap; }
-.inbox-v-tabs .tab { white-space: nowrap; }
-/* filtro de quién (Todas · Mías · De otros): a la derecha de las pestañas; baja debajo si no cabe */
-.inbox-v-tabs { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
-.inbox-v-tabs .inbox-v-own { margin-left: auto; flex: none; }
-.inbox-v-tabs.no-own .inbox-v-own { display: none; }
+/* bandeja (la lista es bandeja_a.css; esto es lo de las vigilancias y el panel «Ver por qué») */
 .inbox-v-body { display: flex; flex-direction: column; gap: 12px; }
 .inbox-v-body.narrow { max-width: 920px; }
-/* Las tarjetas en columnas según el ancho que haya: 1 en estrecho, 2 desde ~860 px, 3 desde ~1280 px, 4 desde ~1760 px. */
-.inbox-v-body { container-type: inline-size; }
-.inbox-v-body .ix-grid, .ix-todo { grid-template-columns: minmax(0, 1fr); }
-.ix-todo { display: grid; gap: 4px 10px; grid-auto-flow: row dense; align-items: start; }
-.ix-todo > .inbox-v-group { display: grid; grid-template-columns: subgrid; align-content: start; min-width: 0; }
-.ix-todo > .inbox-v-group > .section, .ix-todo > .inbox-v-group > .ix-grid { grid-column: 1 / -1; }
-.ix-todo > .inbox-v-group > .ix-grid { grid-template-columns: subgrid; }
-@container (min-width: 860px) {
-  .inbox-v-body .ix-grid, .ix-todo { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ix-todo > .g2, .ix-todo > .g3, .ix-todo > .g4 { grid-column: span 2; }
-}
-@container (min-width: 1280px) {
-  .inbox-v-body .ix-grid, .ix-todo { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .ix-todo > .g3, .ix-todo > .g4 { grid-column: span 3; }
-}
-@container (min-width: 1760px) {
-  .inbox-v-body .ix-grid, .ix-todo { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .ix-todo > .g4 { grid-column: span 4; }
-}
-/* Cambios de la misma tarea, juntos: ocupan toda la fila y reparten sus tarjetas en las mismas columnas. */
-.inbox-v-body .ix-batch { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; gap: inherit; }
-.inbox-v-body .ix-batch > .ix-batch-head, .inbox-v-body .ix-batch > .ix-grid { grid-column: 1 / -1; }
-.inbox-v-body .ix-batch > .ix-grid { grid-template-columns: subgrid; }
-.inbox-v-group .section { margin: 6px 0 8px; }
-.inbox-v-group:first-child .section { margin-top: 0; }
 .inbox-v-intro { margin: 0 0 4px; max-width: 720px; }
 
 /* tarjetas */
 /* la gravedad la pinta el propio elemento (borde e icono); la tarjeta solo se tiñe un poco si es urgente */
 .item-card.inbox-v-urgent { border-color: rgba(255,90,74,.35); }
-.item-card.inbox-v-reminder { border-color: rgba(70,185,176,.4); }
-.item-card.inbox-v-reminder.inbox-v-urgent { border-color: rgba(255,90,74,.35); }
 .item-card .acts .btn { height: 30px; }
-.inbox-v-meet { display: grid; grid-template-columns: 60px minmax(0, 1fr); gap: 12px; align-items: stretch; }
-.inbox-v-when { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 6px 4px; border-radius: 12px; background: var(--bluebg); color: #8AB4FF; text-align: center; }
-.inbox-v-when b { font: 650 17px var(--display); color: var(--tx); letter-spacing: -.01em; }
-.inbox-v-when span { font: 600 11px var(--font); white-space: nowrap; }
-.inbox-v-meet.is-done { grid-template-columns: minmax(0, 1fr); }
-.inbox-v-meet.is-done .inbox-v-when { display: none; }
-.inbox-v-meet.soon .inbox-v-when { background: var(--badbg); color: #FF8A7E; animation: inbox-v-pulse 1.6s ease-in-out infinite; }
-@keyframes inbox-v-pulse { 50% { box-shadow: 0 0 0 5px rgba(255,90,74,.08); } }
-.inbox-v-mbody { min-width: 0; }
 
 /* plegables: pospuestos, anteriores */
 .inbox-v-fold > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 9px; font: 620 14px var(--display); color: var(--tx); }
@@ -108,15 +63,7 @@
 /* detalle de un aviso: el resto */
 .inbox-v-tags { gap: 8px; }
 .inbox-v-who { display: inline-flex; align-items: center; gap: 7px; color: var(--tx2); font-weight: 600; font-size: 12.5px; }
-.inbox-v-lines { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: var(--r); background: var(--s2); border: 1px solid var(--line); }
-.inbox-v-line { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 10px; line-height: 1.45; }
-.inbox-v-lbl { font: 650 11px var(--font); letter-spacing: .05em; text-transform: uppercase; color: var(--tx4); padding-top: 2px; }
-.inbox-v-line.act .inbox-v-lbl { color: var(--ac2); }
-.inbox-v-line.miss .inbox-v-lbl { color: var(--warn); }
-.inbox-v-sec h3 { font-size: 13px; color: var(--tx2); margin-bottom: 8px; }
 .inbox-v-text { white-space: pre-wrap; line-height: 1.55; color: var(--tx); }
-.inbox-v-tk { align-items: flex-start; }
-.inbox-v-ul { margin: 0; padding-left: 18px; color: var(--tx2); }
 
 /* vigilancias */
 .inbox-v-ic { width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; background: var(--s3); color: var(--tx2); flex: none; }
@@ -234,7 +181,3 @@
 .av-check .it-check.c-changed, .av-check .it-check.c-changed .it-ic { color: var(--warn); }
 .av-check .it-upd { color: #8AB4FF; border-color: rgba(76,141,255,.4); }
 .av-before { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--tx2); }
-/* «Se han resuelto solos»: compacto y plegado, cada uno con su motivo y «Deshacer». */
-.inbox-v-solved .li { gap: 10px; }
-.inbox-v-solved .sv-why { color: var(--tx3); font-size: 12px; max-width: 46%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.inbox-v-head-check .btn.busy { opacity: .6; }

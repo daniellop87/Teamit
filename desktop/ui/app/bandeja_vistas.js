@@ -1,5 +1,5 @@
 // Bandeja más digerible: de cada elemento, su cliente, su persona, su tipo, su urgencia y su fecha; y con eso, agrupar,
-// ordenar, filtrar y contar. Funciones puras (sin DOM): las usa la pantalla (bandeja_lista.js) y las prueban los tests.
+// ordenar, filtrar y contar. Funciones puras (sin DOM): las usa la Bandeja (bandeja_a_model.js y bandeja_a.js) y las prueban los tests.
 //
 //   facets(item, ctx)            { client, clientKey, person, personKey, type, typeKey, sev, rank, due, bucket, overdue, text }
 //   groupItems(items, by, ctx)   [{ key, label, items, counts: { urgent, normal, info }, fallback }] ordenados
