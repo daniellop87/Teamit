@@ -27,10 +27,10 @@
   }
 
   function person(p, o) {
-    const { h, ui } = TM;
+    const { h } = TM;
     const d = h('details', { class: 'eq-person', open: opened.has(p.name) },
       h('summary', null,
-        ui.avatar({ id: p.name, name: p.name }, 'sm'),
+        h('span', { class: 'eq-av', 'aria-hidden': 'true' }, TM.initials(p.name)),
         h('b', { class: 'eq-name' }, p.name),
         h('span', { class: 'muted small eq-n' }, cosas(p.count) + (p.urgent ? ' · ' + p.urgent + (p.urgent === 1 ? ' urgente' : ' urgentes') : '')),
         h('span', { class: 'grow ellipsis eq-top', title: p.top && p.top.title }, p.top ? p.top.title : '')),
