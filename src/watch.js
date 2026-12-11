@@ -12,7 +12,7 @@ import { fixedModelOf } from './router.js';
 import { WORK_RULES, learnToolUse, saveLearned, taskMemoryLines, toolMemoryLines } from './toolmemory.js';
 import { recordUndo } from './undo.js';
 import { agentReminders } from './reminders.js';
-import { runInfo, whyFields, whyLine } from './watch_why.js';
+import { checkFields, runInfo, whyFields, whyLine } from './watch_why.js';
 import { normalizePanel, panelPromptLines } from './panel.js';
 import { savePanel } from './panel_store.js';
 import { ACTION_RULES, actionFields, resolveActions } from './watch_catalog.js';
@@ -53,7 +53,7 @@ export const TLDR_MAX = 100;
 export const DECIDE_MAX = 60;
 
 /** Recorta en un límite de palabra (con «…»), para que no quede «Reclamación del crédi». */
-function short(v, max) {
+export function short(v, max) {
   const s = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
   if (s.length <= max) return s;
   const cut = s.slice(0, max - 1);
@@ -166,6 +166,9 @@ const GLANCE_RULES = [
 /** Para que la persona sepa por qué le avisas (la tarjeta lo dice siempre y el panel «Ver por qué» enseña la prueba). */
 export const WHY_RULE = 'Y, para que la persona sepa POR QUÉ le avisas: "reason" (una frase de 160 caracteres como mucho con la regla o el hecho que lo dispara, p. ej. «sin respuesta del equipo desde hace 8 días»), "evidence" (lo que viste: kind correo|mensaje|incidencia|reunion|tarea|proyecto|documento|otro, from quién lo envió o abrió, at su fecha AAAA-MM-DD, excerpt un fragmento LITERAL de 400 caracteres como mucho, ref el id o número, link su enlace https: el webLink del correo, el webUrl de Teams o la incidencia), "client" (la empresa cliente, si la hay) y "since" (desde cuándo está pendiente, AAAA-MM-DD). Solo lo que hayas visto; si no lo sabes, no lo pongas.';
 
+/** Para que Teamit pueda volver a comprobar el aviso más tarde (si se resolvió solo, si cambió): los ids de su origen. */
+export const CHECK_RULE = 'Para que Teamit vuelva a comprobar el aviso más tarde sin preguntarte, añade "check" con los ids del origen, tal cual te los dio la herramienta: {"kind": "incidencia", "ref": "<número>"} para una incidencia de Gestión; {"kind": "proyecto", "ref": "<número>"} para un proyecto; {"kind": "correo", "message_id": "<id del correo>", "conversation_id": "<conversationId>"} para un correo; {"kind": "mensaje", "message_id": "<id>", "chat_id": "<chatId>"} (o "team_id" y "channel_id" si es de un canal) para un mensaje de Teams. Solo ids que hayas visto; si no los tienes, no lo pongas.';
+
 /** Vigilancias que se ofrecen para empezar con un clic. */
 export const WATCH_TEMPLATES = [
   {
@@ -261,6 +264,13 @@ export const listWatches = (db, user) => db.prepare('SELECT * FROM watches WHERE
 const publicItem = (i, ctx = null) => {
   const { run_tool_calls: _calls, ...rest } = i;
   const out = { ...rest, tickets: JSON.parse(i.tickets), result: JSON.parse(i.result), brief: (() => { try { return JSON.parse(i.brief ?? '{}'); } catch { return {}; } })() };
+  // La última comprobación contra su origen (watch_recheck.js): lo que cambió y si se actualizó lo que dice.
+  if (i.check_changes !== undefined) {
+    delete out.check_snapshot;
+    out.check_changes = (() => { try { const v = JSON.parse(i.check_changes || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } })();
+    out.updated = !!i.refreshed_at;
+    out.kept = /"keep":true/.test(i.check_snapshot || '');
+  }
   // «Por qué te aviso» (la misma frase en todas las pantallas) y la revisión que lo vio.
   if (i.run_id !== undefined) Object.assign(out, runInfo(i));
   out.why = whyLine(out).text;
@@ -298,13 +308,18 @@ export function logChoice(db, user, item, choice, detail = {}) {
   logEvent(db, { actor: `user:${user.username}`, type: 'watch_item_choice', entity_type: 'watch_item', entity_id: item.id, project_id: item.project_id ?? null,
     detail: { choice, watch_id: item.watch_id, severity: item.severity, ...detail } });
   // Y como señal de la persona (Lo que sé de ti): qué elige según el tipo de aviso y el cliente. Solo se apunta.
+  avisoSignal(db, user, item, choice, detail);
+}
+
+/** Una señal de «avisos» (Lo que sé de ti) con el tipo de aviso, el cliente y la vigilancia. Solo se apunta. */
+export function avisoSignal(db, user, item, kind, detail = {}) {
   let b = item.brief;
   if (typeof b === 'string') { try { b = JSON.parse(b); } catch { b = {}; } }
   b = b && typeof b === 'object' ? b : {};
-  const kind = b.evidence?.kind || normOrigin(b.source) || 'aviso';
+  const origin = b.evidence?.kind || normOrigin(b.source) || 'aviso';
   const client = typeof b.client === 'string' ? b.client : '';
   recordSignal(db, user, {
-    domain: 'avisos', kind: choice, rule: kind, scope: client, scope_label: client, subject: client, ref: item.id,
+    domain: 'avisos', kind, rule: origin, scope: client, scope_label: client, subject: client, ref: item.id,
     data: { watch_id: item.watch_id, owner: b.mine === true ? 'mine' : b.mine === false ? 'other' : '', ...detail },
   }, { learn: false });
 }
@@ -313,7 +328,7 @@ export function listItems(db, user, { status = null, limit = 100 } = {}) {
   const rows = db.prepare(
     `${ITEM_SQL}
      WHERE w.created_by = ? AND (? IS NULL OR i.status = ?)
-     ORDER BY CASE i.status WHEN 'new' THEN 0 ELSE 1 END, CASE i.severity WHEN 'urgent' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, i.created_at DESC LIMIT ?`,
+     ORDER BY CASE i.status WHEN 'new' THEN 0 ELSE 1 END, CASE WHEN i.status = 'resolved' THEN -COALESCE(i.resolved_at, 0) ELSE 0 END, CASE i.severity WHEN 'urgent' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, i.created_at DESC LIMIT ?`,
   ).all(user.username, status, status, Math.min(Math.max(Number(limit) || 100, 1), 300));
   const ctx = avisoContext(db, user);
   return rows.map((r) => publicItem(r, ctx));
@@ -409,6 +424,7 @@ export function buildWatchPrompt({ db, watch, native = null, known = [], now = D
     'Y, para que la persona distinga lo suyo de lo de otros:',
     ...OWNER_RULES.map((l) => `- ${l}`),
     WHY_RULE,
+    CHECK_RULE,
     ...selfLines(knownSelves(db, watch.created_by)),
     ...ACTION_RULES,
     'Si el aviso es una reunión o algo con hora (una llamada, una visita, un vencimiento de hoy), añade "starts_at": fecha y hora de inicio en ISO 8601 con zona: Teamit te lo recuerda justo antes.',
@@ -456,7 +472,7 @@ export function parseItems(db, output) {
       brief: { who: clean(raw.who, 80), ask: clean(raw.ask, 160), action: clean(raw.action, 160), source: normOrigin(raw.source), link: cleanLink(raw.link),
         ...(startsAt(raw.starts_at) ? { starts_at: startsAt(raw.starts_at) } : {}),
         missing: (Array.isArray(raw.missing) ? raw.missing : []).map((m) => clean(m, 160)).filter(Boolean).slice(0, 3),
-        ...glanceFields(raw), ...ownerFields(raw), ...whyFields(raw), ...actionFields(raw) },
+        ...glanceFields(raw), ...ownerFields(raw), ...whyFields(raw), ...actionFields(raw), ...checkFields(raw, { sourceKey: key }) },
       // El panel del aviso (panel.js): validado y recortado; se guarda aparte (tabla panels).
       panel: raw.panel ? normalizePanel(raw.panel) : null,
     });
@@ -559,7 +575,7 @@ export function runWatchNow(db, runtime, vault, id, user, opts = {}) {
 
 // ------------------------------------------------------------------ decidir sobre un aviso
 
-function ownItem(db, id, user) {
+export function ownItem(db, id, user) {
   const i = db.prepare('SELECT i.*, w.created_by, w.project_id FROM watch_items i JOIN watches w ON w.id = i.watch_id WHERE i.id = ?').get(id);
   if (!i || i.created_by !== user.username) throw new WatchError('Aviso no encontrado', 404);
   return i;

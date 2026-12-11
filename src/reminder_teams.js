@@ -322,7 +322,8 @@ export function graphAccess({ db, vault, env = process.env, fetch = globalThis.f
         const data = json(text, {});
         if (res.status === 401) throw new TeamsError('reauth', `Microsoft 365 no acepta la sesión: en Credenciales, vuelve a iniciar sesión en «${row.name}».`);
         if (res.status === 403) throw new TeamsError('permission', `Microsoft 365 no deja leer Teams (${clip(data?.error?.code ?? 'Forbidden', 60)}).`);
-        if (!res.ok) throw new TeamsError('failed', `Microsoft Graph respondió ${res.status}${data?.error?.message ? `: ${clip(data.error.message, 120)}` : ''}.`);
+        // Con el código HTTP a mano: quien comprueba si un correo o un mensaje sigue ahí distingue «ya no existe» (404) de un fallo.
+        if (!res.ok) throw Object.assign(new TeamsError('failed', `Microsoft Graph respondió ${res.status}${data?.error?.message ? `: ${clip(data.error.message, 120)}` : ''}.`), { http: res.status });
         return data;
       },
     };

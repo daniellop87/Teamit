@@ -7,6 +7,17 @@ import { createConversation, sendMessage } from './chat.js';
 import { connectorCaller } from './timetrack.js';
 import { ActionError, applyAction, dismissAction, listActions, redirectAction } from './connector_actions.js';
 import { usableConnectors } from './mcp/registry.js';
+import { recheckOnOpen, recheckRunning, recheckStatus, recheckTools, recheckUser, restoreItem } from './watch_recheck.js';
+
+/** Lo que necesita la comprobación de los avisos: el lector de conectores y, si hay modelo de verdad, el modelo. */
+export function recheckDeps({ db, runtime, vault, settings, env = process.env, caller = null }) {
+  const real = (settings?.runtime ?? 'mock') !== 'mock';
+  return { tools: recheckTools({ db, vault, runtime, env, caller }), runtime: real ? runtime : null, env };
+}
+/** Al abrir la Bandeja, el Tablero u Hoy: comprueba los avisos en segundo plano si hace más de 10 minutos. */
+export function openedScreen(args) {
+  try { return recheckOnOpen(args.db, args.user, recheckDeps(args)); } catch { return false; }
+}
 
 /**
  * Vigilancias proactivas (/api/watch) y cambios propuestos por los agentes (/api/changes).
@@ -40,9 +51,13 @@ export async function watchApi({ db, runtime, vault, settings, worker = null, re
     if (!id && req.method === 'GET') {
       // Los avisos antiguos sin resumen corto lo reciben en segundo plano; la pantalla lo muestra al refrescar.
       if ((settings?.runtime ?? 'mock') !== 'mock') backfillBriefs(db, runtime, user, { env }).catch(() => {});
+      // La Bandeja y el Tablero piden esto al abrirse: los avisos pendientes se vuelven a comprobar si hace más de 10 min.
+      openedScreen({ db, runtime, vault, settings, env, user, caller });
       send(200, {
         watches: listWatches(db, user),
         items: listItems(db, user, { limit: 150 }),
+        resolved: listItems(db, user, { status: 'resolved', limit: 30 }),
+        recheck: recheckStatus(db, user),
         new_count: countNew(db, user),
         templates: WATCH_TEMPLATES,
         can_manage: access.admin,
@@ -53,6 +68,25 @@ export async function watchApi({ db, runtime, vault, settings, worker = null, re
     }
     if (id === 'count' && req.method === 'GET') {
       send(200, { new: countNew(db, user), reminders: recentReminders(db, user), changes: listActions(db, access, { status: 'proposed' }).length });
+      return true;
+    }
+    // «Comprobar ahora» de toda la Bandeja: en segundo plano (puede tardar); la pantalla vuelve a pedir la lista.
+    if (id === 'recheck' && !sub && req.method === 'POST') {
+      if (recheckRunning(user.username)) throw new WatchError('Ya se están comprobando tus avisos', 409);
+      recheckUser(db, user, recheckDeps({ db, runtime, vault, settings, env, caller })).catch((e) => console.error('Avisos: no se han podido comprobar', e.message));
+      send(202, { started: true, recheck: recheckStatus(db, user) });
+      return true;
+    }
+    // «Comprobar ahora» de un aviso: espera a la respuesta y devuelve el aviso como queda.
+    if (id === 'items' && sub && subId === 'recheck' && req.method === 'POST') {
+      getItem(db, sub, user); // 404 si no es suyo
+      const result = await recheckUser(db, user, { ...recheckDeps({ db, runtime, vault, settings, env, caller }), ids: [sub] });
+      send(200, { item: getItem(db, sub, user), result });
+      return true;
+    }
+    // «Deshacer» de un aviso que se retiró solo: vuelve a pendientes.
+    if (id === 'items' && sub && subId === 'restore' && req.method === 'POST') {
+      send(200, restoreItem(db, sub, user));
       return true;
     }
     // Un aviso con su «por qué» y la revisión que lo vio.

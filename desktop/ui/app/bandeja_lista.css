@@ -67,6 +67,10 @@
 .bl-row.sev-urgent .bl-dot { background: var(--bad); }
 .bl-row.sev-info .bl-dot { background: var(--blue); }
 .bl-ttl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--tx); font-size: 13.5px; }
+.bl-ttlw { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.bl-upd { flex: none; font-size: 10.5px; font-weight: 600; color: #8AB4FF; padding: 0 6px; border-radius: 999px; border: 1px solid rgba(76,141,255,.4); white-space: nowrap; }
+.bl-detail .it-check { color: var(--tx3); } .bl-detail .it-check .it-ic { color: var(--tx4); }
+.bl-detail .it-check.c-changed, .bl-detail .it-check.c-changed .it-ic { color: var(--warn); }
 .bl-sec { color: var(--tx3); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 340px; text-align: right; }
 .bl-date { color: var(--tx3); font-size: 12px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .bl-date.bad { color: #FF7D70; font-weight: 600; }

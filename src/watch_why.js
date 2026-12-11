@@ -55,6 +55,42 @@ export function whyFields(raw, now = Date.now()) {
   return out;
 }
 
+/**
+ * Lo que hace falta para volver a comprobar un aviso más tarde (watch_recheck.js): de qué tipo es el origen y sus ids.
+ *   kind: incidencia | proyecto | correo | mensaje
+ *   ref: el número de la incidencia o del proyecto de Gestión
+ *   message_id / conversation_id: el correo (ids de Microsoft Graph)
+ *   message_id / chat_id o team_id + channel_id: el mensaje de Teams
+ * Lo que dice la revisión (raw.check) manda; si no lo trae, se saca de la prueba, del origen y del source_key.
+ */
+export const CHECK_KINDS = ['incidencia', 'proyecto', 'correo', 'mensaje'];
+const GRAPH_ID = /^[A-Za-z0-9._:@=+/!-]{1,400}$/;
+const gid = (v) => { const s = typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : ''; return GRAPH_ID.test(s) ? s : ''; };
+const num = (v) => { const m = /^#?(\d{1,10})$/.exec(String(v ?? '').trim()); return m ? m[1] : ''; };
+export function checkFields(raw, { sourceKey = '' } = {}) {
+  if (!raw || typeof raw !== 'object') return {};
+  const c = raw.check && typeof raw.check === 'object' && !Array.isArray(raw.check) ? raw.check : {};
+  const ev = raw.evidence && typeof raw.evidence === 'object' && !Array.isArray(raw.evidence) ? raw.evidence : {};
+  const source = normOrigin(raw.source);
+  let kind = CHECK_KINDS.includes(fold(c.kind)) ? fold(c.kind) : CHECK_KINDS.includes(fold(ev.kind)) ? fold(ev.kind) : '';
+  if (!kind) kind = { gestion: 'incidencia', outlook: 'correo', teams: 'mensaje' }[source] ?? '';
+  if (kind === 'incidencia' || kind === 'proyecto') {
+    // El número: el que diga check, el de la prueba o, si el origen es Gestión, el del source_key («ticket:18650», «18650»).
+    const fromKey = source === 'gestion' || c.kind || ev.kind ? (/^(?:ticket|incidencia|inc|gestion|proyecto|project)?[:#_ -]?(\d{1,10})$/i.exec(String(sourceKey).trim()) ?? [])[1] ?? '' : '';
+    const ref = num(c.ref) || num(ev.ref) || fromKey;
+    return ref ? { check: { kind, ref } } : {};
+  }
+  if (kind === 'correo') {
+    const out = { kind, ...(gid(c.message_id) ? { message_id: gid(c.message_id) } : {}), ...(gid(c.conversation_id) ? { conversation_id: gid(c.conversation_id) } : {}) };
+    return out.message_id || out.conversation_id ? { check: out } : {};
+  }
+  if (kind === 'mensaje') {
+    const out = { kind, ...Object.fromEntries(['message_id', 'chat_id', 'team_id', 'channel_id'].filter((k) => gid(c[k])).map((k) => [k, gid(c[k])])) };
+    return out.message_id && (out.chat_id || (out.team_id && out.channel_id)) ? { check: out } : {};
+  }
+  return {};
+}
+
 // Qué vio, según el tipo de prueba o, en los antiguos, según de dónde viene.
 const NOUN = {
   correo: 'un correo', mensaje: 'un mensaje de Teams', reunion: 'una reunión', tarea: 'una tarea', proyecto: 'un proyecto',

@@ -49,6 +49,12 @@ const glance = (b, i) => ({
   ...(typeof b.mine === 'boolean' ? { mine: b.mine } : {}),
   ...(['user', 'other', 'none'].includes(b.owner_kind) ? { owner_kind: b.owner_kind } : {}),
 });
+/** La última comprobación del aviso contra su origen (watch_recheck.js): cuándo, cómo fue, qué cambió y si se actualizó. */
+const checkOf = (i) => ({
+  check: i.checked_at ? { at: i.checked_at, state: i.check_state ?? 'ok', note: clip(i.check_note, 300), changes: Array.isArray(i.check_changes) ? i.check_changes.slice(0, 6) : [] } : null,
+  updated: !!i.updated,
+  ...(i.brief?.before && typeof i.brief.before === 'object' ? { before: { title: clip(i.brief.before.title, 200), tldr: clip(i.brief.before.tldr, 120), decide: clip(i.brief.before.decide, 80) } } : {}),
+});
 /**
  * Para agrupar y filtrar la Bandeja: el cliente (lo que dijo la revisión o la empresa de «Persona · Empresa»), la persona
  * de lo que se vio (quien envió el correo o abrió la incidencia) y desde cuándo está pendiente. Lo que no se sabe no viene.
@@ -157,7 +163,7 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null } 
         key: `meeting:${i.id}${soon ? ':soon' : ''}`, kind: 'meeting', id: i.id, severity: soon ? (i.severity === 'urgent' ? 'urgent' : 'normal') : 'info',
         who: who('it-manager'), from: clip(b.who, 120), title: i.title, ask: clip(b.ask, 300), body: clip(i.summary, 600),
         proposal: clip(b.action || i.proposal, 300), source: b.source || 'calendario', link: b.link || '#/avisos', starts_at: b.starts_at, soon,
-        created_at: i.created_at, ...glance(b, i), ...about(b), watch_name: i.watch_name,
+        created_at: i.created_at, ...glance(b, i), ...about(b), watch_name: i.watch_name, ...checkOf(i),
         actions: [
           ...(b.link ? [act('open', 'Entrar', 'OPEN', b.link, { primary: true })] : []),
           act('dismiss', 'Listo', 'POST', `/api/watch/items/${i.id}/dismiss`, { body: {}, primary: !b.link }),
@@ -174,7 +180,7 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null } 
       proposal: clip(b.action || i.proposal, 300), source: b.source || '', link: b.link || '#/avisos', reminder: Boolean(i.reminded_at),
       created_at: i.reminded_at || i.created_at, ...glance(b, i),
       // Por qué te aviso: la misma frase en todas las pantallas (watch_why.js).
-      why: i.why, watch_name: i.watch_name, ...about(b),
+      why: i.why, watch_name: i.watch_name, ...about(b), ...checkOf(i),
       actions, questions, actions_from: i.origen,
     });
   }

@@ -228,3 +228,13 @@
 .av-ask > svg, .av-ask > span:first-child { flex: none; color: var(--tx3); }
 .av-ask-a { gap: 6px; }
 .av-confirm textarea { min-height: 84px; }
+/* Avisos vivos: la última comprobación en el panel del aviso, con «Comprobar ahora», y lo que decía antes. */
+.av-check { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.av-check .it-check { font-size: 12.5px; color: var(--tx3); min-width: 0; } .av-check .it-check .it-ic { color: var(--tx4); }
+.av-check .it-check.c-changed, .av-check .it-check.c-changed .it-ic { color: var(--warn); }
+.av-check .it-upd { color: #8AB4FF; border-color: rgba(76,141,255,.4); }
+.av-before { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--tx2); }
+/* «Se han resuelto solos»: compacto y plegado, cada uno con su motivo y «Deshacer». */
+.inbox-v-solved .li { gap: 10px; }
+.inbox-v-solved .sv-why { color: var(--tx3); font-size: 12px; max-width: 46%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inbox-v-head-check .btn.busy { opacity: .6; }
