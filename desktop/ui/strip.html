@@ -8,7 +8,7 @@
 html.light { --fg: #1B1A18; --mute: rgba(27,26,24,.6); --bg: rgba(0,0,0,.045); --bg2: rgba(0,0,0,.085); --line: rgba(0,0,0,.09); }
 html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; cursor: default; }
 .strip { height: 100%; box-sizing: border-box; display: flex; align-items: center; gap: 6px; }
-.state { display: flex; align-items: center; gap: 8px; height: calc(100% - 6px); padding: 0 10px; border-radius: 8px; color: var(--fg); font-size: 12.5px; white-space: nowrap; overflow: hidden; min-width: 0; flex: none; max-width: 50%; }
+.state { display: flex; align-items: center; gap: 8px; height: calc(100% - 6px); padding: 0 10px; border-radius: 8px; color: var(--fg); font-size: 12.5px; white-space: nowrap; overflow: hidden; min-width: 0; flex: 0 1 auto; }
 .state:hover, .ask:hover { background: var(--bg2); }
 .dot { --c: #A39E95; width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--c); position: relative; }
 .dot.hollow { background: transparent; box-shadow: inset 0 0 0 1.6px var(--c); }
@@ -34,11 +34,15 @@ html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
 .track.paused { background: transparent; box-shadow: inset 0 0 0 1.2px var(--mute); }
 .track[hidden] { display: none; }
 /* «Ahora»: lo que Teamit cree que haces. Tranquilo: sin rojo ni parpadeo; un «?» discreto si lleva un rato sin confirmar. */
-.now { flex: none; max-width: 34%; height: calc(100% - 6px); box-sizing: border-box; display: flex; align-items: center; gap: 5px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--line); color: var(--mute); font-size: 12px; white-space: nowrap; overflow: hidden; }
+.now { flex: 0 1 auto; min-width: 0; height: calc(100% - 6px); box-sizing: border-box; display: flex; align-items: center; gap: 5px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--line); color: var(--mute); font-size: 12px; white-space: nowrap; overflow: hidden; }
 .now:hover { background: var(--bg2); color: var(--fg); }
 .now .nt { overflow: hidden; text-overflow: ellipsis; }
 .now .q { flex: none; font-weight: 600; opacity: .8; }
 .now .q[hidden], .now[hidden] { display: none; }
+/* Abrir la aplicación: siempre a la vista, al final. */
+.open { flex: none; height: calc(100% - 6px); box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: 8px; color: var(--fg); font-size: 12.5px; white-space: nowrap; border: 1px solid var(--line); }
+.open:hover { background: var(--bg2); }
+.open svg { flex: none; }
 .k { margin-left: auto; flex: none; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--line); }
 </style>
 </head>
@@ -51,6 +55,10 @@ html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"></circle><path d="m20 20-4-4"></path></svg>
     <span class="t">Pregunta al equipo…</span>
     <span class="k">Ctrl+Espacio</span>
+  </div>
+  <div class="open" id="open" title="Abrir la aplicación de Teamit">
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"></rect><path d="M3 9h18"></path></svg>
+    <span>Abrir Teamit</span>
   </div>
 </div>
 <script>
@@ -112,6 +120,26 @@ $('now').onclick = () => inv('show_surface', { name: 'ahora' });
 $('state').onclick = () => inv('show_surface', { name: 'panel' });
 $('ask').onclick = () => inv('show_surface', { name: 'hud' });
 $('badge').onclick = () => inv('show_surface', { name: 'hand' });
+$('open').onclick = () => inv('open_teamit', { path: null });
+// La ventana de la tira se ajusta a lo que ocupa su contenido (hasta donde empiezan los iconos de la barra): se mide lo que
+// pediría cada pieza sin recortar y se lo dice al programa cuando cambia.
+let wanted = 0;
+function natural(el) {
+  if (el.hidden || getComputedStyle(el).display === 'none') return 0;
+  if (el.id === 'ask') {
+    const cs = getComputedStyle(el);
+    return [...el.children].filter((c) => getComputedStyle(c).display !== 'none').reduce((a, c) => a + c.scrollWidth, 0)
+      + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + 2 + 8 * (el.querySelectorAll(':scope > *').length - 1);
+  }
+  return el.scrollWidth + 2;
+}
+function measure() {
+  const parts = [...document.querySelector('.strip').children].map(natural).filter((w) => w > 0);
+  const w = Math.ceil(parts.reduce((a, b) => a + b, 0) + 6 * (parts.length - 1) + 4);
+  if (Math.abs(w - wanted) > 2) { wanted = w; inv('strip_want', { width: w }); }
+}
+new ResizeObserver(measure).observe(document.querySelector('.strip'));
+new MutationObserver(() => requestAnimationFrame(measure)).observe(document.querySelector('.strip'), { subtree: true, childList: true, characterData: true, attributes: true });
 tick();
 setInterval(tick, 1500);
 setInterval(nowTick, 15000);

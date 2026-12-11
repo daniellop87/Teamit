@@ -8,6 +8,7 @@ fn main() {
             "fit",
             "hud_context",
             "strip_info",
+            "strip_want",
             "show_surface",
             "open_teamit",
             "hand_data",
