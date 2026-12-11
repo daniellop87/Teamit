@@ -304,7 +304,7 @@
     info: '<path d="M12 11v6M12 7h.01"/>',
     at: '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>',
     help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 0c0 1.7-2.5 2-2.5 4M12 17h.01"/>',
-    more: '<path d="M5 12h.01M12 12h.01M19 12h.01"/>',
+    more: '<circle cx="5" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="19" cy="12" r="1.4" fill="currentColor"/>',
   };
   // En la tarjeta compacta, cada acción secundaria es un icono (con su nombre al pasar el ratón y para el lector de pantalla).
   const ACT_ICON = { assign: 'person', why: 'eye', grant: 'check', create: 'key', pick: 'eye', login: 'out', redirect: 'chat', snooze: 'clock', dismiss: 'x', reject: 'x', redo: 'undo', retry: 'undo', open: 'out', done: 'check', apply: 'check', approve: 'check', accept: 'check', complete: 'check', postpone: 'clock', prepare: 'chat' };
