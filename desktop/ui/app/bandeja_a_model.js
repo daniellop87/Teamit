@@ -253,9 +253,9 @@
   }
 
   /* ---------- acciones ---------- */
-  /** La acción recomendada: la marcada como principal; si no, la primera que no sea descartar. */
+  /** La acción recomendada: la marcada como principal; si no, la primera que no sea descartar ni posponer («Luego» ya está). */
   function primaryAction(list) {
-    const acts = (Array.isArray(list) ? list : []).filter((a) => a && !a.later && a.type !== 'descartar' && a.id !== 'dismiss');
+    const acts = (Array.isArray(list) ? list : []).filter((a) => a && !a.later && a.type !== 'descartar' && a.type !== 'posponer' && a.id !== 'dismiss' && a.id !== 'snooze');
     return acts.find((a) => a.primary) || acts[0] || null;
   }
   /** La que lo da por hecho sin más (H): atendido en los avisos, «Listo» en las reuniones, «Hecho» en los recordatorios. */
