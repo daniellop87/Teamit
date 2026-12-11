@@ -13,6 +13,9 @@
     general: 'Otras cosas que me has dicho.',
   };
 
+  // Lo nuevo sigue marcado como «Nuevo» mientras la ventana esté abierta, aunque al verlo aquí ya cuente como visto.
+  const fresh = new Set();
+
   function applied(p) {
     if (!p.times_applied) return 'Todavía sin aplicar';
     return 'Aplicado ' + (p.times_applied === 1 ? '1 vez' : p.times_applied + ' veces') + (p.last_applied ? ' · la última ' + TM.ago(p.last_applied) : '');
@@ -37,7 +40,7 @@
       h('div', { class: 'grow st-body' },
         h('div', { class: 'st-tags' },
           ui.badge(p.origin === 'learned' ? 'Aprendido' : 'Me lo dijiste', p.origin === 'learned' ? 'blue' : ''),
-          p.origin === 'learned' && !p.seen && p.status === 'active' ? ui.badge('Nuevo', 'ac') : null,
+          p.origin === 'learned' && (!p.seen || fresh.has(p.id)) && p.status === 'active' ? ui.badge('Nuevo', 'ac') : null,
           p.status === 'paused' ? ui.badge('En pausa', 'warn') : null),
         h('div', { class: 'st-text selectable' }, p.text),
         p.evidence_text ? h('div', { class: 'st-ev' }, icon('activity', 13), h('span', null, p.evidence_text)) : null,
@@ -59,6 +62,7 @@
         try { const r = await api('me/prefs/forget-all', { method: 'POST', body: { confirm: v.trim().toUpperCase() } }); TM.toast('Olvidado: ' + r.prefs + ' preferencias y ' + r.signals + ' señales', { kind: 'ok' }); reload(); } catch (e) { TM.toast(e.message, { kind: 'bad' }); }
       };
       const prefs = d.prefs || [];
+      for (const p of d.news || []) fresh.add(p.id);
       const learned = prefs.filter((p) => p.origin === 'learned').length;
       const used = prefs.reduce((a, p) => a + (p.times_applied || 0), 0);
       const intro = h('div', { class: 'st-intro' },

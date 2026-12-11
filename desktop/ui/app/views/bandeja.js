@@ -13,7 +13,7 @@ TM.view('bandeja', {
       { id: 'reuniones', label: 'Reuniones', test: (i) => i.kind === 'meeting' },
       { id: 'decisiones', label: 'Decisiones', test: (i) => DECIDE.has(i.kind) },
       { id: 'avisos', label: 'Avisos', test: (i) => i.kind === 'notice' },
-      { id: 'revisar', label: 'Para revisar', test: (i) => i.kind === 'review' || i.kind === 'blocked' },
+      { id: 'revisar', label: 'Para revisar', test: (i) => i.kind === 'review' || i.kind === 'blocked' || i.kind === 'learned' },
       { id: 'vigilancias', label: 'Vigilancias' },
     ];
     const EMPTY = {
@@ -353,7 +353,7 @@ TM.view('bandeja', {
         view: false,
         noTask: !!o.noTask,
         extra: extraFor(it),
-        open: it.kind === 'reminder' ? () => TM.go('recordatorios', it.id === 'suggestions' ? null : it.id) : it.kind === 'notice' || it.kind === 'meeting' ? () => openAviso(it.id) : it.kind === 'access' || it.kind === 'reauth' ? () => { location.hash = it.link; } : it.ticket_id ? () => TM.go('tablero', it.ticket_id) : null,
+        open: it.kind === 'learned' ? () => TM.go('sobre-ti') : it.kind === 'reminder' ? () => TM.go('recordatorios', it.id === 'suggestions' ? null : it.id) : it.kind === 'notice' || it.kind === 'meeting' ? () => openAviso(it.id) : it.kind === 'access' || it.kind === 'reauth' ? () => { location.hash = it.link; } : it.ticket_id ? () => TM.go('tablero', it.ticket_id) : null,
         later: it.kind === 'notice' ? (e) => snoozeMenu(e.currentTarget, watchItem(it.id) || it) : null,
         onDone: () => {
           const c = cards.get(it.key); if (c) c.done = true;
@@ -491,7 +491,7 @@ TM.view('bandeja', {
         ['preguntas', 'Te preguntan', rest.filter((i) => i.kind === 'question')],
         ['decisiones', 'Decisiones', rest.filter((i) => DECIDE.has(i.kind))],
         ['avisos', 'Avisos', rest.filter((i) => i.kind === 'notice')],
-        ['revisar', 'Para revisar', rest.filter((i) => i.kind === 'review' || i.kind === 'blocked')],
+        ['revisar', 'Para revisar', rest.filter((i) => i.kind === 'review' || i.kind === 'blocked' || i.kind === 'learned')],
       ].filter((g) => g[2].length);
       if (!groups.length) {
         const w = S.watch;
