@@ -204,7 +204,7 @@ test('reuniones y avisos: la tarjeta de reunión se despierta 15 minutos antes, 
   const accept = (await inbox()).items.find((i) => i.id === vpn.id).actions.find((x) => x.id === 'accept');
   const acc = await root.call(accept.method, accept.path, accept.body);
   assert.equal(acc.status, 200, JSON.stringify(acc.data));
-  const ids = acc.data.result.ticket_ids;
+  const ids = acc.data.item.result.ticket_ids; // La tarjeta usa la acción del aviso (POST …/act): devuelve el aviso en «item».
   assert.equal(ids.length, 1);
   const ua = (await root.call('GET', '/api/undo')).data.find((x) => x.entity_id === vpn.id && x.can_undo);
   const ru = await root.call('POST', `/api/undo/${ua.id}`);

@@ -222,3 +222,9 @@
 .av-confirm { display: flex; flex-direction: column; gap: 12px; }
 .av-done { display: flex; align-items: flex-start; gap: 10px; color: var(--tx); }
 .av-done svg { flex: none; color: var(--ok, #4ADE80); margin-top: 2px; }
+/* Las preguntas del IT Manager en un aviso: la pregunta y sus respuestas rápidas (cada una hace una acción). */
+.av-asks { gap: 8px; }
+.av-ask { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; font-size: 13px; color: var(--tx); }
+.av-ask > svg, .av-ask > span:first-child { flex: none; color: var(--tx3); }
+.av-ask-a { gap: 6px; }
+.av-confirm textarea { min-height: 84px; }

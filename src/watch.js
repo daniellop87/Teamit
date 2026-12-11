@@ -15,6 +15,9 @@ import { agentReminders } from './reminders.js';
 import { runInfo, whyFields, whyLine } from './watch_why.js';
 import { normalizePanel, panelPromptLines } from './panel.js';
 import { savePanel } from './panel_store.js';
+import { ACTION_RULES, actionFields, resolveActions } from './watch_catalog.js';
+import { gestionTarget } from './timetrack.js';
+import { recordSignal } from './userlearn.js';
 
 /**
  * Vigilancia proactiva. Cada cierto tiempo el IT Manager revisa lo que se le ha pedido (el correo, los tickets...),
@@ -255,33 +258,65 @@ export function deleteWatch(db, id, user) {
 
 export const listWatches = (db, user) => db.prepare('SELECT * FROM watches WHERE created_by = ? ORDER BY created_at').all(user.username).map((w) => publicWatch(db, w));
 
-const publicItem = (i) => {
+const publicItem = (i, ctx = null) => {
   const { run_tool_calls: _calls, ...rest } = i;
   const out = { ...rest, tickets: JSON.parse(i.tickets), result: JSON.parse(i.result), brief: (() => { try { return JSON.parse(i.brief ?? '{}'); } catch { return {}; } })() };
   // «Por qué te aviso» (la misma frase en todas las pantallas) y la revisión que lo vio.
   if (i.run_id !== undefined) Object.assign(out, runInfo(i));
   out.why = whyLine(out).text;
+  // Los botones y las preguntas de la tarjeta (los que eligió la IA, o los de reserva), ya resueltos para esta persona.
+  if (ctx) Object.assign(out, resolveActions(out, ctx));
   return out;
 };
+
+const GESTION_TOOLS = ['comentar_ticket', 'solicitar_cierre', 'mover_estado'];
+/**
+ * Lo que hace falta para resolver los botones de los avisos de una persona: cómo se llama en sus sistemas (su ficha de
+ * Personas enlazada con Gestión y los avisos suyos ya marcados), qué herramientas de Gestión se pueden usar y los agentes.
+ */
+export function avisoContext(db, user, now = Date.now()) {
+  const u = user?.id ? user : db.prepare('SELECT id, username FROM users WHERE username = ?').get(user?.username ?? '');
+  const people = u ? db.prepare('SELECT name, gestion_name FROM team_people WHERE user_id = ? AND active = 1').all(u.id) : [];
+  const selves = [...new Set([...people.flatMap((p) => [p.gestion_name, p.name]), ...knownSelves(db, user.username)].map((x) => String(x ?? '').trim()).filter(Boolean))];
+  const tools = {};
+  for (const t of GESTION_TOOLS) {
+    const g = gestionTarget(db, t);
+    tools[t] = g.target ? { ok: true, connector: g.target.connector_name } : { ok: false, reason: g.missing?.reason ?? '' };
+  }
+  const agents = new Map(db.prepare('SELECT id, name FROM agents').all().map((a) => [a.id, a.name]));
+  return { selves, tools, agentName: (id) => agents.get(id) ?? id, now };
+}
 const ITEM_SQL = `SELECT i.*, w.name AS watch_name, r.started_at AS run_at, r.tool_calls AS run_tool_calls FROM watch_items i
   JOIN watches w ON w.id = i.watch_id LEFT JOIN watch_runs r ON r.id = i.run_id`;
 /** Un aviso tal como lo ve su dueño (404 si es de otra persona). */
 export function getItem(db, id, user) {
   ownItem(db, id, user);
-  return publicItem(db.prepare(`${ITEM_SQL} WHERE i.id = ?`).get(id));
+  return publicItem(db.prepare(`${ITEM_SQL} WHERE i.id = ?`).get(id), avisoContext(db, user));
 }
 /** Lo que la persona eligió con un aviso, para que Teamit aprenda de sus decisiones (agent, person, snooze, dismiss). */
 export function logChoice(db, user, item, choice, detail = {}) {
   logEvent(db, { actor: `user:${user.username}`, type: 'watch_item_choice', entity_type: 'watch_item', entity_id: item.id, project_id: item.project_id ?? null,
     detail: { choice, watch_id: item.watch_id, severity: item.severity, ...detail } });
+  // Y como señal de la persona (Lo que sé de ti): qué elige según el tipo de aviso y el cliente. Solo se apunta.
+  let b = item.brief;
+  if (typeof b === 'string') { try { b = JSON.parse(b); } catch { b = {}; } }
+  b = b && typeof b === 'object' ? b : {};
+  const kind = b.evidence?.kind || normOrigin(b.source) || 'aviso';
+  const client = typeof b.client === 'string' ? b.client : '';
+  recordSignal(db, user, {
+    domain: 'avisos', kind: choice, rule: kind, scope: client, scope_label: client, subject: client, ref: item.id,
+    data: { watch_id: item.watch_id, owner: b.mine === true ? 'mine' : b.mine === false ? 'other' : '', ...detail },
+  }, { learn: false });
 }
 
 export function listItems(db, user, { status = null, limit = 100 } = {}) {
-  return db.prepare(
+  const rows = db.prepare(
     `${ITEM_SQL}
      WHERE w.created_by = ? AND (? IS NULL OR i.status = ?)
      ORDER BY CASE i.status WHEN 'new' THEN 0 ELSE 1 END, CASE i.severity WHEN 'urgent' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, i.created_at DESC LIMIT ?`,
-  ).all(user.username, status, status, Math.min(Math.max(Number(limit) || 100, 1), 300)).map(publicItem);
+  ).all(user.username, status, status, Math.min(Math.max(Number(limit) || 100, 1), 300));
+  const ctx = avisoContext(db, user);
+  return rows.map((r) => publicItem(r, ctx));
 }
 
 // Lo pospuesto no cuenta como pendiente hasta que vuelve.
@@ -297,7 +332,7 @@ export const recentReminders = (db, user, now = Date.now()) => db.prepare(
 export const MAX_SNOOZE_DAYS = 60;
 
 /** «Posponer»: el aviso sale de lo pendiente hasta `until` y entonces vuelve como recordatorio. Sin `until`, vuelve ya. */
-export function snoozeItem(db, id, user, until, now = Date.now()) {
+export function snoozeItem(db, id, user, until, now = Date.now(), detail = {}) {
   const item = ownItem(db, id, user);
   if (item.status !== 'new') throw new WatchError('Este aviso ya está decidido', 409);
   if (until == null) {
@@ -309,7 +344,7 @@ export function snoozeItem(db, id, user, until, now = Date.now()) {
     db.prepare('UPDATE watch_items SET snoozed_until = ?, reminded_at = NULL, snooze_count = snooze_count + 1 WHERE id = ?').run(Math.round(t), id);
     recordUndo(db, { user, kind: 'watch_snooze', entityId: id, title: item.title, data: { snoozed_until: item.snoozed_until, reminded_at: item.reminded_at }, projectId: item.project_id });
     logEvent(db, { actor: `user:${user.username}`, type: 'watch_item_snoozed', entity_type: 'watch_item', entity_id: id, project_id: item.project_id, detail: { until: new Date(t).toISOString() } });
-    logChoice(db, user, item, 'snooze', { hours: Math.round((t - now) / 3_600_000) });
+    logChoice(db, user, item, 'snooze', { hours: Math.round((t - now) / 3_600_000), ...detail });
   }
   return publicItem(db.prepare(`${ITEM_SQL} WHERE i.id = ?`).get(id));
 }
@@ -367,7 +402,7 @@ export function buildWatchPrompt({ db, watch, native = null, known = [], now = D
     '',
     `Entrega: un bloque \`\`\`avisos con un array JSON (máximo ${MAX_ITEMS_PER_RUN} avisos, los más importantes primero; [] si no hay nada). Formato exacto:`,
     '```avisos',
-    '[{"source_key": "<identificador estable del origen: el id del correo o del ticket>", "severity": "info|normal|urgent", "title": "<qué pasa, en pocas palabras (máximo 70 caracteres)>", "who": "<quién lo pide o de dónde viene: persona y empresa, p. ej. Inés Fernández · DAKS>", "ask": "<qué te piden o qué necesitas decidir, en una frase corta que empiece por verbo>", "action": "<qué propone hacer el equipo, en una frase corta que empiece por verbo>", "source": "outlook|teams|calendario|sharepoint|gestion|cmdb|otro (de dónde viene)", "link": "<enlace web https para abrir el origen: la incidencia, el correo, el proyecto…; vacío si no lo tienes>", "missing": ["<dato que falta para decidir y a quién pedirlo; solo si lo has buscado y no está>"], "summary": "<qué ocurre, quién lo pide y desde cuándo>", "research": "<qué has comprobado y qué has encontrado, con datos concretos>", "proposal": "<la solución que propones, paso a paso>", "tldr": "<una frase: qué pasa y por qué importa>", "facts": [{"label": "Caducan", "value": "12/12", "kind": "deadline"}], "due": "AAAA-MM-DD o vacío", "decide": "<la decisión que se pide, en pregunta>", "owner": "<responsable o asignado en su sistema; omítelo si no lo sabes>", "mine": <true si es suyo, false si es de otra persona; omítelo si no lo sabes>, "owner_kind": "user|other|none", "reason": "<por qué avisas: la regla o el hecho que lo dispara>", "evidence": {"kind": "correo|mensaje|incidencia|reunion|tarea|proyecto|documento|otro", "from": "<quién lo envió o abrió>", "at": "AAAA-MM-DD", "excerpt": "<fragmento literal>", "ref": "<id o número>", "link": "<https…>"}, "client": "<empresa cliente>", "since": "AAAA-MM-DD", "tickets": [{"title": "...", "description": "<todo el contexto: el agente no ve esta revisión>", "assignee_id": "<id del equipo>", "priority": "low|medium|high|urgent"}]}]',
+    '[{"source_key": "<identificador estable del origen: el id del correo o del ticket>", "severity": "info|normal|urgent", "title": "<qué pasa, en pocas palabras (máximo 70 caracteres)>", "who": "<quién lo pide o de dónde viene: persona y empresa, p. ej. Inés Fernández · DAKS>", "ask": "<qué te piden o qué necesitas decidir, en una frase corta que empiece por verbo>", "action": "<qué propone hacer el equipo, en una frase corta que empiece por verbo>", "source": "outlook|teams|calendario|sharepoint|gestion|cmdb|otro (de dónde viene)", "link": "<enlace web https para abrir el origen: la incidencia, el correo, el proyecto…; vacío si no lo tienes>", "missing": ["<dato que falta para decidir y a quién pedirlo; solo si lo has buscado y no está>"], "summary": "<qué ocurre, quién lo pide y desde cuándo>", "research": "<qué has comprobado y qué has encontrado, con datos concretos>", "proposal": "<la solución que propones, paso a paso>", "tldr": "<una frase: qué pasa y por qué importa>", "facts": [{"label": "Caducan", "value": "12/12", "kind": "deadline"}], "due": "AAAA-MM-DD o vacío", "decide": "<la decisión que se pide, en pregunta>", "owner": "<responsable o asignado en su sistema; omítelo si no lo sabes>", "mine": <true si es suyo, false si es de otra persona; omítelo si no lo sabes>, "owner_kind": "user|other|none", "reason": "<por qué avisas: la regla o el hecho que lo dispara>", "evidence": {"kind": "correo|mensaje|incidencia|reunion|tarea|proyecto|documento|otro", "from": "<quién lo envió o abrió>", "at": "AAAA-MM-DD", "excerpt": "<fragmento literal>", "ref": "<id o número>", "link": "<https…>"}, "client": "<empresa cliente>", "since": "AAAA-MM-DD", "tickets": [{"title": "...", "description": "<todo el contexto: el agente no ve esta revisión>", "assignee_id": "<id del equipo>", "priority": "low|medium|high|urgent"}], "acciones": [{"tipo": "toque", "params": {"texto": "..."}, "porque": "..."}], "preguntas": [{"texto": "¿...?", "respuestas": [{"texto": "...", "tipo": "...", "params": {}}]}]}]',
     '```',
     'Para que se decida de un vistazo, cada aviso lleva además:',
     ...GLANCE_RULES.map((l) => `- ${l}`),
@@ -375,6 +410,7 @@ export function buildWatchPrompt({ db, watch, native = null, known = [], now = D
     ...OWNER_RULES.map((l) => `- ${l}`),
     WHY_RULE,
     ...selfLines(knownSelves(db, watch.created_by)),
+    ...ACTION_RULES,
     'Si el aviso es una reunión o algo con hora (una llamada, una visita, un vencimiento de hoy), añade "starts_at": fecha y hora de inicio en ISO 8601 con zona: Teamit te lo recuerda justo antes.',
     'Si ves algo que la persona debe recordar o hacer con fecha (una visita a un cliente, un seguimiento, algo prometido por correo), añade además un bloque ```recordatorios con un array JSON (máximo 5): [{"titulo", "cuando": "AAAA-MM-DD HH:MM" o «el jueves a las 10», "nota", "persona", "cliente"}]. Se le sugieren en Recordatorios; no crean incidencias ni escriben en ningún sistema.',
     ...panelPromptLines('watch'),
@@ -420,7 +456,7 @@ export function parseItems(db, output) {
       brief: { who: clean(raw.who, 80), ask: clean(raw.ask, 160), action: clean(raw.action, 160), source: normOrigin(raw.source), link: cleanLink(raw.link),
         ...(startsAt(raw.starts_at) ? { starts_at: startsAt(raw.starts_at) } : {}),
         missing: (Array.isArray(raw.missing) ? raw.missing : []).map((m) => clean(m, 160)).filter(Boolean).slice(0, 3),
-        ...glanceFields(raw), ...ownerFields(raw), ...whyFields(raw) },
+        ...glanceFields(raw), ...ownerFields(raw), ...whyFields(raw), ...actionFields(raw) },
       // El panel del aviso (panel.js): validado y recortado; se guarda aparte (tabla panels).
       panel: raw.panel ? normalizePanel(raw.panel) : null,
     });
@@ -530,7 +566,7 @@ function ownItem(db, id, user) {
 }
 
 /** «Encargar al equipo»: crea las tareas propuestas y pone a los agentes a trabajar. Sin tareas, solo queda como atendido. */
-export function acceptItem(db, id, user, access, { worker = null } = {}) {
+export function acceptItem(db, id, user, access, { worker = null, detail = {} } = {}) {
   const item = ownItem(db, id, user);
   if (item.status !== 'new') throw new WatchError('Este aviso ya está decidido', 409);
   const projectId = item.project_id ?? 'general';
@@ -564,17 +600,17 @@ export function acceptItem(db, id, user, access, { worker = null } = {}) {
   const result = { ticket_ids: ids, project_id: projectId, started: started.started, waiting: started.waiting };
   db.prepare('UPDATE watch_items SET result = ? WHERE id = ?').run(JSON.stringify(result), id);
   logEvent(db, { actor: `user:${user.username}`, type: 'watch_item_accepted', entity_type: 'watch_item', entity_id: id, project_id: item.project_id, detail: { tickets: ids.length, started: started.started } });
-  logChoice(db, user, item, 'agent', { tickets: ids.length, agents: [...new Set(tickets.map((t) => t.assignee_id).filter(Boolean))].slice(0, 6) });
+  logChoice(db, user, item, 'agent', { tickets: ids.length, agents: [...new Set(tickets.map((t) => t.assignee_id).filter(Boolean))].slice(0, 6), ...detail });
   recordUndo(db, { user, kind: 'watch_accept', entityId: id, title: item.title, data: { ticket_ids: ids }, projectId: item.project_id });
   return publicItem(db.prepare(`${ITEM_SQL} WHERE i.id = ?`).get(id));
 }
 
-export function dismissItem(db, id, user) {
+export function dismissItem(db, id, user, detail = {}) {
   const item = ownItem(db, id, user);
   const done = db.prepare("UPDATE watch_items SET status = 'dismissed', snoozed_until = NULL, decided_at = ?, decided_by = ? WHERE id = ? AND status = 'new'").run(Date.now(), user.username, id);
   if (Number(done.changes) !== 1) throw new WatchError('Este aviso ya está decidido', 409);
   recordUndo(db, { user, kind: 'watch_dismiss', entityId: id, title: item.title, projectId: item.project_id });
-  logChoice(db, user, item, 'dismiss');
+  logChoice(db, user, item, 'dismiss', detail);
   return publicItem(db.prepare(`${ITEM_SQL} WHERE i.id = ?`).get(id));
 }
 

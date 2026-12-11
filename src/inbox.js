@@ -1,4 +1,5 @@
 import { listItems } from './watch.js';
+import { INBOX_ID } from './watch_catalog.js';
 import { listActions } from './connector_actions.js';
 import { answerQuestion } from './messaging.js';
 import { recordUndo } from './undo.js';
@@ -46,6 +47,21 @@ const glance = (b, i) => ({
   ...(typeof b.mine === 'boolean' ? { mine: b.mine } : {}),
   ...(['user', 'other', 'none'].includes(b.owner_kind) ? { owner_kind: b.owner_kind } : {}),
 });
+
+/**
+ * Un botón de un aviso, con su ruta. Lo que hace el servidor va a /act con su clave (el servidor la busca entre las que
+ * resolvió: no se fía de lo que mande la pantalla). confirm: true → la pantalla pide antes el resumen y enseña el texto
+ * editable («¿Lo envío a Gestión?»). abrir y asignar los hace la pantalla (track: se apunta lo elegido).
+ */
+export function avisoAction(i, x, { primary = false } = {}) {
+  const base = { id: INBOX_ID[x.type] ?? x.type, type: x.type, key: x.key, label: x.label, icon: x.icon, risk: x.risk,
+    ...(primary ? { primary: true } : {}), ...(x.porque ? { porque: x.porque } : {}), ...(x.fixed ? { fixed: true } : {}) };
+  const actPath = `/api/watch/items/${i.id}/act`;
+  if (x.type === 'abrir') return { ...base, method: 'OPEN', path: x.params.link, track: { path: actPath, body: { key: x.key } } };
+  if (x.type === 'asignar') return { ...base, method: 'GO', path: `#/bandeja/aviso/${i.id}/asignar` };
+  if (x.confirm) return { ...base, method: 'POST', path: actPath, body: { key: x.key }, confirm: true, ...(x.off ? { off: x.off } : {}), ...(x.owner ? { owner: x.owner } : {}) };
+  return { ...base, method: 'POST', path: actPath, body: { key: x.key }, ...(x.type === 'agente' ? { agents: x.params.agents ?? [] } : {}) };
+}
 
 export function buildInbox(db, user, access, now = Date.now(), { vault = null } = {}) {
   const agents = new Map(db.prepare('SELECT id, name, title FROM agents').all().map((a) => [a.id, a]));
@@ -136,9 +152,9 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null } 
       });
       continue;
     }
-    // «Que lo haga un agente» dice a qué agente si es uno solo; sin tareas propuestas, solo se marca como atendido.
-    const crew = [...new Set((Array.isArray(i.tickets) ? i.tickets : []).map((t) => t.assignee_id).filter(Boolean))];
-    const agentLabel = !crew.length ? 'Marcar como atendido' : crew.length === 1 ? `Encargar a un agente: ${who(crew[0]).name}` : 'Que lo haga un agente';
+    // Los botones y las preguntas son dinámicos: los eligió el IT Manager del catálogo (o son los de reserva). Ver avisoAction.
+    const actions = (i.acciones ?? []).map((x, n) => avisoAction(i, x, { primary: n === 0 }));
+    const questions = (i.preguntas ?? []).map((q) => ({ text: q.text, answers: q.answers.map((r) => ({ label: r.label, action: avisoAction(i, { ...r.action, key: r.key }) })) }));
     items.push({
       key: `notice:${i.id}`, kind: 'notice', id: i.id, severity: i.severity === 'urgent' ? 'urgent' : i.severity === 'info' ? 'info' : 'normal',
       who: who('it-manager'), from: clip(b.who, 120), title: i.title, ask: clip(b.ask, 300), body: clip(i.summary, 600),
@@ -146,12 +162,7 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null } 
       created_at: i.reminded_at || i.created_at, ...glance(b, i),
       // Por qué te aviso: la misma frase en todas las pantallas (watch_why.js).
       why: i.why, watch_name: i.watch_name,
-      actions: [
-        act('accept', agentLabel, 'POST', `/api/watch/items/${i.id}/accept`, { primary: true, body: {}, agents: crew.map((a) => who(a).name) }),
-        act('assign', 'Asignar a una persona', 'GO', `#/bandeja/aviso/${i.id}/asignar`),
-        act('snooze', 'Posponer 1 h', 'POST', `/api/watch/items/${i.id}/snooze`, { body: { until: now + 3600e3 }, later: true }),
-        act('dismiss', 'Descartar', 'POST', `/api/watch/items/${i.id}/dismiss`, { body: {} }),
-      ],
+      actions, questions, actions_from: i.origen,
     });
   }
 

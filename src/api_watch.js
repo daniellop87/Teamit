@@ -2,6 +2,8 @@ import {
   WATCH_TEMPLATES, WatchError, acceptItem, backfillBriefs, countNew, createWatch, deleteWatch, dismissItem, getItem, listItems, listWatches, recentReminders, runWatchNow, snoozeItem, updateWatch,
 } from './watch.js';
 import { assignItem, assignOptions } from './watch_assign.js';
+import { actOnItem } from './watch_act.js';
+import { createConversation, sendMessage } from './chat.js';
 import { connectorCaller } from './timetrack.js';
 import { ActionError, applyAction, dismissAction, listActions, redirectAction } from './connector_actions.js';
 import { usableConnectors } from './mcp/registry.js';
@@ -66,6 +68,18 @@ export async function watchApi({ db, runtime, vault, settings, worker = null, re
     if (id === 'items' && sub && subId === 'assign' && req.method === 'POST') {
       const body = await h.readJson(req);
       send(200, await assignItem(db, sub, user, body, { access, caller: caller ?? connectorCaller({ db, vault, runtime, env }) }));
+      return true;
+    }
+    // Un botón o la respuesta de una pregunta de la tarjeta: { key, text?, confirm? } (watch_act.js). Lo que escribe en
+    // Gestión, sin confirm, solo devuelve el resumen.
+    if (id === 'items' && sub && subId === 'act' && req.method === 'POST') {
+      const body = await h.readJson(req);
+      const ask = ({ text, context }) => {
+        const conversationId = createConversation(db, { projectId: null, createdBy: user.username });
+        try { sendMessage(db, runtime, conversationId, text, env, vault, { context, proposeOnly: true }); } catch (err) { throw new WatchError(err.message, err.status ?? 409); }
+        return { conversation_id: conversationId };
+      };
+      send(200, await actOnItem(db, sub, user, body, { access, worker, ask, caller: caller ?? connectorCaller({ db, vault, runtime, env }) }));
       return true;
     }
     if (id === 'items' && sub && subId === 'snooze' && req.method === 'POST') {

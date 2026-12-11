@@ -281,14 +281,21 @@ TM.view('tablero', {
         b.who ? h('div', { class: 'tk-foot' }, ui.avatar({ id: 'p:' + b.who, name: b.who }, 'sm'), h('span', { class: 'ellipsis', title: b.who }, b.who), h('span', { class: 'tk-due', title: TM.datetime(i.created_at) }, TM.ago(i.created_at))) : null,
         TM.avisoWhy(i),
         line('Te piden', b.ask), line('Propone', b.action),
-        h('div', { class: 'tk-acts' },
-          ui.btn(TM.avisoAgentLabel(i), { small: true, icon: 'check', title: (i.tickets || []).length ? 'Crea las tareas propuestas y un agente se pone a trabajar' : 'No hay tareas propuestas: lo da por atendido', onclick: stop(() => avisoAct(i, 'accept')) }),
-          ui.btn('Asignar a una persona', { small: true, icon: 'person', title: 'Dárselo a alguien del equipo: incidencia en Gestión o un recordatorio para ti', onclick: stop(() => TM.avisoAssign(i, { onChange: reload })) }),
-          ui.btn('Posponer', { small: true, ghost: true, icon: 'clock', onclick: stop((e) => snoozeMenu(e.currentTarget, i)) }),
-          ui.btn('Descartar', { small: true, ghost: true, icon: 'x', title: 'Archivarlo sin hacer nada (se puede deshacer)', onclick: stop(() => avisoAct(i, 'dismiss')) }),
-          ui.btn('Ver por qué', { small: true, ghost: true, icon: 'eye', onclick: stop(open) }),
-          originBtn(b.source, b.link, { small: true }),
-          TM.askManager ? ui.iconBtn('chat', { title: 'Hablarlo con el IT Manager', size: 14, onclick: stop(() => talk(i)) }) : null));
+        // Las preguntas y los botones son los del aviso (los eligió el IT Manager, o los de reserva): los mismos que en la Bandeja.
+        (i.acciones || []).length ? TM.avisoQuestions(i, { onChange: reload }) : null,
+        (i.acciones || []).length
+          ? h('div', { class: 'tk-acts' },
+            TM.avisoButtons(i, { compact: true, onChange: reload }),
+            ui.btn('Ver por qué', { small: true, ghost: true, icon: 'eye', onclick: stop(open) }),
+            TM.askManager ? ui.iconBtn('chat', { title: 'Hablarlo con el IT Manager', size: 14, onclick: stop(() => talk(i)) }) : null)
+          : h('div', { class: 'tk-acts' },
+            ui.btn(TM.avisoAgentLabel(i), { small: true, icon: 'check', title: (i.tickets || []).length ? 'Crea las tareas propuestas y un agente se pone a trabajar' : 'No hay tareas propuestas: lo da por atendido', onclick: stop(() => avisoAct(i, 'accept')) }),
+            ui.btn('Asignar a una persona', { small: true, icon: 'person', title: 'Dárselo a alguien del equipo: incidencia en Gestión o un recordatorio para ti', onclick: stop(() => TM.avisoAssign(i, { onChange: reload })) }),
+            ui.btn('Posponer', { small: true, ghost: true, icon: 'clock', onclick: stop((e) => snoozeMenu(e.currentTarget, i)) }),
+            ui.btn('Descartar', { small: true, ghost: true, icon: 'x', title: 'Archivarlo sin hacer nada (se puede deshacer)', onclick: stop(() => avisoAct(i, 'dismiss')) }),
+            ui.btn('Ver por qué', { small: true, ghost: true, icon: 'eye', onclick: stop(open) }),
+            originBtn(b.source, b.link, { small: true }),
+            TM.askManager ? ui.iconBtn('chat', { title: 'Hablarlo con el IT Manager', size: 14, onclick: stop(() => talk(i)) }) : null));
       card.addEventListener('pointerdown', (e) => dragStart(e, { kind: 'aviso', i }, card));
       return card;
     }

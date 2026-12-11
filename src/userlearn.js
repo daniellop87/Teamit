@@ -26,8 +26,8 @@ import { parseBlock } from './protocol.js';
  */
 
 export const DOMAINS = ['recordatorios', 'imputacion', 'asignacion', 'chat', 'general'];
-export const SIGNAL_DOMAINS = ['recordatorios', 'imputacion', 'asignacion', 'chat'];
-export const DOMAIN_LABEL = { recordatorios: 'Recordatorios', imputacion: 'Imputación de tiempo', asignacion: 'Asignaciones', chat: 'Cómo te hablo', general: 'General' };
+export const SIGNAL_DOMAINS = ['recordatorios', 'imputacion', 'asignacion', 'chat', 'avisos']; // avisos: solo se apunta (qué acción elige en cada aviso)
+export const DOMAIN_LABEL = { recordatorios: 'Recordatorios', imputacion: 'Imputación de tiempo', asignacion: 'Asignaciones', chat: 'Cómo te hablo', general: 'General', avisos: 'Avisos' };
 export const KEEP_DAYS = 180;
 export const KEEP_PER_USER = 20_000;
 export const MIN_N = 4;
