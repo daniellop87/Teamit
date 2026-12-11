@@ -6,7 +6,7 @@ TM.view('hoy', {
     const { h, ui, api, state, icon } = TM;
     const p = TM.project();
     const [box, tickets, audit] = await Promise.all([
-      api('inbox'),
+      api('inbox?open=1'),
       p ? api('tickets?project_id=' + encodeURIComponent(p.id)).catch(() => []) : [],
       p ? api('projects/' + p.id + '/audit').catch(() => null) : null,
     ]);

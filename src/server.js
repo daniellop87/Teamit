@@ -44,7 +44,7 @@ import { onChatChange } from './chat.js';
 import { mcpApi } from './api_mcp.js';
 import { browserApi } from './api_browser.js';
 import { voiceApi } from './api_voice.js';
-import { watchApi } from './api_watch.js';
+import { openedScreen, watchApi } from './api_watch.js';
 import { backupName, backupTo } from './backups.js';
 import { logEvent } from './events.js';
 import { slaHours } from './runner.js';
@@ -355,6 +355,8 @@ export function createApp({
       if (await watchApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access, caller: timeCaller })) return undefined;
       if (await chatApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access, caller: timeCaller })) return undefined;
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      // Hoy pide la bandeja con ?open=1 al abrirse: los avisos pendientes se vuelven a comprobar si hace más de 10 min.
+      if (parts[0] === 'inbox' && !parts[1] && req.method === 'GET' && url.searchParams.get('open') === '1') openedScreen({ db, runtime, vault, settings, env: process.env, user, caller: timeCaller });
       if (await inboxApi({ db, req, res, user, parts, h: helpers, access, worker: jobs, vault })) return undefined;
       // Mi tiempo: solo los datos de quien pregunta (ni siquiera un administrador ve los de otra persona).
       if (await timeApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, caller: timeCaller, clock: timeClock })) return undefined;
