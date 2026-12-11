@@ -14,7 +14,8 @@ import { recoverOrphanChats } from './chat.js';
 import { recoverOrphanWatchRuns, startWatcher } from './watch.js';
 import { recoverOrphanActions } from './connector_actions.js';
 import { recoverOrphanAssignments } from './people.js';
-import { recoverOrphanEntries, startTimeRetention } from './timetrack.js';
+import { connectorCaller, recoverOrphanEntries, startTimeRetention } from './timetrack.js';
+import { recoverPendientes, startPendientes } from './pendientes.js';
 import { startReminders } from './reminder_detect.js';
 import { recheckTools, startRecheck } from './watch_recheck.js';
 import { startUserLearning } from './userlearn.js';
@@ -186,6 +187,10 @@ const stopLearningCycles = startLearningCycles(db, { runtime: runtimeName === 'm
 const stopWatcher = process.env.TEAMIT_WATCH_DISABLED === '1' ? () => {} : startWatcher(db, runtime, vault, { intervalMs: Number(process.env.TEAMIT_WATCH_TICK_MS ?? 60_000) });
 // Avisos vivos: los pendientes se vuelven a comprobar cada 30 minutos (solo leer) y, con modelo de verdad, se revalúan.
 const stopRecheck = process.env.TEAMIT_WATCH_DISABLED === '1' ? () => {} : startRecheck(db, { tools: recheckTools({ db, vault, runtime }), runtime: runtimeName === 'mock' ? null : runtime });
+// «Te esperan en Gestión»: cada 10 minutos en horario de trabajo lee (solo lee) lo que espera a cada administrador en
+// Gestión y el equipo le prepara la propuesta, con topes de lecturas y de gasto (TEAMIT_PENDIENTES=0 lo apaga).
+recoverPendientes(db);
+const stopPendientes = startPendientes(db, { runtime, caller: connectorCaller({ db, vault, runtime }) });
 
 let shutdown = () => {};
 const server = createApp({
@@ -247,6 +252,7 @@ shutdown = async (reason, code = 0) => {
   stopWatchdog();
   stopWatcher();
   stopRecheck();
+  stopPendientes();
   stopTimeRetention();
   stopReminders();
   stopUserLearning();

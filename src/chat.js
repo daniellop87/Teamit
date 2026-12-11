@@ -28,6 +28,7 @@ import { ContextError, KEEP_RECENT, RECENT_CHARS, RECENT_MESSAGES, clearContext,
 import { chatReminder, chatReminderBlock, reminderChatLines } from './reminders.js';
 import { chatPrefBlock, prefChatLines, recordSignal } from './userlearn.js';
 import { chatDudaBlock, dudaChatLines } from './aprendizaje.js';
+import { pendientesChatLines } from './pendientes.js';
 import { spokenVersion } from './voice_spoken.js';
 
 export const MANAGER_ID = 'it-manager';
@@ -465,6 +466,8 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     ...prefChatLines(db, conv.created_by, { query: message }),
     // Una duda pendiente de Teamit, solo al empezar la conversación y si tiene que ver con lo que pregunta (aprendizaje.js).
     ...dudaChatLines(db, conv, { message, history, summary }),
+    // «Te esperan en Gestión»: lo que espera a la persona allí, con la propuesta del equipo (nada si no hay nada; pendientes.js).
+    ...pendientesChatLines(db, conv.created_by, { message }),
     '',
     `Proyecto actual: ${project ? project.name : projectId}`,
     open.length ? 'Tickets abiertos en el proyecto (no los dupliques):' : 'No hay tickets abiertos en el proyecto.',
