@@ -14,7 +14,7 @@
       if (!vs.length) continue;
       if (g) side.append(h('div', { class: 'nav-group' }, g));
       for (const v of vs) {
-        side.append(h('a', { class: 'nav', dataset: { view: v.name }, href: '#/' + v.name }, icon(v.icon, 17), h('span', { class: 'grow ellipsis' }, v.title), h('span', { class: 'count', id: 'count-' + v.name, hidden: true })));
+        side.append(h('a', { class: 'nav', dataset: { view: v.name }, href: '#/' + v.name, title: v.navTitle ? v.title : null }, icon(v.icon, 17), h('span', { class: 'grow ellipsis' }, v.navTitle || v.title), h('span', { class: 'count', id: 'count-' + v.name, hidden: true })));
       }
     }
     const me = state.me || {};
@@ -270,6 +270,8 @@
       const decide = (box.items || []).filter((i) => ['approval', 'change', 'vm'].includes(i.kind)).length;
       setCount('aprobaciones', decide, decide ? 'hot' : '');
       setCount('recordatorios', c.reminders || 0, '');
+      // «Te esperan en Gestión»: lo tuyo cuenta desde que entra (como en Gestión); lo de otros, no.
+      setCount('te-esperan', c.gestion || 0, c.gestion ? 'hot' : '');
       $('#logo').classList.toggle('live', (box.running || []).length > 0);
       TM.emit('inbox', box);
     } catch { /* sin conexión: lo dice cada pantalla */ }

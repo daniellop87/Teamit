@@ -1,4 +1,4 @@
-// Hoy: de un vistazo, lo que te espera, lo que está en marcha, las próximas reuniones y el estado del proyecto.
+// Hoy: de un vistazo, lo que te espera, lo que está en marcha, la carga del equipo, las próximas reuniones y el estado del proyecto.
 // Es la pantalla de referencia del estilo: cabecera, una barra para pedir, dos columnas y tarjetas sobrias.
 TM.view('hoy', {
   title: 'Hoy', icon: 'home', order: 1, wide: true,
@@ -33,7 +33,7 @@ TM.view('hoy', {
     const items = (box.items || []);
     const meetings = items.filter((i) => i.kind === 'meeting');
     const waiting = items.filter((i) => i.kind !== 'meeting' && i.severity !== 'info' && !i.quiet);
-    const review = items.filter((i) => i.kind !== 'meeting' && i.severity === 'info');
+    const review = items.filter((i) => i.kind !== 'meeting' && i.kind !== 'gestion' && i.severity === 'info');
 
     const waitCol = h('div', { class: 'ix ix-grid' });
     if (!waiting.length) waitCol.append(ui.card({ body: ui.empty('Nada te espera', 'Cuando el equipo necesite algo de ti, aparecerá aquí y te levantará la mano.', { icon: 'check' }) }));
@@ -82,12 +82,22 @@ TM.view('hoy', {
         ui.avatar(r.who, 'sm'), h('div', { class: 'grow ellipsis' }, r.title), h('span', { class: 'muted small' }, TM.ago(r.created_at))))) }));
     }
 
+    // «Lo importante ahora»: la vista que compone la IA con piezas del catálogo (o la sencilla, sin IA) a partir de un
+    // resumen de la situación (app/adaptive.js, src/vista_adaptive.js). Si ya enseña la carga del equipo, «Equipo ahora»
+    // queda en una línea (se despliega con «Ver detalle») para no decir lo mismo dos veces.
+    const covers = (r) => !!(r && r.covers && r.covers.team);
+    const team = TM.teamLoad ? TM.teamLoad.widget({ compact: covers(TM.adaptive && TM.adaptive.last('hoy')) }) : null;
+    const adaptive = TM.adaptive ? TM.adaptive.box('hoy', { onResult: (r) => { if (team && team.setCompact) team.setCompact(covers(r)); } }) : null;
+
     root.replaceChildren(
       h('div', { class: 'hello' }, h('div', { class: 'muted small date' }, new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' })),
         h('h1', null, hello + ', ' + (me.username || '')), h('div', { class: 'pulse-line' }, h('span', { class: 'pdot' + (c.urgent ? ' urgent' : c.waiting ? ' wait' : box.running.length ? ' busy' : '') }), pulse)),
       askBar,
+      adaptive,
       dayPanel ? h('div', { class: 'today-panel' }, TM.panel.box({ panel: dayPanel, source: 'agente', title: 'Panel del día' })) : null,
-      h('div', { class: 'today' }, h('div', null, ui.section('Te espera', waiting.length ? ui.btn('Bandeja', { small: true, ghost: true, icon: 'inbox', onclick: () => TM.go('bandeja') }) : null), waitCol), h('div', null, ui.section('El equipo'), right)),
+      // Equipo ahora: la carga del equipo en Gestión (pieza propia, se refresca sola; ver app/teamload.js).
+      team,
+      h('div', { class: 'today' }, h('div', null, ui.section('Te espera', h('div', { class: 'row', style: 'gap:6px' }, c.gestion ? ui.btn('Gestión · ' + c.gestion, { small: true, ghost: true, icon: 'ticket', title: 'Te esperan en Gestión', onclick: () => TM.go('te-esperan') }) : null, waiting.length ? ui.btn('Bandeja', { small: true, ghost: true, icon: 'inbox', onclick: () => TM.go('bandeja') }) : null)), waitCol), h('div', null, ui.section('El equipo'), right)),
     );
     ctx.onChange(() => TM.refresh());
     ctx.poll(() => { if (!document.querySelector('.item input:focus')) TM.refresh(); }, 60000);

@@ -25,7 +25,6 @@
 .pp-today.available .pp-dot { background: var(--ok); }
 .pp-today.absent { color: var(--warn); }
 .pp-today.absent .pp-dot { background: var(--warn); }
-.pp-load { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .pp-hid { margin-left: auto; display: inline-grid; color: var(--tx4); }
 
 .pp-hero { display: flex; align-items: center; gap: 14px; }

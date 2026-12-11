@@ -152,9 +152,15 @@ export function monthSpend(db, { agentId = null, projectId = null } = {}, now = 
 
 /** Lo que gastan los ciclos de aprendizaje (diario y semanal, src/aprendizaje.js): cuenta como las demás llamadas del IT Manager. */
 function learningSpend(db, since, agentId = null) {
+  let total = 0;
   try {
-    return Number(db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS c FROM learning_runs WHERE started_at >= ? AND (? IS NULL OR agent_id = ?)').get(since, agentId, agentId).c);
-  } catch { return 0; }
+    total += Number(db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS c FROM learning_runs WHERE started_at >= ? AND (? IS NULL OR agent_id = ?)').get(since, agentId, agentId).c);
+  } catch { /* sin la tabla */ }
+  // «Te esperan en Gestión» (src/pendientes.js): las lecturas y las propuestas de cada elemento.
+  try {
+    total += Number(db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS c FROM gestion_pend_runs WHERE started_at >= ? AND (? IS NULL OR agent_id = ?)').get(since, agentId, agentId).c);
+  } catch { /* sin la tabla */ }
+  return total;
 }
 
 /**

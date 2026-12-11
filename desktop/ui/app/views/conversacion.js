@@ -956,6 +956,8 @@
         } else {
           // De un vistazo: el panel de la respuesta (si lo tiene) y, si el texto es largo, plegado debajo.
           if (m.panel && TM.panel) col.append(TM.panel.box({ panel: m.panel, source: m.panel_source, ctx: { reply: (text) => { input.value = text; input.dispatchEvent(new Event('input')); input.focus(); } } }));
+          // La vista de la respuesta (bloque vista): piezas del catálogo, validadas otra vez al dibujar.
+          if (m.vista && TM.vista) col.append(TM.vista.inline(m.vista));
           if (m.body) {
             const body = ui.md(m.body);
             body.classList.add('cv-md');

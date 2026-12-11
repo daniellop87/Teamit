@@ -1,0 +1,26 @@
+/* Vistas adaptativas (app/adaptive.js): «Lo importante ahora» en Hoy y el resumen de arriba de la Bandeja. Sobrio, como
+   el resto: caja con borde fino, sin barras de color, brillos ni degradados. */
+.ad-box { background: var(--s1); border: 1px solid var(--line); border-radius: var(--r2); padding: 12px 16px 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ad-box[hidden] { display: none; }
+.ad-h { display: flex; align-items: center; gap: 10px; min-height: 24px; min-width: 0; flex-wrap: wrap; }
+.ad-t { display: inline-flex; align-items: center; gap: 6px; font: 650 12px var(--font); color: var(--tx2); letter-spacing: .02em; white-space: nowrap; }
+.ad-src, .ad-cap { color: var(--tx3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ad-link { display: inline-flex; align-items: center; gap: 5px; background: none; border: 0; padding: 2px 0; color: var(--tx2); font: 550 12px var(--font); cursor: pointer; white-space: nowrap; }
+.ad-link:hover:not(:disabled) { color: var(--tx); text-decoration: underline; text-underline-offset: 3px; }
+.ad-link:disabled { opacity: .5; cursor: default; }
+.ad-body { min-width: 0; }
+.ad-body .vs-root { padding: 0; }
+/* En columnas estrechas, los títulos de las listas van en dos líneas en vez de cortarse. */
+.ad-body .vs-li-t, .ad-body .vs-li .vs-sub { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+/* Hoy: debajo de la barra para pedir, antes del Panel del día. */
+.ask-bar + .ad-hoy { margin-top: 18px; }
+.ad-hoy { margin-bottom: 4px; }
+.ad-hoy + .today-panel { margin-top: 16px; }
+/* Bandeja: entre la cabecera y los filtros, pequeño. */
+.ad-bandeja { margin: 0 0 18px; padding: 10px 14px 12px; }
+@media (max-width: 1100px) { .ad-cap { display: none; } }
+
+/* «Equipo ahora» en una línea cuando «Lo importante ahora» ya enseña la carga del equipo. */
+.tl-widget.tl-is-compact { padding: 0; gap: 0; }
+.tl-compact { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 9px 14px; min-height: 40px; }
+.tl-compact .tl-cline { color: var(--tx2); font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }

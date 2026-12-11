@@ -611,7 +611,8 @@ export function assertCallable(db, connector, toolName, kind) {
 export function createMcpPool({ db, vault, projectId, mode, hostEnv, timeoutMs = 60_000 }) {
   const live = new Map();
   return {
-    async call(connector, toolName, args) {
+    /** limit: hasta cuántos caracteres de la respuesta (por defecto los de formatToolResult; quien lee datos pide más). */
+    async call(connector, toolName, args, { limit } = {}) {
       const spec = validateSpec(mcpOf(connector));
       let entry = live.get(connector.id);
       if (!entry) {
@@ -622,7 +623,7 @@ export function createMcpPool({ db, vault, projectId, mode, hostEnv, timeoutMs =
         live.set(connector.id, entry);
       }
       const result = await entry.client.callTool(toolName, args, timeoutMs);
-      return formatToolResult(result, { redact: entry.secrets.redact });
+      return formatToolResult(result, { redact: entry.secrets.redact, limit });
     },
     async closeAll() {
       for (const { client, secrets } of live.values()) { await client.close().catch(noop); secrets.cleanup(); }

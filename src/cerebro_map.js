@@ -25,6 +25,12 @@ export const CONDITIONAL_BLOCKS = {
   'agentes.consulta': 'Solo cuando un agente le pregunta algo a otro desde un ticket.',
   'laboratorio.metodo.formato': 'Solo con máquinas virtuales (método de hipótesis).',
   'paneles.hazme.intro': '«Hazme un panel»: se monta con el texto de un ticket, un aviso o una conversación.',
+  'vista.compose.intro': 'Vistas: lo usa el compositor (POST /api/vistas/compose) cuando una pantalla pide una vista.',
+  'vista.compose.formato': 'Vistas: lo usa el compositor (POST /api/vistas/compose).',
+  'vista.compose.datos': 'Vistas: lo usa el compositor (POST /api/vistas/compose).',
+  'vista.compose.hoy': 'Hoy, «Lo importante ahora»: lo usa el compositor cuando la situación cambia (GET /api/vistas/adaptive/hoy).',
+  'vista.compose.bandeja': 'Bandeja, «Por dónde empezar»: lo usa el compositor cuando cambian los avisos (GET /api/vistas/adaptive/bandeja).',
+  'vista.chat': 'Solo cuando la pregunta del chat pide algo visual (comparar, evolución, reparto, un esquema, un informe…).',
   'chat.datos': 'Solo cuando el chat consulta conectores por el protocolo de consultas (sin conectores nativos).',
   'tickets.modo_accion': 'Solo cuando una persona aprueba el plan de un ticket (modo acción).',
   'tickets.credenciales': 'Solo cuando el Vault le da credenciales a la ejecución.',
@@ -70,6 +76,10 @@ export const CONDITIONAL_BLOCKS = {
   'aprendizaje.duda.chat.formato': 'Solo al empezar una conversación con una duda pendiente que tenga que ver con lo que pregunta.',
   'chat.voz': 'Solo cuando la persona habla con el IT Manager en «Modo conversación».',
   'chat.voz.seguridad': 'Solo cuando la persona habla con el IT Manager en «Modo conversación».',
+  'pendientes.intro': '«Te esperan en Gestión»: al preparar la propuesta de cada cosa que espera a un administrador en Gestión.',
+  'pendientes.datos': '«Te esperan en Gestión»: al preparar la propuesta de cada cosa que espera a un administrador en Gestión.',
+  'pendientes.formato': '«Te esperan en Gestión»: al preparar la propuesta de cada cosa que espera a un administrador en Gestión.',
+  'pendientes.chat': 'Solo si a la persona le espera algo en Gestión y pregunta por ello.',
 };
 
 /* ================================================================ en el proceso aparte */

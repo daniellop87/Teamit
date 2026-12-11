@@ -39,6 +39,7 @@ import { applyAction as applyChange, proposableCatalog, proposalPromptLines, rec
 import { AUTONOMY_ACCESS, AUTONOMY_USER, autoApproves, autoAppliesChanges, autonomyOf } from './autonomy.js';
 import { approve as approvePlan } from './approvals.js';
 import { claudeCommand } from './claudebin.js';
+import { mockPendienteReply } from './pendientes_mock.js';
 import {
   billingMode, holdMessage, noteApiKeySource, noteLimitReached, noteLoggedOut, noteRateLimit, noteSessionWorks, subscriptionHold,
 } from './billing.js';
@@ -246,6 +247,8 @@ export async function mockRuntime(prompt, agent, _ctx) {
   }
   if (String(prompt).startsWith('[[SUMMARY]]')) return '[mock] Resumen ejecutivo simulado de la evaluacion.';
   // Juez de un ensayo de «Cerebro»: un veredicto de ejemplo.
+  // «Te esperan en Gestión»: la primera opción válida, sin pensar (lo dice).
+  if (String(prompt).startsWith('[[PENDIENTE]]')) return mockPendienteReply(String(prompt));
   if (String(prompt).startsWith('[[JUEZ]]')) return '```veredicto\n{"mejor": "igual", "por_que": "[mock] Veredicto de demostración: sin un modelo real no se compara nada."}\n```';
   // Resumen de una conversación del chat (/compact): en demostración, el principio de lo que pidió la persona.
   if (String(prompt).startsWith('[[COMPACT]]')) {

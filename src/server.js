@@ -20,10 +20,13 @@ import { avisosApi } from './api_avisos.js';
 import { timeApi } from './api_time.js';
 import { setTimeDeps } from './timeassist.js';
 import { peopleApi } from './api_people.js';
+import { teamApi } from './api_team.js';
+import { pendientesApi } from './api_pendientes.js';
 import { remindersApi } from './api_reminders.js';
 import { userPrefsApi } from './api_userprefs.js';
 import { aprendizajeApi } from './api_aprendizaje.js';
 import { panelsApi, ticketPanels } from './api_panels.js';
+import { vistasApi } from './api_vistas.js';
 import { autonomyFields } from './autonomy.js';
 import { recordUndo, undoApi } from './undo.js';
 import { vaultApi } from './api_vault.js';
@@ -375,6 +378,10 @@ export function createApp({
       if (await timeApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, caller: timeCaller, clock: timeClock })) return undefined;
       // Equipo humano: mismo llamador de conectores de la cuenta que «Mi tiempo» (simulado en las pruebas).
       if (await peopleApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, caller: timeCaller })) return undefined;
+      // Carga del equipo en Gestión (Personas y Hoy): el resumen lo ve cualquiera; el detalle, como la ficha de la persona.
+      if (await teamApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, caller: timeCaller })) return undefined;
+      // «Te esperan en Gestión»: lo que espera a cada administrador en Gestión, con la propuesta del equipo. Solo lo suyo.
+      if (await pendientesApi({ db, runtime, vault, req, res, url, user, parts, env: process.env, h: helpers, access, caller: timeCaller })) return undefined;
       // Recordatorios: solo los de quien pregunta.
       if (await remindersApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, tools: reminderTools })) return undefined;
       // Lo que sé de ti: solo las preferencias de quien pregunta.
@@ -383,6 +390,8 @@ export function createApp({
       if (await aprendizajeApi({ db, req, res, user, parts, h: helpers })) return undefined;
       // Paneles: «Hazme un panel», el panel del día y las decisiones que se resuelven en el servidor.
       if (await panelsApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, access })) return undefined;
+      // Vistas: pantallas hechas con piezas del catálogo, «Mis artefactos» y sus datos (solo lo de quien pregunta).
+      if (await vistasApi({ db, runtime, req, res, user, parts, h: helpers })) return undefined;
       if (await undoApi({ db, req, res, user, parts, h: helpers, worker: jobs })) return undefined;
       if (await labApi({ db, vault, vms, labTests, worker: jobs, req, res, user, parts, h: helpers, access, ...lab })) return undefined;
       if (await vmsApi({ db, vault, vms, req, res, url, user, parts, h: helpers, access })) return undefined;
@@ -919,7 +928,10 @@ export function createApp({
         const [resource, rid] = url.pathname.split('/').filter(Boolean).slice(1);
         // La voz lleva su propio registro (con duración y tamaño, sin audio ni texto): no se repite aquí ni avisa a los paneles.
         // Mi tiempo tampoco: el escritorio manda muestras cada pocos minutos y lo que importa (imputar) lleva su propio registro.
-        if (user && req.method !== 'GET' && resource !== 'auth' && resource !== 'voice' && resource !== 'time' && res.statusCode < 400) {
+        // Las vistas piden sus datos, se validan y se componen por POST, pero no cambian nada: tampoco cuentan (si no, una
+        // pantalla con vistas que se rehace al haber cambios, como Hoy, no pararía de pedirse a sí misma).
+        const vistaRead = resource === 'vistas' && ['data', 'validate', 'compose', 'adaptive'].includes(rid);
+        if (user && req.method !== 'GET' && resource !== 'auth' && resource !== 'voice' && resource !== 'time' && !vistaRead && res.statusCode < 400) {
           logEvent(db, { actor: `user:${user.username}`, type: `${resource}.${req.method.toLowerCase()}`, entity_type: resource, entity_id: rid ?? res.auditEntity ?? null });
           events.emit('event', { type: 'changed', resource, id: rid ?? res.auditEntity ?? null });
         }

@@ -8,7 +8,8 @@
 //                                       snoozeMenu(anchor, i), snoozeTo(i, Date|null), openWhy(id), talk(i), extraFor(it),
 //                                       notes() → nodos, emptyAll() → nodo, watchState() → { resolved, snoozed, previous, lastCheck },
 //                                       openVigilancias() }
-//   v.render(items) → el nodo de la pantalla (se reutiliza: las filas no se rehacen si no cambian)
+//   v.render(items) → el nodo de la pantalla (se reutiliza: las filas no se rehacen si no cambian); arriba, el resumen
+//                     adaptativo «Por dónde empezar» (app/adaptive.js), que se vuelve a pedir cuando cambian los avisos
 //   v.openDetail(idOrKey) → abre el detalle de un elemento a la derecha (true si lo encontró)
 //   v.close() → cierra «Repasar» si está abierto
 (function () {
@@ -37,6 +38,9 @@
     let ctx = { now: Date.now(), watch: env.watchItem };
     let model = M().build([], f, ctx);
     const root = h('div', { class: 'ba' });
+    // Arriba, un resumen pequeño que compone la IA (app/adaptive.js): un aviso y hasta 3 acciones en lote, todas con
+    // confirmación. Un solo nodo para toda la vida de la pantalla (se vuelve a pedir cuando llegan datos nuevos).
+    const adaptive = TM.adaptive ? TM.adaptive.box('bandeja') : null;
 
     /* ---------- datos de cada elemento ---------- */
     const isAviso = (it) => it.kind === 'notice' || it.kind === 'meeting';
@@ -413,7 +417,7 @@
       ctx = { now: Date.now(), watch: env.watchItem };
       const live = items.filter((it) => !gone.has(it.key));
       model = M().build(live, f, ctx);
-      const parts = [...head(), ...(env.notes() || [])];
+      const parts = [...head(), adaptive, ...(env.notes() || [])];
       if (!items.length && !laterFolds().length) parts.push(env.emptyAll(), teamSection());
       else {
         parts.push(filters());
@@ -427,7 +431,9 @@
       if (focusBox) drawFocus();
     }
     function render(list) {
+      const before = items.map((it) => it.key).join('|');
       items = Array.isArray(list) ? list : [];
+      if (adaptive && items.map((it) => it.key).join('|') !== before) adaptive.refresh();
       for (const k of [...gone]) if (!items.some((it) => it.key === k)) gone.delete(k);
       paint();
       return root;

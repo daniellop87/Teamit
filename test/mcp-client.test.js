@@ -101,3 +101,21 @@ test('Windows: npx y los .cmd se lanzan por cmd.exe y se rechazan los argumentos
   }
   assert.doesNotThrow(() => resolveSpawn('node', ['a & b'], 'win32'), 'un .exe no pasa por cmd: sus argumentos no se interpretan');
 });
+
+test('un conector importado, leído para sacar datos: la respuesta entera (sin el recorte de 12.000 caracteres del chat)', async () => {
+  const { openDb, migrate } = await import('../src/db.js');
+  const { registerMcp } = await import('../src/mcp/registry.js');
+  const { connectorCaller } = await import('../src/timetrack.js');
+  const db = openDb(':memory:');
+  migrate(db);
+  const conn = registerMcp(db, { name: 'Datos de prueba', spec: { command: process.execPath, args: [FAKE], env: { FAKE_MCP: '' } } });
+  const connector = db.prepare('SELECT * FROM connectors WHERE id = ?').get(conn.id);
+  const call = connectorCaller({ db });
+  const read = await call({ connector, tool: 'enorme', args: {}, read: 'Lectura de prueba' });
+  assert.equal(read.ok, true);
+  assert.equal(read.output.length, 200_000);
+  // Sin «read», lo de siempre: un resumen corto.
+  const plain = await call({ connector, tool: 'enorme', args: {} });
+  assert.ok(plain.output.length <= 2000);
+  db.close();
+});

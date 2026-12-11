@@ -692,21 +692,23 @@ export function connectorCaller({ db, vault = null, runtime = null, env = proces
       };
       const agent = db.prepare("SELECT * FROM agents WHERE id = 'it-manager'").get() ?? { id: 'it-manager', name: 'IT Manager', system_prompt: '' };
       let calls = [];
+      let cost = 0;
       const text = [
         purpose ?? 'Tarea mecánica: la persona ya ha decidido imputar este tiempo y ha pulsado «Imputar».',
         ...promptLines(db, 'tiempo.llamada', { herramienta: full, argumentos: JSON.stringify(args) }),
       ].join('\n');
-      const out = await callAgent({ db, runtime, agent, text, runId: `imputar-${randomUUID()}`, maxUsd: 0.1, model: env.TEAMIT_TIME_MODEL ?? 'haiku', mcp, env, record: (u) => { calls = u.tool_calls ?? []; } });
+      const out = await callAgent({ db, runtime, agent, text, runId: `imputar-${randomUUID()}`, maxUsd: 0.1, model: env.TEAMIT_TIME_MODEL ?? 'haiku', mcp, env, record: (u) => { calls = u.tool_calls ?? []; cost = Number(u.cost_usd) || 0; } });
       const call = calls.find((c) => c.tool === tool || c.name === full);
-      if (!call) return { ok: false, output: clip(out, 300) || 'El conector no llegó a usarse', args: null };
+      if (!call) return { ok: false, output: clip(out, 300) || 'El conector no llegó a usarse', args: null, cost_usd: cost };
       const used = typeof call.arguments === 'string' ? json(call.arguments, {}) : call.arguments ?? {};
       // Con «read» se devuelve la respuesta de la herramienta tal cual (no la copia del modelo, que se deja valores por el camino).
       const raw = String(call.output || call.preview || '');
-      return { ok: call.status === 'ok', output: read ? raw.slice(0, 400_000) : clip(raw, 2000), args: used, exact: sameArgs(used, args) };
+      return { ok: call.status === 'ok', output: read ? raw.slice(0, 400_000) : clip(raw, 2000), args: used, exact: sameArgs(used, args), cost_usd: cost };
     }
     const pool = createMcpPool({ db, vault, projectId: 'general', mode: 'act' });
     try {
-      const r = await pool.call(connector, tool, args);
+      // Con «read», la respuesta entera (sin el recorte de 12.000 caracteres de las respuestas para el chat).
+      const r = await pool.call(connector, tool, args, read ? { limit: 400_000 } : {});
       return { ok: !r.isError, output: read ? String(r.text ?? '').slice(0, 400_000) : clip(r.text, 2000), args, exact: true };
     } finally {
       await pool.closeAll();

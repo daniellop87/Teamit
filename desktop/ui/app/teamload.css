@@ -1,0 +1,65 @@
+/* Carga del equipo en Gestión (app/teamload.js): contadores, nivel, detalle y el bloque «Equipo ahora» de Hoy.
+   Sobrio como los paneles: sin barras de color a un lado, sin brillos ni degradados. El nivel es una etiqueta neutra. */
+.tl-counts { display: flex; gap: 4px; min-width: 0; flex-wrap: nowrap; }
+.tl-count { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--s2); color: var(--tx2); font: 500 12px var(--font); cursor: pointer; white-space: nowrap; transition: border-color .15s, background .15s; }
+.tl-count b { color: var(--tx); font-weight: 650; font-variant-numeric: tabular-nums; }
+.tl-count:hover { border-color: var(--line2); background: var(--s3); }
+.tl-count:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+.tl-count.zero { color: var(--tx4); }
+.tl-count.zero b { color: var(--tx3); font-weight: 500; }
+.tl-urg { color: var(--tx2); font-size: 11.5px; margin-left: -2px; }
+
+.tl-level { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--line2); color: var(--tx2); font: 600 11px var(--font); letter-spacing: .02em; white-space: nowrap; flex: none; }
+.tl-stamp { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--tx3); white-space: nowrap; }
+.tl-stamp .icon-btn { width: 26px; height: 26px; }
+.tl-note { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--tx3); min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tl-note > span:first-child { color: var(--warn); }
+
+/* Personas: fila de carga en cada tarjeta y barra de orden y filtro */
+.pp-loadrow { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 26px; }
+.pp-foot .tl-level { margin-left: auto; }
+.pp-foot .pp-hid + .tl-level { margin-left: 0; }
+.pp-unlinked { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--tx3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pp-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: -6px 0 6px; }
+.pp-tools .team-sum { margin: 0; }
+.pp-tools .grow { flex: 1; }
+.pp-tools .select { height: 30px; width: auto; min-width: 0; font-size: 12.5px; padding-top: 0; padding-bottom: 0; }
+
+/* Detalle de una persona */
+.tl-detail { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.tl-why { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.tl-list { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tl-li { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 8px; min-width: 0; }
+.tl-li.click { cursor: pointer; }
+.tl-li.click:hover { background: var(--s2); }
+.tl-ref { flex: none; min-width: 52px; color: var(--tx3); font: 500 12px var(--mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; }
+.tl-meta { font-size: 12px; color: var(--tx3); }
+.tl-prio { flex: none; font-size: 11.5px; color: var(--tx3); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
+.tl-prio.u { color: var(--tx); border-color: var(--line2); font-weight: 600; }
+.tl-due { flex: none; font-size: 12px; color: var(--tx3); }
+.tl-due.late { color: var(--warn); }
+
+/* Hoy: «Equipo ahora», entre el panel del día y las dos columnas */
+.tl-widget { margin: 0 0 20px; }
+.ask-bar + .tl-widget { margin-top: 18px; }
+.tl-wgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 16px 22px; align-items: start; min-width: 0; }
+@media (max-width: 1050px) { .tl-wgrid { grid-template-columns: minmax(0, 1fr); } }
+/* Incidencias ocupa toda la fila (su detalle es el más largo); debajo, proyectos, velas y carga alta. */
+.tl-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; min-width: 0; }
+.tl-kpis > .pn-kpi:first-child { grid-column: 1 / -1; }
+.tl-kpis .pn-kpi-v { font-size: 24px; }
+.tl-kpis .pn-kpi-d { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.tl-kpi-click { cursor: pointer; }
+.tl-kpi-click:hover { border-color: var(--line2); }
+.tl-rank { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tl-rank-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; font: 600 12px var(--font); color: var(--tx3); min-height: 26px; }
+.tl-rank-l { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.tl-row { all: unset; box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr) 72px auto; align-items: center; gap: 10px; height: 30px; padding: 0 8px; border-radius: 7px; cursor: pointer; min-width: 0; font-size: 13px; color: var(--tx); }
+.tl-row:hover { background: var(--s2); }
+.tl-row:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.tl-row .tl-level { justify-self: start; }
+.tl-name { min-width: 0; }
+.tl-mini { display: inline-flex; gap: 10px; color: var(--tx2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.tl-mini-i { display: inline-flex; align-items: center; gap: 4px; min-width: 30px; }
+.tl-mini-i.zero { color: var(--tx4); }
+.tl-unl { padding: 4px 8px 0; }

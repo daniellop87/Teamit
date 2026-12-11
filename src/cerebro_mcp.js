@@ -19,6 +19,8 @@ import { saveSettings, settingsDetail } from './agent_settings.js';
 import { listCases, versionMetrics } from './cerebro_evals.js';
 import { agentMap, fullPrompt } from './cerebro_map.js';
 import { mapExtras } from './api_cerebro.js';
+import { V, catalogSummary } from './vista.js';
+import { providerDefs } from './vista_providers.js';
 
 const VERSION = appVersion();
 
@@ -75,6 +77,8 @@ export const CEREBRO_TOOLS = [
     inputSchema: obj({ tipo: { type: 'string', enum: ['prompt', 'agent', 'skill', 'settings'] }, id: str('Id del bloque, agente, habilidad o destino de ajustes') }, ['tipo', 'id']) },
   { name: 'ver_historial', description: 'La historia de versiones de un bloque (id), de las instrucciones de un agente (agent.<id>.instructions) o de una habilidad (skill.<id>), o los últimos cambios de todo si no pasas id. Solo lectura.',
     inputSchema: obj({ id: str('Opcional: id del bloque, agent.<id>.instructions o skill.<id>') }) },
+  { name: 'ver_catalogo', description: 'El catálogo de piezas con el que la IA compone las vistas (pantallas en JSON): familias, piezas con sus props y un ejemplo, acciones (y cuáles piden confirmación), proveedores de datos, iconos e ilustraciones. Con tipo, el detalle de una pieza. Solo lectura.',
+    inputSchema: obj({ tipo: str('Opcional: tipo de pieza (p. ej. chart.bar) para ver sus props y ejemplos'), familia: str('Opcional: solo las piezas de una familia (layout, text, data, chart, diagram, input, media)') }) },
 ];
 
 const clip = (s, n) => (String(s ?? '').length > n ? `${String(s).slice(0, n)}…` : String(s ?? ''));
@@ -195,6 +199,17 @@ async function callTool(db, name, a, who) {
       }
       return db.prepare('SELECT id, prompt_id, note, author, created_at FROM prompt_versions ORDER BY created_at DESC LIMIT 50').all()
         .map((v) => ({ version_id: v.id, de: v.prompt_id, fecha: new Date(v.created_at).toISOString(), autor: v.author, nota: v.note }));
+    }
+    case 'ver_catalogo': {
+      if (a.tipo) {
+        const c = V.COMPONENTS[String(a.tipo)];
+        if (!c) throw new Error(`No existe la pieza ${a.tipo}`);
+        return { tipo: c.type, familia: c.family, titulo: c.title, descripcion: c.desc, props: c.props, obligatorias: c.req || [], ejemplos: c.examples || [], datos: c.bind ? 'admite data: { provider, params }' : 'no' };
+      }
+      const comps = Object.values(V.COMPONENTS).filter((c) => !a.familia || c.family === a.familia).map((c) => ({ tipo: c.type, familia: c.family, titulo: c.title, descripcion: c.desc }));
+      const acciones = Object.entries(V.ACTIONS).map(([id, d]) => ({ id, titulo: d.label, descripcion: d.desc, escribe: !!d.writes, confirmacion: d.confirm || null, permiso: d.permission }));
+      const proveedores = Object.entries(providerDefs()).map(([id, d]) => ({ id, descripcion: d.desc, params: Object.keys(d.params), permiso: d.permission }));
+      return { resumen: catalogSummary(), piezas: comps, acciones, proveedores, iconos: Object.keys(V.ICONS), ilustraciones: Object.keys(V.ILLUSTRATIONS) };
     }
     default: {
       const e = new Error(`Herramienta desconocida: ${name}`);
