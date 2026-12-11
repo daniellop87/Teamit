@@ -152,8 +152,12 @@ TM.view('bandeja', {
         if (S.watch && S.watch.recheck && S.watch.recheck.running && n < 120) return poll(n + 1);
         S.checking = false;
         const solved = ((S.watch && S.watch.resolved) || []).filter((i) => i.resolved_at >= since).length;
-        const moved = ((S.watch && S.watch.items) || []).filter((i) => i.status === 'new' && i.check_state === 'changed' && i.checked_at >= since && (i.check_changes || []).length).length;
-        TM.toast(solved || moved ? [solved ? solved + (solved === 1 ? ' se ha resuelto solo' : ' se han resuelto solos') : '', moved ? moved + (moved === 1 ? ' ha cambiado' : ' han cambiado') : ''].filter(Boolean).join(' · ') : 'Comprobados: todo sigue igual', { kind: 'ok' });
+        const fresh = ((S.watch && S.watch.items) || []).filter((i) => i.status === 'new' && i.checked_at >= since);
+        const moved = fresh.filter((i) => i.check_state === 'changed' && (i.check_changes || []).length).length;
+        const failed = fresh.filter((i) => i.check_state === 'error' && !/^Sin origen/.test(i.check_note || '')).length;
+        const parts = [solved ? solved + (solved === 1 ? ' se ha resuelto solo' : ' se han resuelto solos') : '', moved ? moved + (moved === 1 ? ' ha cambiado' : ' han cambiado') : '',
+          failed ? failed + (failed === 1 ? ' no se ha podido comprobar' : ' no se han podido comprobar') : ''].filter(Boolean);
+        TM.toast(parts.length ? parts.join(' · ') : 'Comprobados: todo sigue igual', { kind: failed && !solved && !moved ? 'bad' : 'ok' });
         TM.emit('change'); reload();
       }, 2000);
       poll(0);

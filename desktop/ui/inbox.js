@@ -330,6 +330,8 @@
     if (c.state === 'changed' && (c.changes || []).length) {
       return { tone: 'changed', text: 'Cambió: ' + c.changes.map((x) => x.field + ' ' + x.from + ' → ' + x.to).join(' · '), tip: c.note + ' (comprobado ' + ago(c.at) + ')' };
     }
+    // Si falla la última comprobación, lo que ya se sabía que cambió se sigue viendo.
+    if (c.state === 'error' && (c.changes || []).length) return { tone: 'changed', text: 'Cambió: ' + c.changes.map((x) => x.field + ' ' + x.from + ' → ' + x.to).join(' · '), tip: 'La última comprobación falló (' + ago(c.at) + '): ' + (c.note || '') };
     if (c.state === 'error') return { tone: 'error', text: 'No se ha podido comprobar ' + ago(c.at), tip: c.note || '' };
     return { tone: 'ok', text: 'Comprobado ' + ago(c.at), tip: 'Teamit vuelve a mirar el origen de este aviso cada 30 minutos.' };
   }
