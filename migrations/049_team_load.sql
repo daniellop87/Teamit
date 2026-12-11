@@ -14,17 +14,11 @@ CREATE TABLE team_load_state (
   states_at     BIGINT
 );
 
--- Tareas de cada proyecto activo (ver_proyecto): solo se vuelven a leer si el proyecto cambió en el listado o han pasado horas.
+-- De qué proyecto es cada tarea (ver_proyecto): las tareas abiertas y su técnico vienen en buscar_tickets, pero sin el
+-- proyecto. Un proyecto se vuelve a leer si cambia su número de tareas o a las 24 h.
 CREATE TABLE team_load_projects (
   project_id  TEXT    NOT NULL PRIMARY KEY,
   sig         TEXT    NOT NULL DEFAULT '',
   data        TEXT    NOT NULL DEFAULT '{}',
-  read_at     BIGINT  NOT NULL
-);
-
--- Prioridad de cada incidencia abierta (ver_ticket), si el listado no la trae. Se borra al cerrarse la incidencia.
-CREATE TABLE team_load_tickets (
-  ticket_ref  TEXT    NOT NULL PRIMARY KEY,
-  priority    TEXT    NOT NULL DEFAULT '',
   read_at     BIGINT  NOT NULL
 );

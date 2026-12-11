@@ -12,22 +12,28 @@ import { listPeople } from './people.js';
  * ahora»). Solo LEE Gestión, siempre con el conector de Gestión BandIT: nunca escribe en ningún sistema.
  *
  * Una sola pasada para todo el equipo (no una por persona):
- *   1. listar_estados (cada 24 h): qué estados de incidencia están abiertos (todo lo que no es RESUELTO 5000, CERRADO 6000,
- *      ni cuelga de ellos, ni se llama resuelto, cerrado o cancelado).
- *   2. buscar_tickets { estado: <id>, limite: 500 } por cada estado abierto (con «desde» si hay más de 500), y se agrupan
- *      por técnico (asignado_a). Sin listar_estados: buscar_tickets { limite: 500 } y se quedan las abiertas (parcial).
- *   3. listar_proyectos {} (sin incluir_cerrados: solo los activos). Cambian despacio: cada 30 min (o al pulsar «Actualizar»).
- *   4. listar_horizontes {} (sin incluir_terminales: solo las velas activas). También cada 30 min.
- *   5. ver_proyecto { id } de los proyectos activos que cambiaron en el listado (o hace más de 6 h que no se leen), para
- *      sus tareas abiertas y a quién están asignadas. Como mucho 6 por pasada; los demás usan lo último leído.
- *   6. ver_ticket { id } solo si el listado no trae la prioridad: de las incidencias abiertas sin prioridad conocida, como
- *      mucho 12 por pasada (se guarda y se relee a los 3 días). Mientras no se sepa la de todas, «urgentes» es un mínimo.
+ *   1. listar_estados (cada 24 h): qué estados están abiertos. Ni RESUELTO 5000, ni CERRADO 6000, ni los de aprobación
+ *      (Aprobado 7000, Rechazado 8000), ni lo que cuelga de ellos. Los hijos (3001 PLANIFICADO, 4001 ESPERANDO EXTERNO)
+ *      son estados aparte: buscar por el padre no los trae, así que se busca cada uno.
+ *   2. buscar_tickets { estado: <id>, limite: 500 } por cada estado abierto (con «desde» si hay más de 500). Trae de todo:
+ *      incidencias, proyectos, tareas de proyecto (tipo_actuacion «Proyecto») y velas (tipo_actuacion «Horizonte»).
+ *        - incidencias: lo que no es «Proyecto» ni «Horizonte», agrupado por técnico (asignado_a, solo el nombre).
+ *          Prioridad del propio listado: URGENT, o gravedad CRITICAL/MAJOR → urgente; HIGH → alta; MEDIUM; LOW; NONE.
+ *        - tareas de proyecto: «Proyecto» cuyo id no es un proyecto de listar_proyectos, con su técnico (asignado_a).
+ *      Sin listar_estados: buscar_tickets { limite: 500 } y se quedan las abiertas (parcial).
+ *   3. listar_proyectos {} (solo los activos): responsable asignado_a, equipo [nombres]. Cada 30 min (o con «Actualizar»).
+ *   4. listar_horizontes {} (solo las velas activas): lleva una vela quien es asignado_a, comercial o arquitecto (una vez
+ *      por persona; el avistador no cuenta). También cada 30 min.
+ *   5. ver_proyecto { id }: solo para saber de qué proyecto es cada tarea (buscar_tickets no lo dice). Se lee el que no se
+ *      ha leído nunca, el que cambia su número de tareas o a las 24 h; como mucho 6 por pasada.
  *
  * Cuándo: cada 10 minutos en horario de trabajo (lunes a viernes de 8 a 20, ajustable), y al abrir Personas u Hoy si lo
  * último tiene más de 5 minutos. «Actualizar» fuerza una pasada (como mucho una por minuto). Cada pasada tiene tope de
- * lecturas (20) y el día también (600): leer Gestión por un conector de la cuenta de Claude cuesta una llamada pequeña al
- * modelo por lectura. Cuenta típica: ~5 estados abiertos × 72 pasadas (12 h) = 360, más listados cada 30 min (48), más
- * proyectos y prioridades que cambian: unas 450–500 al día. Si una parte falla, se conserva lo último que se supo de esa parte, con el error a la vista.
+ * lecturas (20) y el día también (800): leer Gestión por un conector de la cuenta de Claude cuesta una llamada pequeña al
+ * modelo por lectura. Pasada normal: 6 lecturas (una por estado abierto); cada 30 min, 8 (con los dos listados); la
+ * primera del día, hasta 15. Al día, con pasadas cada 10 min de 8 a 20: 72 × 6 = 432, más listados (24 × 2 = 48), más
+ * estados (1) y proyectos (unos 24 a las 24 h, más los que cambian): unas 520, y algo más si se abren las pantallas entre
+ * pasadas. Si una parte falla, se conserva lo último que se supo de esa parte, con el error a la vista.
  *
  * Nivel de carga (determinista):
  *   puntos = Σ incidencias según prioridad (urgente 3 · alta 2 · media 1 · baja 0,5 · sin prioridad 1)
@@ -40,16 +46,14 @@ export const REFRESH_EVERY_MIN = 10;
 export const OPEN_STALE_MS = 5 * 60_000;
 export const FORCE_MIN_MS = 60_000;
 export const READS_PER_PASS = 20;
-export const READS_PER_DAY = 600;
+export const READS_PER_DAY = 800;
 export const STATES_TTL_MS = 24 * 3_600_000;
 export const PAGE = 500;
 export const MAX_PAGES = 3;
-export const MAX_STATES = 10;
+export const MAX_STATES = 12;
 export const PROJECTS_PER_PASS = 6;
-export const PROJECT_MAX_AGE_MS = 6 * 3_600_000;
-export const TICKETS_PER_PASS = 12;
+export const PROJECT_MAX_AGE_MS = 24 * 3_600_000;
 export const LISTS_MAX_AGE_MS = 30 * 60_000;
-export const PRIORITY_MAX_AGE_MS = 3 * 86_400_000;
 export const MIN_MEDIAN = 4;
 export const FACTORS = { media: 0.5, alta: 1.25, saturada: 2 };
 export const WEIGHTS = { ticket: { urgente: 3, alta: 2, media: 1, baja: 0.5, '': 1 }, task: 0.75, horizon: 1, project: 0.5 };
@@ -58,13 +62,16 @@ export const LEVEL_LABEL = { baja: 'Baja', media: 'Media', alta: 'Alta', saturad
 export const SETTINGS_KEY = 'team_load';
 export const DEFAULT_SETTINGS = {
   mode: 'auto', fixed: { media: 4, alta: 10, saturada: 16 }, reads_per_pass: READS_PER_PASS, reads_per_day: READS_PER_DAY,
-  every_min: REFRESH_EVERY_MIN, work_from: 8, work_to: 20, work_days: [1, 2, 3, 4, 5], priority_detail: true,
+  every_min: REFRESH_EVERY_MIN, work_from: 8, work_to: 20, work_days: [1, 2, 3, 4, 5],
 };
 
 const READ = 'responde SOLO con el resultado de la herramienta en JSON, copiado LITERALMENTE (sin resumir, sin inventar, sin texto alrededor).';
 const PURPOSE = 'Tarea mecánica de SOLO LECTURA: la carga del equipo para las pantallas Personas y Hoy. No cambies nada.';
 const CLOSED_IDS = new Set([5000, 6000]);
 const CLOSED_RE = /(resuelt|cerrad|closed|resolved|cancelad|finalizad|completad|terminad)/;
+// Estados de aprobación (Aprobado 7000, Rechazado 8000): no son trabajo abierto.
+const APPROVAL_IDS = new Set([7000, 8000]);
+const APPROVAL_RE = /^(aprobad[oa]|rechazad[oa]|approved|rejected)$/;
 const TERMINAL_STAGE = /(ganad|perdid|rechazad)/;
 const NOBODY = /^(sin asignar|sin tecnico|nadie|ninguno|ninguna|unassigned|none|-|—|0)$/;
 
@@ -132,7 +139,7 @@ export function saveLoadSettings(db, body, { actor = 'system' } = {}) {
     if (!d) throw new TeamLoadError('Los días van como lista del 1 (lunes) al 7 (domingo)');
     next.work_days = d;
   }
-  if ('priority_detail' in b) next.priority_detail = b.priority_detail !== false;
+  delete next.priority_detail; // ajuste de una versión anterior (la prioridad ya viene en el listado)
   db.prepare('INSERT INTO app_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by')
     .run(SETTINGS_KEY, JSON.stringify(next), Date.now(), actor);
   return next;
@@ -158,6 +165,25 @@ export function priorityOf(v) {
   return '';
 }
 const PRIO_KEYS = /^(prioridad|priority|prioridad_?nombre|priority_?name|urgencia|urgency)$/;
+const SEV_KEYS = /^(gravedad|severidad|severity)$/;
+
+/**
+ * La prioridad de una incidencia de Gestión (valores de NinjaOne): prioridad URGENT, o gravedad CRITICAL o MAJOR → urgente;
+ * si no, la prioridad (HIGH → alta, MEDIUM → media, LOW → baja, NONE → sin prioridad).
+ */
+export function ticketPriority(prio, sev) {
+  if (/critic|major|mayor/.test(fold(str(sev)))) return 'urgente';
+  return priorityOf(prio);
+}
+
+/** Qué es cada cosa de buscar_tickets, por su tipo_actuacion: 'project' (proyecto o tarea), 'horizon', 'ticket'; null si no lo dice. */
+export function kindOf(tipo) {
+  if (tipo == null || tipo === '') return null;
+  const s = fold(str(tipo));
+  if (/proyect|project/.test(s)) return 'project';
+  if (/horizont|horizon|vela/.test(s)) return 'horizon';
+  return 'ticket';
+}
 
 /** Personas que aparecen en un campo: texto («Ana, Bruno»), { id, nombre } o una lista de ellos. [{ name, id }]. */
 export function peopleIn(v) {
@@ -171,7 +197,11 @@ export function peopleIn(v) {
   return String(v).split(/[,;\n]| y /).map((x) => clip(x, 120)).filter((x) => x && !NOBODY.test(fold(x))).map((name) => ({ name, id: '' }));
 }
 
-/** Los estados de incidencia que están abiertos, de lo que devuelve listar_estados: [{ id, name }]. */
+/**
+ * Los estados abiertos, de lo que devuelve listar_estados ({ estados: [{ id: "1000", nombre, padre: null | 3000 }] }):
+ * [{ id, name }]. Fuera los resueltos y cerrados, los de aprobación y lo que cuelga de ellos. Los hijos de un estado
+ * abierto (3001 de 3000) se quedan: son estados aparte y hay que buscarlos aparte.
+ */
 export function parseStates(obj) {
   // Si separa incidencias y tareas, solo las de incidencias.
   let list = null;
@@ -191,27 +221,34 @@ export function parseStates(obj) {
     };
   }).filter((s) => Number.isFinite(s.id) && s.id > 0);
   const byId = new Map(all.map((s) => [s.id, s]));
-  const closed = (s, depth = 0) => CLOSED_IDS.has(s.id) || CLOSED_RE.test(fold(s.name)) || CLOSED_RE.test(s.parentName)
-    || (s.parent != null && (CLOSED_IDS.has(s.parent) || (depth < 4 && byId.has(s.parent) && closed(byId.get(s.parent), depth + 1))));
+  const shut = (id, name) => CLOSED_IDS.has(id) || APPROVAL_IDS.has(id) || CLOSED_RE.test(name) || APPROVAL_RE.test(name);
+  const closed = (s, depth = 0) => shut(s.id, fold(s.name)) || (s.parentName && shut(null, s.parentName))
+    || (s.parent != null && (shut(s.parent, '') || (depth < 4 && byId.has(s.parent) && closed(byId.get(s.parent), depth + 1))));
   const taskOnly = (s) => /tarea|task/.test(s.kind) && !/ticket|incidencia/.test(s.kind);
   const seen = new Set();
   return all.filter((s) => !closed(s) && !taskOnly(s) && !seen.has(s.id) && seen.add(s.id)).map((s) => ({ id: s.id, name: s.name })).slice(0, MAX_STATES);
 }
 
-/** Una incidencia del listado de buscar_tickets (forma real: id, asunto, estado { id, nombre }, organizacion, asignado_a, creado…). */
+/**
+ * Una línea de buscar_tickets. Forma real: { id, asunto, asignado_a: "Nombre" (sin id), estado: { id, nombre },
+ * organizacion, prioridad: LOW|MEDIUM|HIGH|URGENT|NONE, gravedad: MINOR|MODERATE|MAJOR|CRITICAL|null,
+ * tipo_actuacion ("Proyecto", "Horizonte"…), creado y actualizado (segundos desde 1970, con decimales) }.
+ */
 export function ticketOf(raw) {
   const t = normTicket(raw);
   const asg = pick(raw, /^(asignado_?a|asignado|tecnico|assignee|assigned_?to)$/);
   const assignee = NOBODY.test(fold(t.assignee)) ? '' : t.assignee;
   const aid = idOf(pick(raw, /^(asignado_?(a_?)?id|assignee_?id|tecnico_?id|assigned_?to_?id)$/)) || (asg && typeof asg === 'object' ? idOf(asg) : '');
   const prio = pick(raw, PRIO_KEYS);
+  const sev = pick(raw, SEV_KEYS);
   const created = toolDate(pick(raw, /^(creado|created(_?at)?|fecha_?creacion|fecha_?alta|create_?time|fecha_?apertura)$/));
   const est = pick(raw, /^(estado|status|state)$/) ?? pick(raw, /^(estado_?nombre|status_?name)$/);
   return {
     ref: t.ref, title: t.title, client: t.client, status: clip(str(est), 40), status_id: t.status_id,
-    closed: CLOSED_IDS.has(t.status_id) || CLOSED_RE.test(t.status),
+    closed: CLOSED_IDS.has(t.status_id) || APPROVAL_IDS.has(t.status_id) || CLOSED_RE.test(t.status),
+    kind: kindOf(pick(raw, /^(tipo_?(de_?)?actuacion)$/)),
     assignee, assignee_id: aid, created: created ?? null,
-    priority: priorityOf(prio), priority_listed: prio != null, link: https(t.link),
+    priority: ticketPriority(prio, sev), priority_listed: prio != null || sev != null, link: https(t.link),
   };
 }
 
@@ -220,15 +257,23 @@ const CLIENT_RE = /^(organizacion|organizacion_?nombre|cliente|organization|clie
 const LEAD_RE = /^(responsable|jefe_?(de_?)?proyecto|project_?manager|pm|propietario|owner|lider|gestor|asignado_?a|asignado|tecnico|comercial|duenyo|dueno)$/;
 const MEMBERS_RE = /^(miembros|equipo|tecnicos|participantes|members|team|asignados|recursos|colaboradores|implicados|arquitecto|preventa)$/;
 
-/** Un proyecto del listado (listar_proyectos). sig cambia si cambia cualquier dato del listado (progreso, horas…). */
+/**
+ * Un proyecto de listar_proyectos. Forma real: { id, asunto, asignado_a (responsable), equipo: [nombres], estado { id, nombre },
+ * organizacion, progreso, tareas_hechas, tareas_total, … }. sig: cuándo hay que volver a leer sus tareas con ver_proyecto
+ * (si cambia su número de tareas; sin ese dato, si cambia cualquier cosa del listado).
+ */
 export function projectOf(raw) {
   const est = str(pick(raw, /^(estado|status|state|fase_?actual)$/));
   const prog = pick(raw, /^(progreso|avance|progress|porcentaje|completado)$/);
+  const done = pick(raw, /^(tareas_?hechas|tareas_?completadas|tasks_?done)$/);
+  const total = pick(raw, /^(tareas_?total(es)?|total_?tareas|tasks_?total)$/);
+  const progress = done != null && total != null ? `${done}/${total}`
+    : prog && typeof prog === 'object' ? (prog.hechas != null && prog.total != null ? `${prog.hechas}/${prog.total}` : str(prog)) : prog ?? '';
   return {
     id: idOf(pick(raw, /^(id|proyecto_?id|project_?id)$/)), name: clip(str(pick(raw, NAME_RE)), 160), client: clip(str(pick(raw, CLIENT_RE)), 120),
-    status: clip(est, 40), closed: CLOSED_RE.test(fold(est)), progress: clip(prog && typeof prog === 'object' ? (prog.hechas != null && prog.total != null ? `${prog.hechas}/${prog.total}` : str(prog)) : prog ?? '', 20),
+    status: clip(est, 40), closed: CLOSED_RE.test(fold(est)), progress: clip(progress, 20),
     lead: peopleIn(pick(raw, LEAD_RE)), members: peopleIn(pick(raw, MEMBERS_RE)), link: https(pick(raw, /^(url|enlace|link|web_?url)$/)),
-    sig: hash(JSON.stringify(raw)),
+    sig: hash(total != null ? `tareas:${total}` : JSON.stringify(raw)),
   };
 }
 
@@ -247,7 +292,7 @@ export function taskOf(t) {
     id: idOf(pick(t, /^(id|tarea_?id|task_?id)$/)), title: clip(str(pick(t, NAME_RE)), 160), status: clip(str(est), 40),
     closed: CLOSED_IDS.has(sid) || CLOSED_RE.test(fold(str(est))) || done === true || done === 1 || /^(si|true)$/.test(fold(str(done))),
     assignee: who[0]?.name ?? '', assignee_id: aid || who[0]?.id || '',
-    due: toolDate(pick(t, /^(fecha_?fin|fecha_?limite|vencimiento|due(_?date)?|fecha_?(de_?)?entrega|end_?date)$/)) ?? null,
+    due: toolDate(pick(t, /^(fecha_?fin|fecha_?limite|vencimiento|due(_?date)?|fecha_?(de_?)?entrega|end_?date|fecha_?(de_?)?cierre)$/)) ?? null,
   };
 }
 
@@ -274,12 +319,22 @@ export function tasksOf(obj) {
   return out;
 }
 
-/** Una vela del listado (listar_horizontes). */
+const OWNER_RE = /^(asignado_?a|asignado|responsable|propietario|owner)$/;
+const PART_RE = /^(comercial|arquitecto|preventa|participantes|miembros|equipo|colaboradores|implicados)$/;
+/** Todos los valores no vacíos de los campos cuyo nombre encaja. */
+function pickAll(o, re) {
+  return Object.entries(o ?? {}).filter(([k, v]) => re.test(fold(k)) && v != null && v !== '').map(([, v]) => v);
+}
+
+/**
+ * Una vela de listar_horizontes. Forma real: { id, asunto, etapa, asignado_a, comercial, arquitecto, avistador, organizacion, … }.
+ * La lleva asignado_a; participan comercial y arquitecto. El avistador (quien la vio) no cuenta como carga.
+ */
 export function horizonOf(raw) {
   const stage = clip(str(pick(raw, /^(etapa|stage|estado|fase)$/)), 40);
   return {
     id: idOf(pick(raw, /^(id|horizonte_?id)$/)), name: clip(str(pick(raw, NAME_RE)), 160), client: clip(str(pick(raw, CLIENT_RE)), 120),
-    stage, closed: TERMINAL_STAGE.test(fold(stage)), owner: peopleIn(pick(raw, LEAD_RE)), members: peopleIn(pick(raw, MEMBERS_RE)),
+    stage, closed: TERMINAL_STAGE.test(fold(stage)), owner: peopleIn(pick(raw, OWNER_RE)), members: pickAll(raw, PART_RE).flatMap((v) => peopleIn(v)),
     link: https(pick(raw, /^(url|enlace|link|web_?url)$/)),
   };
 }
@@ -371,10 +426,10 @@ const PRIO_ORDER = { urgente: 0, alta: 1, media: 2, '': 3, baja: 4 };
 
 /**
  * La carga de cada persona a partir de lo leído (sin llamar a nada): se recalcula en cada consulta, así que enlazar a una
- * persona o cambiar los umbrales se ve al momento. sources: { tickets, projects, horizons } (con sus items), tasks: Map
- * proyecto → tareas, priorities: Map incidencia → prioridad (de ver_ticket).
+ * persona o cambiar los umbrales se ve al momento. sources: { tickets, projects, horizons } (con sus items); tasks: Map
+ * proyecto → { tasks } de ver_proyecto (de qué proyecto es cada tarea; y las tareas mismas si buscar_tickets no dice el tipo).
  */
-export function computeLoad({ people, sources = {}, tasks = new Map(), priorities = new Map(), settings = DEFAULT_SETTINGS, links = {}, now = Date.now() }) {
+export function computeLoad({ people, sources = {}, tasks = new Map(), settings = DEFAULT_SETTINGS, links = {}, now = Date.now() }) {
   const resolve = makeResolver(people);
   const active = people.filter((p) => p.active !== false);
   const per = new Map(active.map((p) => [p.id, {
@@ -384,12 +439,24 @@ export function computeLoad({ people, sources = {}, tasks = new Map(), prioritie
   const today = startOf(now);
   const totals = { tickets_open: 0, urgent: 0, high: 0, unassigned: 0, new_today: 0, created_known: 0, priority_known: 0, projects_active: 0, tasks_open: 0, horizons_open: 0 };
   const states = new Map();
+  // buscar_tickets trae también proyectos, tareas de proyecto y velas (tipo_actuacion). Si lo dice, las tareas salen de ahí.
+  const items = sources.tickets?.items ?? [];
+  const typed = items.some((t) => t.kind != null);
+  const projectItems = sources.projects?.items ?? null;
+  const projectIds = new Set((projectItems ?? []).map((p) => String(p.id)));
+  const taskTickets = [];
 
-  for (const t of sources.tickets?.items ?? []) {
+  for (const t of items) {
     if (t.closed) continue;
-    const prio = t.priority || priorities.get(String(t.ref)) || '';
+    if (t.kind === 'horizon') continue; // las velas se cuentan con listar_horizontes
+    if (t.kind === 'project') {
+      // Un proyecto (está en listar_proyectos) o una tarea de proyecto. Sin el listado de proyectos no se distinguen.
+      if (projectItems && !projectIds.has(String(t.ref))) taskTickets.push(t);
+      continue;
+    }
+    const prio = t.priority || '';
     totals.tickets_open += 1;
-    if (prio) totals.priority_known += 1;
+    if (t.priority_listed || prio) totals.priority_known += 1;
     if (prio === 'urgente') totals.urgent += 1;
     if (prio === 'alta') totals.high += 1;
     if (t.created != null) { totals.created_known += 1; if (t.created >= today) totals.new_today += 1; }
@@ -405,33 +472,44 @@ export function computeLoad({ people, sources = {}, tasks = new Map(), prioritie
   }
 
   let projectsRead = 0;
-  for (const p of sources.projects?.items ?? []) {
+  const join = (pid, proj, role) => {
+    const box = pid && per.get(pid);
+    if (!box) return null;
+    const cur = box.projects.get(proj.id);
+    if (!cur || (role === 'responsable' && cur.role !== 'responsable')) box.projects.set(proj.id, { ...proj, role, tasks_open: cur?.tasks_open ?? 0 });
+    return box;
+  };
+  const addTask = (t, proj, due) => {
+    totals.tasks_open += 1;
+    if (!t.assignee && !t.assignee_id) return;
+    const pid = resolve(t.assignee, t.assignee_id);
+    const box = pid && per.get(pid);
+    if (!box) return;
+    box.tasks.push({ id: t.id, title: t.title, project_id: proj?.id ?? '', project: proj?.name ?? '', client: t.client || proj?.client || '', status: t.status, due: due ?? null,
+      link: linkOf(links, 'task', t.id, '') || proj?.link || '' });
+    if (proj) { join(pid, proj, 'miembro'); box.projects.get(proj.id).tasks_open += 1; }
+  };
+  const taskProject = new Map(); // tarea → { proj, due } (de ver_proyecto)
+  for (const p of projectItems ?? []) {
     if (p.closed) continue;
     totals.projects_active += 1;
     const proj = { id: p.id, name: p.name, client: p.client, status: p.status, progress: p.progress, link: linkOf(links, 'project', p.id, p.link) };
-    const join = (pid, role) => {
-      const box = pid && per.get(pid);
-      if (!box) return;
-      const cur = box.projects.get(p.id);
-      if (!cur || (role === 'responsable' && cur.role !== 'responsable')) box.projects.set(p.id, { ...proj, role, tasks_open: cur?.tasks_open ?? 0 });
-    };
-    for (const x of p.lead) join(resolve(x.name, x.id), 'responsable');
-    for (const x of p.members) join(resolve(x.name, x.id), 'miembro');
+    for (const x of p.lead) join(resolve(x.name, x.id), proj, 'responsable');
+    for (const x of p.members) join(resolve(x.name, x.id), proj, 'miembro');
     const list = tasks.get(String(p.id));
     if (!list) continue;
     projectsRead += 1;
+    for (const x of list.lead ?? []) join(resolve(x.name, x.id), proj, 'responsable');
     for (const t of list.tasks ?? []) {
-      if (t.closed) continue;
-      totals.tasks_open += 1;
-      if (!t.assignee && !t.assignee_id) continue;
-      const pid = resolve(t.assignee, t.assignee_id);
-      const box = pid && per.get(pid);
-      if (!box) continue;
-      box.tasks.push({ id: t.id, title: t.title, project_id: p.id, project: p.name, client: p.client, status: t.status, due: t.due, link: linkOf(links, 'task', t.id, '') || proj.link });
-      join(pid, 'miembro');
-      box.projects.get(p.id).tasks_open += 1;
+      if (typed) { taskProject.set(String(t.id), { proj, due: t.due }); continue; }
+      // buscar_tickets no dice el tipo: las tareas salen de ver_proyecto (lo último leído de cada proyecto).
+      if (!t.closed) addTask(t, proj, t.due);
     }
-    for (const x of list.lead ?? []) join(resolve(x.name, x.id), 'responsable');
+  }
+  // Las tareas abiertas de buscar_tickets (estado y técnico al día); su proyecto, de ver_proyecto si ya se leyó.
+  for (const t of taskTickets) {
+    const m = taskProject.get(String(t.ref));
+    addTask({ id: t.ref, title: t.title, client: t.client, status: t.status, assignee: t.assignee, assignee_id: t.assignee_id }, m?.proj ?? null, m?.due);
   }
 
   for (const v of sources.horizons?.items ?? []) {
@@ -518,7 +596,12 @@ function reader(db, caller, cap) {
       const connector = db.prepare('SELECT * FROM connectors WHERE id = ?').get(target.connector_id);
       const r = await caller({ connector, tool, args, read: READ, purpose: PURPOSE });
       if (!r?.ok) throw new Error(`Gestión no ha respondido bien a «${tool}»: ${clip(r?.output, 160) || 'sin respuesta'}`);
-      return jsonOf(r.output);
+      // Una respuesta recortada o ilegible no es «cero»: mejor fallar (y quedarse con lo anterior) que contar de menos.
+      const out = String(r.output ?? '');
+      if (/\[\.\.\.recortado/.test(out)) throw new Error(`La respuesta de Gestión a «${tool}» llegó recortada`);
+      const data = jsonOf(out);
+      if (data == null && out.trim()) throw new Error(`No se ha entendido la respuesta de Gestión a «${tool}»: ${clip(out, 120)}`);
+      return data;
     },
   };
 }
@@ -623,7 +706,8 @@ export async function runPass(db, { caller, now = Date.now(), force = false } = 
     } catch (e) { fail('Velas', e); if (!(e instanceof CapError) && src.horizons) src.horizons = { ...src.horizons, error: clip(e.message, 200) }; }
   }
 
-  // 5. Tareas de los proyectos que cambiaron (ver_proyecto), como mucho PROJECTS_PER_PASS.
+  // 5. De qué proyecto es cada tarea (ver_proyecto): los no leídos, los que cambian su número de tareas o a las 24 h.
+  //    Como mucho PROJECTS_PER_PASS; los demás, con lo último leído.
   let projectsRead = 0;
   if (src.projects?.items && io.has('ver_proyecto')) {
     const ids = new Set(src.projects.items.map((p) => String(p.id)));
@@ -643,29 +727,7 @@ export async function runPass(db, { caller, now = Date.now(), force = false } = 
         projectsRead += 1;
       } catch (e) { fail(`Proyecto ${p.id}`, e); }
     }
-    if (due.length > projectsRead && !notes.some((n) => /proyectos por leer/.test(n))) notes.push(`${due.length - projectsRead} proyectos por leer en detalle en las próximas pasadas`);
-  }
-
-  // 6. Prioridad de las incidencias (ver_ticket), solo si el listado no la trae.
-  let ticketsRead = 0;
-  const openRefs = new Set((src.tickets?.items ?? []).map((t) => String(t.ref)));
-  for (const r of db.prepare('SELECT ticket_ref FROM team_load_tickets').all()) if (!openRefs.has(r.ticket_ref)) db.prepare('DELETE FROM team_load_tickets WHERE ticket_ref = ?').run(r.ticket_ref);
-  const listed = (src.tickets?.items ?? []).some((t) => t.priority_listed);
-  if (settings.priority_detail && !listed && src.tickets?.items?.length && io.has('ver_ticket')) {
-    const cache = new Map(db.prepare('SELECT ticket_ref, read_at FROM team_load_tickets').all().map((r) => [r.ticket_ref, r.read_at]));
-    // Primero las asignadas (cuentan en la carga de alguien), después las que llevan más sin leerse.
-    const due = src.tickets.items.filter((t) => { const at = cache.get(String(t.ref)); return at == null || now - at > PRIORITY_MAX_AGE_MS; })
-      .sort((a, b) => (cache.has(String(a.ref)) ? 1 : 0) - (cache.has(String(b.ref)) ? 1 : 0) || Number(!!b.assignee) - Number(!!a.assignee) || (cache.get(String(a.ref)) ?? 0) - (cache.get(String(b.ref)) ?? 0));
-    for (const t of due.slice(0, TICKETS_PER_PASS)) {
-      if (capped || io.left() < 1) break;
-      try {
-        const obj = await io.read('ver_ticket', { id: Number(t.ref) });
-        const o = obj && typeof obj === 'object' && !Array.isArray(obj) ? obj.ticket ?? obj.incidencia ?? obj : {};
-        db.prepare(`INSERT INTO team_load_tickets (ticket_ref, priority, read_at) VALUES (?, ?, ?)
-                    ON CONFLICT (ticket_ref) DO UPDATE SET priority = excluded.priority, read_at = excluded.read_at`).run(String(t.ref), priorityOf(pick(o, PRIO_KEYS)), now);
-        ticketsRead += 1;
-      } catch (e) { if (e instanceof CapError) break; fail(`Incidencia ${t.ref}`, e); }
-    }
+    if (due.length > projectsRead && !notes.some((n) => /proyectos por leer/.test(n))) notes.push(`${due.length - projectsRead} proyectos por leer en las próximas pasadas`);
   }
 
   if (capped) notes.push('Tope de lecturas de esta pasada: lo que falta se lee en la siguiente.');
@@ -675,7 +737,7 @@ export async function runPass(db, { caller, now = Date.now(), force = false } = 
     refreshed_at: fresh ? now : st.refreshed_at ?? null, day_reads: dayReads + io.reads, last_reads: io.reads,
     states: JSON.stringify(states), states_at: statesAt,
   });
-  return { status, reads: io.reads, projects_read: projectsRead, tickets_read: ticketsRead, notes };
+  return { status, reads: io.reads, projects_read: projectsRead, notes };
 }
 
 const callerOf = (db, deps) => deps.caller ?? connectorCaller({ db, vault: deps.vault ?? null, runtime: deps.runtime ?? null, env: deps.env ?? process.env });
@@ -747,9 +809,8 @@ function view(db, { now = Date.now() } = {}) {
   const settings = getLoadSettings(db);
   const src = json(st.data, {});
   const tasks = new Map(db.prepare('SELECT project_id, data FROM team_load_projects').all().map((r) => [r.project_id, json(r.data, {})]));
-  const priorities = new Map(db.prepare("SELECT ticket_ref, priority FROM team_load_tickets WHERE priority <> ''").all().map((r) => [r.ticket_ref, r.priority]));
   const people = listPeople(db);
-  const load = computeLoad({ people, sources: src, tasks, priorities, settings, links: linkTemplates(db), now });
+  const load = computeLoad({ people, sources: src, tasks, settings, links: linkTemplates(db), now });
   return { st, settings, src, load };
 }
 
