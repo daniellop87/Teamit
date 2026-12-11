@@ -43,6 +43,16 @@
 
   /* ================================================================ acciones */
 
+  /**
+   * Manejadores de las acciones «client» que viven en otras pantallas (Personas, «Te esperan», la Bandeja…):
+   * V.registerClient('team_person', (args, rc, action) => …). Reciben los argumentos ya validados.
+   */
+  const CLIENTS = {};
+  V.CLIENTS = CLIENTS;
+  V.registerClient = function (name, fn) {
+    if (!/^[a-z][a-z0-9_]{1,39}$/.test(name) || typeof fn !== 'function') throw new Error('manejador no válido: ' + name);
+    CLIENTS[name] = fn;
+  };
   const ITEM_ROUTE = { ticket: 'tablero', aviso: 'bandeja', recordatorio: 'recordatorios', conversacion: 'conversacion', artefacto: 'artefactos' };
   /** Resuelve {"$field"} y {"$row"} y vuelve a validar los argumentos con el esquema de la acción. */
   function resolveArgs(a, rc, scope) {
@@ -62,11 +72,14 @@
     const chk = resolveArgs(a, rc, scope);
     if (!chk.ok) { rc.toast('Falta información: ' + chk.issues.join(', '), { kind: 'bad' }); return false; }
     const args = chk.args;
-    if (def.writes) {
+    // selfConfirm: la acción abre ella misma la confirmación de su pantalla (p. ej. «Te esperan»: el cambio exacto y el
+    // código del servidor). Solo vale si hay quien la abra (un manejador registrado); si no, la confirmación de siempre.
+    const own = def.writes && def.selfConfirm && def.run === 'client' && typeof CLIENTS[def.client] === 'function' && !rc.demo;
+    if (def.writes && !own) {
       const ok = await rc.confirm(V.confirmText(def, args), { title: a.label || def.label, ok: a.label || def.label });
       if (!ok) return false;
     }
-    if (rc.demo && (def.run === 'api' || ['save', 'pin', 'chat', 'navigate', 'item', 'link'].includes(def.client))) {
+    if (rc.demo && (def.run === 'api' || ['save', 'pin', 'chat', 'navigate', 'item', 'link'].includes(def.client) || CLIENTS[def.client])) {
       rc.toast('Es un ejemplo: en una vista de verdad, aquí se haría «' + (a.label || def.label) + '»', { kind: 'ok' });
       return true;
     }
@@ -99,7 +112,10 @@
           rc.toast(def.client === 'pin' ? 'Fijada en Mis artefactos' : 'Guardada en Mis artefactos', { kind: 'ok' });
           return true;
         }
-        default: return false;
+        default:
+          // Las acciones de otras pantallas (V.registerClient): navegan o abren su propia confirmación; nunca escriben solas.
+          if (typeof CLIENTS[def.client] === 'function') return (await CLIENTS[def.client](args, rc, a)) !== false;
+          return false;
       }
     } catch (e) {
       rc.toast((e && e.message) || 'No se ha podido hacer', { kind: 'bad' });

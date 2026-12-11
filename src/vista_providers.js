@@ -19,6 +19,8 @@ import { listItems } from './watch.js';
 import { listReminders } from './reminders.js';
 import { weekView, dayView } from './timetrack.js';
 import { learningView } from './aprendizaje.js';
+import { getTeamLoad, personLoad } from './team_load.js';
+import { pendientesView } from './pendientes.js';
 
 export class VistaDataError extends Error { constructor(message, status = 400) { super(message); this.status = status; } }
 
@@ -88,13 +90,23 @@ export function shapeFor(type, r) {
 /* ---------------------------------------------------------------- los de Teamit */
 
 registerProvider('avisos', {
-  desc: 'Tus avisos de la Bandeja (status new|accepted|dismissed|resolved)',
-  params: { status: 'enum:new|accepted|dismissed|resolved', limit: 'int:1:100' },
-  fields: ['title', 'sub', 'date', 'tone', 'gravedad'],
-  fetch: (db, user, p) => {
-    const items = listItems(db, user, { status: p.status || null, limit: p.limit || 30 });
-    const rows = items.map((i) => ({ id: i.id, title: i.title, sub: i.watch_name || '', meta: '', date: iso(i.created_at), tone: TONE_OF_SEVERITY[i.severity] || 'neutral', badge: i.severity === 'urgent' ? 'Urgente' : '', aviso: i.title, origen: i.watch_name || '', gravedad: { urgent: 'Urgente', normal: 'Normal', info: 'Info' }[i.severity] || i.severity, fecha: isoDay(i.created_at), link: '#/bandeja' }));
-    return { rows, value: rows.length, items: countBy(items, 'severity', { urgent: 'Urgentes', normal: 'Normales', info: 'Informativos' }), columns: [{ key: 'aviso', label: 'Aviso' }, { key: 'origen', label: 'De' }, { key: 'gravedad', label: 'Gravedad', type: 'status' }, { key: 'fecha', label: 'Fecha', type: 'date' }] };
+  desc: 'Tus avisos de la Bandeja (status new|accepted|dismissed|resolved; scope mine = lo tuyo, team = del equipo; severity urgent|normal|info). Con status new no salen los pospuestos',
+  params: { status: 'enum:new|accepted|dismissed|resolved', scope: 'enum:mine|team', severity: 'enum:urgent|normal|info', limit: 'int:1:100' },
+  fields: ['title', 'sub', 'date', 'tone', 'gravedad', 'scope'],
+  fetch: (db, user, p, { now }) => {
+    let items = listItems(db, user, { status: p.status || null, limit: 300 });
+    // Pendiente = nuevo y no pospuesto (lo pospuesto no cuenta hasta que vuelve, como en la Bandeja).
+    if (p.status === 'new') items = items.filter((i) => !(i.snoozed_until && i.snoozed_until > now));
+    if (p.scope) items = items.filter((i) => i.scope === p.scope);
+    if (p.severity) items = items.filter((i) => i.severity === p.severity);
+    items = items.slice(0, p.limit || 30);
+    const rows = items.map((i) => ({ id: i.id, title: i.title, sub: i.watch_name || '', meta: i.scope === 'team' ? 'Del equipo' : '', date: iso(i.created_at), tone: TONE_OF_SEVERITY[i.severity] || 'neutral', badge: i.severity === 'urgent' ? 'Urgente' : '', aviso: i.title, origen: i.watch_name || '', gravedad: { urgent: 'Urgente', normal: 'Normal', info: 'Info' }[i.severity] || i.severity, scope: i.scope === 'team' ? 'Del equipo' : 'Tuyo', fecha: isoDay(i.created_at), link: '#/bandeja/aviso/' + encodeURIComponent(i.id) }));
+    const mine = items.filter((i) => i.scope !== 'team');
+    return {
+      rows, value: rows.length, items: countBy(items, 'severity', { urgent: 'Urgentes', normal: 'Normales', info: 'Informativos' }),
+      stats: [{ label: 'Tuyos', value: mine.length }, { label: 'Urgentes tuyos', value: mine.filter((i) => i.severity === 'urgent').length, tone: mine.some((i) => i.severity === 'urgent') ? 'danger' : 'ok' }, { label: 'Del equipo', value: items.length - mine.length }],
+      columns: [{ key: 'aviso', label: 'Aviso' }, { key: 'origen', label: 'De' }, { key: 'gravedad', label: 'Gravedad', type: 'status' }, { key: 'scope', label: 'De quién' }, { key: 'fecha', label: 'Fecha', type: 'date' }],
+    };
   },
 });
 
@@ -203,6 +215,85 @@ registerProvider('voz', {
       stats: [{ label: 'Peticiones', value: rows.reduce((s, r) => s + r.req, 0) }, { label: 'Caracteres hablados', value: rows.filter((r) => r.kind === 'tts').reduce((s, r) => s + r.chars, 0) }, { label: 'Minutos escuchados', value: Math.round(rows.filter((r) => r.kind === 'stt').reduce((s, r) => s + r.ms, 0) / 600) / 100 }],
       rows: days.map((d) => ({ title: d, dia: d, peticiones: val(d, 'stt', 'req') + val(d, 'tts', 'req'), caracteres: val(d, 'tts', 'chars') })),
       columns: [{ key: 'dia', label: 'Día', type: 'date' }, { key: 'peticiones', label: 'Peticiones', type: 'num' }, { key: 'caracteres', label: 'Caracteres', type: 'num' }],
+    };
+  },
+});
+
+/* ---------------------------------------------------------------- la carga del equipo y «Te esperan en Gestión» */
+
+const LEVEL_TONE = { saturada: 'danger', alta: 'warn', media: 'info', baja: 'ok' };
+// Mismos permisos que /api/team/load: el resumen lo ve cualquiera con sesión; el detalle de una persona, como su ficha
+// en Personas (las inactivas, solo administradores). Solo lee lo que el servidor ya trajo de Gestión: no lee Gestión.
+registerProvider('team_load', {
+  desc: 'Carga del equipo en Gestión (lo que vio la última lectura): cada persona con su nivel (Baja, Media, Alta, Saturada), sus incidencias, proyectos, tareas y velas y el porqué; totales (abiertas, urgentes, sin asignar). Para «¿cómo está el equipo?»: chart.bar (puntos por persona) o table; person = id de una persona para su detalle',
+  params: { person: 'id', level: 'enum:saturada|alta|media|baja', limit: 'int:1:60' },
+  fields: ['persona', 'nivel', 'incidencias', 'urgentes', 'proyectos', 'tareas', 'velas', 'porque'],
+  fetch: (db, user, p, { now }) => {
+    if (p.person) {
+      let d;
+      try { d = personLoad(db, p.person, { admin: user.role === 'admin', now }); } catch (err) { throw new VistaDataError(err.message || 'Persona no encontrada', err.status || 404); }
+      const rows = (d.tickets || []).slice(0, p.limit || 30).map((t) => ({ id: String(t.ref ?? ''), title: (t.ref ? '#' + t.ref + ' ' : '') + (t.title || 'Sin asunto'), sub: [t.client, t.status].filter(Boolean).join(' · '), meta: t.priority || '', tone: t.priority === 'urgente' ? 'danger' : t.priority === 'alta' ? 'warn' : 'neutral', link: /^https:\/\//.test(t.link || '') ? t.link : '' }));
+      const c = d.counts || {};
+      return { rows, value: c.tickets || 0, stats: [{ label: 'Incidencias', value: c.tickets || 0 }, { label: 'Urgentes', value: c.urgent || 0, tone: c.urgent ? 'danger' : 'ok' }, { label: 'Proyectos', value: c.projects || 0 }, { label: 'Tareas', value: c.tasks || 0 }, { label: 'Velas', value: c.horizons || 0 }] };
+    }
+    const d = getTeamLoad(db, { now });
+    const t = d.totals || {};
+    let people = (d.people || []).filter((x) => x.linked && x.level);
+    if (p.level) people = people.filter((x) => x.level === p.level);
+    people = people.slice(0, p.limit || 20);
+    const rows = people.map((x) => ({
+      id: x.person_id, title: x.name, sub: x.why || '', meta: x.level_label || '', tone: LEVEL_TONE[x.level] || 'neutral', badge: x.level === 'saturada' ? 'Saturada' : '', link: '#/personas/' + encodeURIComponent(x.person_id),
+      persona: x.name, nivel: x.level_label || '', incidencias: x.counts.tickets, urgentes: x.counts.urgent || 0, proyectos: x.counts.projects, tareas: x.counts.tasks, velas: x.counts.horizons, porque: x.why || '',
+    }));
+    const sat = (d.people || []).filter((x) => x.level === 'saturada').length;
+    const high = (d.people || []).filter((x) => x.level === 'alta').length;
+    return {
+      rows, value: t.tickets_open ?? 0,
+      items: people.map((x) => ({ label: x.name, value: Math.round((x.score || 0) * 10) / 10 })),
+      categories: people.map((x) => x.name), series: [{ name: 'Incidencias', values: people.map((x) => x.counts.tickets) }, { name: 'Tareas', values: people.map((x) => x.counts.tasks) }, { name: 'Velas', values: people.map((x) => x.counts.horizons) }],
+      stats: [
+        { label: 'Incidencias abiertas', value: t.tickets_open ?? 0 },
+        { label: 'Urgentes', value: t.urgent ?? '—', tone: t.urgent ? 'danger' : 'ok' },
+        { label: 'Sin asignar', value: t.unassigned ?? 0, tone: t.unassigned ? 'warn' : 'ok' },
+        { label: 'Saturadas', value: sat, tone: sat ? 'danger' : 'ok' },
+        { label: 'Carga alta', value: high, tone: high ? 'warn' : 'ok' },
+      ],
+      columns: [{ key: 'persona', label: 'Persona' }, { key: 'nivel', label: 'Nivel', type: 'status' }, { key: 'incidencias', label: 'Incidencias', type: 'num' }, { key: 'urgentes', label: 'Urgentes', type: 'num' }, { key: 'tareas', label: 'Tareas', type: 'num' }, { key: 'velas', label: 'Velas', type: 'num' }],
+    };
+  },
+});
+
+const ownUser = (db, user) => (user?.id ? user : { ...user, id: db.prepare('SELECT id FROM users WHERE username = ?').get(String(user?.username ?? ''))?.id });
+// «Te esperan en Gestión»: como su API, solo administradores (usa el conector de la empresa con su cuenta) y cada cual
+// SOLO lo suyo (filtra por user_id). Solo lee lo ya sincronizado: no lee Gestión ni prepara nada.
+registerProvider('gestion_pendientes', {
+  desc: 'Lo tuyo en «Te esperan en Gestión» (solo lo tuyo): cada cosa con su categoría, la propuesta del equipo y su estado; turn mine = te toca. Para abrir uno: pendientes.open; para hacerlo: pendientes.do (abre la confirmación)',
+  permission: 'admin',
+  params: { turn: 'enum:mine|other', category: 'key', limit: 'int:1:60' },
+  fields: ['title', 'categoria', 'propuesta', 'estado', 'urgente'],
+  fetch: (db, user, p, { now }) => {
+    const me = ownUser(db, user);
+    if (!me.id) return { rows: [], value: 0 };
+    const v = pendientesView(db, me, { now });
+    const PREP = { pending: 'Sin preparar', running: 'Preparando', ready: 'Propuesta lista', failed: 'No se pudo preparar', skipped: 'Lo decides tú' };
+    let items = v.groups.flatMap((g) => g.items).filter((i) => i.status === 'open' || i.status === 'manual');
+    if (p.turn) items = items.filter((i) => i.turn === p.turn);
+    if (p.category) items = items.filter((i) => i.category === p.category);
+    const all = items;
+    items = items.slice(0, p.limit || 20);
+    const rows = items.map((i) => {
+      const prop = i.proposal && i.proposal.valid ? (i.proposal.summary[0] || i.proposal.recommendation || i.proposal.option_label || '') : '';
+      const estado = i.status === 'manual' ? 'Lo haces tú' : i.turn === 'other' ? 'De otra persona' : PREP[i.prep_status] || i.prep_status;
+      return {
+        id: i.id, title: i.title || (i.ref_id ? '#' + i.ref_id : i.category_label), sub: [i.category_label, i.client].filter(Boolean).join(' · '), meta: estado, tone: i.urgent ? 'danger' : i.prep_status === 'ready' ? 'ok' : 'neutral', badge: i.urgent ? 'Urgente' : '',
+        link: '#/te-esperan/' + encodeURIComponent(i.id), categoria: i.category_label, propuesta: String(prop).slice(0, 200), estado, urgente: i.urgent ? 'Sí' : '', ref: i.ref_id ? '#' + i.ref_id : '',
+      };
+    });
+    return {
+      rows, value: v.totals.mine,
+      items: countBy(all, 'category_label'),
+      stats: [{ label: 'Te toca', value: v.totals.mine }, { label: 'Urgentes', value: v.totals.urgent, tone: v.totals.urgent ? 'danger' : 'ok' }, { label: 'Lo haces tú', value: v.totals.manual }, { label: 'De otras personas', value: v.totals.other }],
+      columns: [{ key: 'title', label: 'Qué' }, { key: 'categoria', label: 'Categoría' }, { key: 'propuesta', label: 'Propuesta' }, { key: 'estado', label: 'Estado', type: 'status' }],
     };
   },
 });

@@ -43,20 +43,25 @@ export function composePromptLines(db, ctx) {
 /**
  * Compone una vista. { spec, source: 'modelo'|'cache'|'reserva', cost_usd, issues, why? }. Nunca devuelve una vista sin
  * validar. Lanza VistaError solo si la petición está mal (sin intención).
+ *   guide:    líneas de encargo propias de una pantalla (Hoy, la Bandeja), antes del catálogo.
+ *   fallback: (why) → la vista de reserva de esa pantalla (sin modelo); si no, la genérica. Siempre se valida.
+ *   force:    no usar lo guardado («Recomponer»); el cupo del día y el tope siguen valiendo.
  */
-export async function composeVista(db, runtime, user, { intent, context = null } = {}, { env = process.env, now = Date.now() } = {}) {
+export async function composeVista(db, runtime, user, { intent, context = null, guide = null, fallback: ownFallback = null } = {}, { env = process.env, now = Date.now(), force = false } = {}) {
   const want = V.util.cleanText(intent, 300);
   if (!want) throw new VistaError('Dime qué quieres ver');
   const ctx = vistaCtxFor(db, user);
   const hash = situationHash(want, context);
   const cached = db.prepare('SELECT spec, created_at FROM vista_cache WHERE user_id = ? AND hash = ?').get(user.id, hash);
-  if (cached && now - cached.created_at < VISTA_CACHE_MS) {
+  if (!force && cached && now - cached.created_at < VISTA_CACHE_MS) {
     let spec = null;
     try { spec = V.validateVista(JSON.parse(cached.spec), ctx).spec; } catch { spec = null; }
     if (spec) { log(db, user, { intent: want, source: 'cache', now }); return { spec, source: 'cache', cost_usd: 0, issues: [] }; }
   }
   const fallback = (why) => {
-    const spec = fallbackVista(want, context, ctx);
+    let spec = null;
+    if (typeof ownFallback === 'function') { try { spec = V.validateVista(ownFallback(why), ctx).spec; } catch { spec = null; } }
+    if (!spec) spec = fallbackVista(want, context, ctx);
     log(db, user, { intent: want, source: 'reserva', now });
     return { spec, source: 'reserva', cost_usd: 0, issues: [], why };
   };
@@ -67,6 +72,7 @@ export async function composeVista(db, runtime, user, { intent, context = null }
   const tag = `datos_${randomUUID().slice(0, 8)}`;
   const text = [
     ...composePromptLines(db, ctx),
+    ...(Array.isArray(guide) && guide.length ? ['', ...guide] : []),
     '',
     getPrompt(db, 'vista.compose.datos', { etiqueta: tag }),
     `Lo que quiere ver: ${want}`,
@@ -134,7 +140,9 @@ function pushArray(blocks, title, arr) {
 
 // Solo cuando ayuda ver algo: comparar, evolución, reparto, planificación, un esquema, un informe…
 const VISUAL = /(^|[^a-záéíóúüñ])(gr[aá]fic|tabla|comp[aá]r|evoluci[oó]n|tendencia|reparto|distribuci[oó]n|diagrama|esquema|organigrama|topolog[ií]a|mapa de|cronograma|planificaci[oó]n|gantt|calendario|informe|dashboard|cuadro de mando|kpi|cifras|estad[ií]stic|visualmente|ens[eé][ñn]a|mu[eé]stra|dib[uú]ja|checklist|lista de comprobaci|paso a paso)/i;
-export const wantsVista = (message) => VISUAL.test(String(message || ''));
+// Y lo que se cuenta mejor con la carga del equipo o con lo que te espera (cifras, reparto y botones para seguir).
+const STATUS = /(c[oó]mo (est[aá]|va|anda)n? (el |mi )?equipo|carga (del|de mi) equipo|qui[eé]n (est[aá]|va) (saturad|a tope|libre|desbordad|con m[aá]s)|qui[eé]n tiene m[aá]s|te esperan en gesti[oó]n|qu[eé] me (espera|toca) en gesti[oó]n|incidencias sin asignar)/i;
+export const wantsVista = (message) => VISUAL.test(String(message || '')) || STATUS.test(String(message || ''));
 
 /** Lo que se añade al prompt del chat SOLO cuando la pregunta pide algo visual. */
 export function vistaChatLines(db, { message = '', user = null } = {}) {

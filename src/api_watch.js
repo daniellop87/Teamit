@@ -116,6 +116,25 @@ export async function watchApi({ db, runtime, vault, settings, worker = null, re
       send(200, await actOnItem(db, sub, user, body, { access, worker, ask, caller: caller ?? connectorCaller({ db, vault, runtime, env }) }));
       return true;
     }
+    // En lote (lo que ofrece el resumen de la Bandeja): { action: snooze|dismiss, ids, until? }. Es el mismo posponer o
+    // descartar de uno en uno, con sus comprobaciones (cada aviso, solo si es tuyo y sigue pendiente). Como mucho 50.
+    if (id === 'items' && sub === 'batch' && !subId && req.method === 'POST') {
+      const b = await h.readJson(req);
+      const action = String(b?.action ?? '');
+      if (!['snooze', 'dismiss'].includes(action)) throw new h.HttpError(400, 'Acción no válida (snooze o dismiss)');
+      const ids = [...new Set((Array.isArray(b?.ids) ? b.ids : []).map((x) => String(x ?? '')).filter(Boolean))];
+      if (!ids.length) throw new h.HttpError(400, 'Faltan los avisos');
+      if (ids.length > 50) throw new h.HttpError(400, 'Como mucho 50 avisos de una vez');
+      if (action === 'snooze' && b?.until == null) throw new h.HttpError(400, 'Falta hasta cuándo');
+      const done = [], failed = [];
+      for (const x of ids) {
+        try { action === 'snooze' ? snoozeItem(db, x, user, b.until) : dismissItem(db, x, user); done.push(x); }
+        catch (err) { failed.push({ id: x, error: err.message }); }
+      }
+      if (!done.length) throw new h.HttpError(failed.some((f) => /No encontrado|no existe/i.test(f.error)) ? 404 : 409, failed[0]?.error || 'No se ha podido');
+      send(200, { action, done: done.length, failed });
+      return true;
+    }
     if (id === 'items' && sub && subId === 'snooze' && req.method === 'POST') {
       const b = await h.readJson(req);
       send(200, snoozeItem(db, sub, user, b.until ?? null));

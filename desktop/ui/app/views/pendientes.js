@@ -1,6 +1,38 @@
 // «Te esperan en Gestión»: lo que espera tu decisión en gestion.bandit.solutions/pendientes, con la solución que ha
 // preparado el equipo. Tú solo revisas y confirmas: «Hacer esto» enseña el cambio exacto y no hace nada sin tu «sí».
 // A la izquierda, por categorías (como en Gestión); a la derecha, la propuesta del elemento elegido.
+// «Hacer esto»: la confirmación con el cambio exacto y el código de confirmación del servidor (token). Es la ÚNICA forma
+// de hacer una propuesta en Gestión: la usan esta pantalla y las vistas (acción pendientes.do). Sin el «sí» de esta
+// ventana no se llama a nada; el servidor además comprueba que el código es el del cambio enseñado.
+TM.pendientes = {
+  async confirmDo(id) {
+    const { h, ui, api } = TM;
+    const pv = await api('pendientes/items/' + encodeURIComponent(id) + '/do', { method: 'POST', body: {} });
+    const r = await TM.modal({
+      title: pv.question || '¿Lo hago en Gestión con tu cuenta?',
+      sub: 'Se hará con tu cuenta de Gestión y quedará a tu nombre.',
+      body: h('div', { class: 'col', style: 'gap:10px' },
+        h('div', { class: 'pe-change' }, ...pv.lines.map((l) => h('div', { class: 'selectable' }, l))),
+        pv.irreversible ? ui.notice('No se puede deshacer.', 'bad', { icon: 'lock' }) : null,
+        ...(pv.warnings || []).map((w) => ui.notice(w, 'warn', { icon: 'flag' })),
+        !pv.available ? ui.notice(pv.missing || 'Gestión no está disponible.', 'warn') : null,
+        h('div', { class: 'muted small' }, 'Conector: ' + pv.connector + ' · herramienta ', h('span', { class: 'mono' }, pv.tool))),
+      actions: [{ label: pv.irreversible ? 'Sí, hacerlo (no se puede deshacer)' : 'Sí, hacerlo', primary: !pv.irreversible, danger: !!pv.irreversible, run: async () => {
+        if (!pv.available) throw new Error(pv.missing || 'Gestión no está disponible');
+        const out = await api('pendientes/items/' + encodeURIComponent(id) + '/do', { method: 'POST', body: { confirm: true, token: pv.token } });
+        if (out.status !== 'done') throw new Error('Gestión no lo hizo: ' + (out.error || 'error sin detalle'));
+        return out;
+      } }],
+    });
+    if (r && r.status === 'done') {
+      TM.toast('Hecho en Gestión: ' + (r.done || pv.lines[0]), { kind: 'ok' });
+      if (r.warning) TM.toast(r.warning, { kind: 'bad' });
+      TM.emit('change');
+    }
+    return r || null;
+  },
+};
+
 TM.view('te-esperan', {
   title: 'Te esperan en Gestión', navTitle: 'Te esperan', icon: 'ticket', group: 'Trabajo', order: 6, admin: true, wide: true,
   async render(root, param, ctx) {
@@ -166,28 +198,7 @@ TM.view('te-esperan', {
       await reload();
     }
     async function doIt(it) {
-      const pv = await api('pendientes/items/' + it.id + '/do', { method: 'POST', body: {} });
-      const r = await TM.modal({
-        title: pv.question || '¿Lo hago en Gestión con tu cuenta?',
-        sub: 'Se hará con tu cuenta de Gestión y quedará a tu nombre.',
-        body: h('div', { class: 'col', style: 'gap:10px' },
-          h('div', { class: 'pe-change' }, ...pv.lines.map((l) => h('div', { class: 'selectable' }, l))),
-          pv.irreversible ? ui.notice('No se puede deshacer.', 'bad', { icon: 'lock' }) : null,
-          ...(pv.warnings || []).map((w) => ui.notice(w, 'warn', { icon: 'flag' })),
-          !pv.available ? ui.notice(pv.missing || 'Gestión no está disponible.', 'warn') : null,
-          h('div', { class: 'muted small' }, 'Conector: ' + pv.connector + ' · herramienta ', h('span', { class: 'mono' }, pv.tool))),
-        actions: [{ label: pv.irreversible ? 'Sí, hacerlo (no se puede deshacer)' : 'Sí, hacerlo', primary: !pv.irreversible, danger: !!pv.irreversible, run: async () => {
-          if (!pv.available) throw new Error(pv.missing || 'Gestión no está disponible');
-          const out = await api('pendientes/items/' + it.id + '/do', { method: 'POST', body: { confirm: true, token: pv.token } });
-          if (out.status !== 'done') throw new Error('Gestión no lo hizo: ' + (out.error || 'error sin detalle'));
-          return out;
-        } }],
-      });
-      if (r && r.status === 'done') {
-        TM.toast('Hecho en Gestión: ' + (r.done || pv.lines[0]), { kind: 'ok' });
-        if (r.warning) TM.toast(r.warning, { kind: 'bad' });
-        TM.emit('change');
-      }
+      try { await TM.pendientes.confirmDo(it.id); } catch (e) { bad(e); }
       await reload();
     }
     async function change(it) {

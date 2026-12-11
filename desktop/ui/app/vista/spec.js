@@ -311,7 +311,9 @@
    *   label, desc            para la persona y para la IA (una línea)
    *   args, req              esquema de argumentos (como las props)
    *   writes                 true si cambia algo: SIEMPRE se enseña una confirmación visual antes (la voz nunca confirma)
-   *   confirm                texto de la confirmación (obligatorio si writes); admite {arg}
+   *   confirm                texto de la confirmación (obligatorio si writes); admite {arg} (una lista se cuenta)
+   *   selfConfirm            la acción abre la confirmación de su propia pantalla (con lo exacto y, si la hay, su código
+   *                          del servidor) en vez de la genérica: p. ej. pendientes.do abre la de «Te esperan»
    *   permission             'all' (cualquiera con sesión) | 'admin'
    *   run                    'api' con endpoint { method, path: 'watch/items/{id}/accept', body: { campo: 'arg' | { arg, as: 'ms' } } }
    *                          o 'client' con client: 'navigate' | 'item' | 'link' | 'filter' | 'chat' | 'copy' | 'csv' | 'save' | 'pin' …

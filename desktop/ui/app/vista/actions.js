@@ -84,10 +84,48 @@
   A('approval.reject', { label: 'Rechazar', desc: 'Rechazar el plan de un agente.', args: { id: 'id', note: 'text:500' }, req: ['id'],
     writes: true, scope: 'teamit', confirm: '¿Rechazar este plan?', run: 'api', endpoint: { method: 'POST', path: 'approvals/{id}/reject', body: { note: 'note' } } });
 
-  /** Rellena el texto de confirmación con los argumentos ({arg}). */
+  /* ---------- la carga del equipo (solo lee lo que el servidor ya trajo de Gestión) ---------- */
+  A('team.open', { label: 'Ver el equipo', desc: 'Abrir Personas, con la carga de cada persona en Gestión.', args: {}, run: 'client', client: 'team_open' });
+  A('team.person', { label: 'Ver su carga', desc: 'Abrir la carga de una persona del equipo (id de team_load): sus incidencias, proyectos, tareas y velas.',
+    args: { id: 'id', kind: 'enum:tickets|projects|tasks|horizons' }, req: ['id'], run: 'client', client: 'team_person' });
+  A('team.refresh', { label: 'Volver a leer Gestión', desc: 'Pedir ya una lectura nueva de la carga del equipo (solo lee Gestión; como mucho una por minuto).',
+    args: {}, run: 'client', client: 'team_refresh' });
+
+  /* ---------- «Te esperan en Gestión» (administradores; cada cual lo suyo) ---------- */
+  A('pendientes.open', { label: 'Ver en Te esperan', desc: 'Abrir «Te esperan en Gestión» (con id, ese elemento de gestion_pendientes).',
+    args: { id: 'id' }, permission: 'admin', run: 'client', client: 'pendientes_open' });
+  A('pendientes.ask', { label: 'Preguntar al IT Manager', desc: 'Abrir una conversación con el IT Manager sobre un elemento de «Te esperan» (solo consulta y propone).',
+    args: { id: 'id' }, req: ['id'], permission: 'admin', run: 'client', client: 'pendientes_ask' });
+  // «Hacer esto» NUNCA se ejecuta desde la vista: abre la confirmación de «Te esperan» (el cambio exacto y su código de
+  // confirmación del servidor). Esa ventana ES la confirmación: sin ella y sin su código, el servidor no hace nada.
+  A('pendientes.do', { label: 'Hacer esto', desc: 'Hacer en Gestión la propuesta de un elemento de «Te esperan»: abre su confirmación con el cambio exacto; no se hace nada sin el «sí».',
+    args: { id: 'id' }, req: ['id'], permission: 'admin', writes: true, scope: 'externo', selfConfirm: true,
+    confirm: 'Se abrirá la confirmación de «Te esperan» con el cambio exacto. No se hace nada en Gestión hasta que digas que sí.', run: 'client', client: 'pendientes_do' });
+
+  /* ---------- avisos en lote (la Bandeja: el mismo posponer y descartar, uno a uno, con sus comprobaciones) ---------- */
+  A('avisos.show', { label: 'Ver', desc: 'Enseñar unos avisos concretos (ids) en la Bandeja para decidirlos.',
+    args: { ids: { arr: 'id', max: 50 }, title: 'text:80' }, req: ['ids'], run: 'client', client: 'avisos_show' });
+  A('avisos.snooze_many', { label: 'Posponer', desc: 'Posponer varios avisos (ids) hasta una fecha (until AAAA-MM-DD o AAAA-MM-DDTHH:MM).',
+    args: { ids: { arr: 'id', max: 50 }, until: 'datetime' }, req: ['ids', 'until'], writes: true, scope: 'teamit',
+    confirm: '¿Posponer {ids} avisos hasta {until}?', run: 'api', endpoint: { method: 'POST', path: 'watch/items/batch', body: { action: { value: 'snooze' }, ids: 'ids', until: { arg: 'until', as: 'ms' } } } });
+  A('avisos.dismiss_many', { label: 'Descartar', desc: 'Descartar varios avisos (ids).',
+    args: { ids: { arr: 'id', max: 50 } }, req: ['ids'], writes: true, scope: 'teamit',
+    confirm: '¿Descartar {ids} avisos?', run: 'api', endpoint: { method: 'POST', path: 'watch/items/batch', body: { action: { value: 'dismiss' }, ids: 'ids' } } });
+
+  /** Rellena el texto de confirmación con los argumentos ({arg}); una lista se cuenta. */
   V.confirmText = function (def, args) {
-    return String(def.confirm || '').replace(/\{(\w+)\}/g, (m, k) => (args && args[k] != null && typeof args[k] !== 'object' ? String(args[k]) : '…'));
+    return String(def.confirm || '').replace(/\{(\w+)\}/g, (m, k) => {
+      const v = args && args[k];
+      if (Array.isArray(v)) return String(v.length);
+      if (k === 'until' && typeof v === 'string') return humanWhen(v);
+      return v != null && typeof v !== 'object' ? String(v) : '…';
+    });
   };
+  /** «2026-12-12T09:00» → «12/12/2026 09:00» (lo que se lee en la confirmación). */
+  function humanWhen(s) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?$/.exec(s);
+    return m ? m[3] + '/' + m[2] + '/' + m[1] + (m[4] != null ? ' ' + m[4] + ':' + m[5] : '') : s;
+  }
 
   /** La petición que hace una acción «api»: { method, path, body }. Los argumentos ya vienen validados. */
   V.actionRequest = function (def, args) {
