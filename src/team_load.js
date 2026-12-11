@@ -16,17 +16,18 @@ import { listPeople } from './people.js';
  *      ni cuelga de ellos, ni se llama resuelto, cerrado o cancelado).
  *   2. buscar_tickets { estado: <id>, limite: 500 } por cada estado abierto (con «desde» si hay más de 500), y se agrupan
  *      por técnico (asignado_a). Sin listar_estados: buscar_tickets { limite: 500 } y se quedan las abiertas (parcial).
- *   3. listar_proyectos {} (sin incluir_cerrados: solo los activos).
- *   4. listar_horizontes {} (sin incluir_terminales: solo las velas activas).
+ *   3. listar_proyectos {} (sin incluir_cerrados: solo los activos). Cambian despacio: cada 30 min (o al pulsar «Actualizar»).
+ *   4. listar_horizontes {} (sin incluir_terminales: solo las velas activas). También cada 30 min.
  *   5. ver_proyecto { id } de los proyectos activos que cambiaron en el listado (o hace más de 6 h que no se leen), para
  *      sus tareas abiertas y a quién están asignadas. Como mucho 6 por pasada; los demás usan lo último leído.
  *   6. ver_ticket { id } solo si el listado no trae la prioridad: de las incidencias abiertas sin prioridad conocida, como
- *      mucho 8 por pasada (se guarda y se relee a los 3 días).
+ *      mucho 12 por pasada (se guarda y se relee a los 3 días). Mientras no se sepa la de todas, «urgentes» es un mínimo.
  *
  * Cuándo: cada 10 minutos en horario de trabajo (lunes a viernes de 8 a 20, ajustable), y al abrir Personas u Hoy si lo
  * último tiene más de 5 minutos. «Actualizar» fuerza una pasada (como mucho una por minuto). Cada pasada tiene tope de
- * lecturas (20) y el día también (300): leer Gestión por un conector de la cuenta de Claude cuesta una llamada pequeña al
- * modelo por lectura. Si una parte falla, se conserva lo último que se supo de esa parte, con el error a la vista.
+ * lecturas (20) y el día también (600): leer Gestión por un conector de la cuenta de Claude cuesta una llamada pequeña al
+ * modelo por lectura. Cuenta típica: ~5 estados abiertos × 72 pasadas (12 h) = 360, más listados cada 30 min (48), más
+ * proyectos y prioridades que cambian: unas 450–500 al día. Si una parte falla, se conserva lo último que se supo de esa parte, con el error a la vista.
  *
  * Nivel de carga (determinista):
  *   puntos = Σ incidencias según prioridad (urgente 3 · alta 2 · media 1 · baja 0,5 · sin prioridad 1)
@@ -39,14 +40,15 @@ export const REFRESH_EVERY_MIN = 10;
 export const OPEN_STALE_MS = 5 * 60_000;
 export const FORCE_MIN_MS = 60_000;
 export const READS_PER_PASS = 20;
-export const READS_PER_DAY = 300;
+export const READS_PER_DAY = 600;
 export const STATES_TTL_MS = 24 * 3_600_000;
 export const PAGE = 500;
 export const MAX_PAGES = 3;
 export const MAX_STATES = 10;
 export const PROJECTS_PER_PASS = 6;
 export const PROJECT_MAX_AGE_MS = 6 * 3_600_000;
-export const TICKETS_PER_PASS = 8;
+export const TICKETS_PER_PASS = 12;
+export const LISTS_MAX_AGE_MS = 30 * 60_000;
 export const PRIORITY_MAX_AGE_MS = 3 * 86_400_000;
 export const MIN_MEDIAN = 4;
 export const FACTORS = { media: 0.5, alta: 1.25, saturada: 2 };
@@ -555,7 +557,7 @@ const inFlight = new WeakMap(); // db → la pasada en marcha
  * Una pasada: lee Gestión para todo el equipo (con los topes) y guarda lo leído. Nunca escribe en Gestión.
  * deps: { caller } (el llamador de conectores; en las pruebas, uno de mentira). Devuelve un resumen de la pasada.
  */
-export async function runPass(db, { caller, now = Date.now() } = {}) {
+export async function runPass(db, { caller, now = Date.now(), force = false } = {}) {
   const settings = getLoadSettings(db);
   const st = stateRow(db);
   const today = dayKey(now);
@@ -602,8 +604,9 @@ export async function runPass(db, { caller, now = Date.now() } = {}) {
     } catch (e) { fail('Incidencias', e); if (!(e instanceof CapError) && src.tickets) src.tickets = { ...src.tickets, error: clip(e.message, 200) }; }
   } else capped = true;
 
-  // 3. Proyectos activos.
-  if (!capped && io.has('listar_proyectos')) {
+  // 3. Proyectos activos (el listado, cada 30 min o al forzar).
+  const stale = (sec) => force || !sec || sec.error || !sec.at || now - sec.at >= LISTS_MAX_AGE_MS;
+  if (!capped && io.has('listar_proyectos') && stale(src.projects)) {
     try {
       const items = listIn(await io.read('listar_proyectos', {})).map(projectOf).filter((p) => p.id && !p.closed);
       src.projects = { items, at: now, error: '' };
@@ -611,8 +614,8 @@ export async function runPass(db, { caller, now = Date.now() } = {}) {
     } catch (e) { fail('Proyectos', e); if (!(e instanceof CapError) && src.projects) src.projects = { ...src.projects, error: clip(e.message, 200) }; }
   }
 
-  // 4. Velas abiertas.
-  if (!capped && io.has('listar_horizontes')) {
+  // 4. Velas abiertas (igual).
+  if (!capped && io.has('listar_horizontes') && stale(src.horizons)) {
     try {
       const items = listIn(await io.read('listar_horizontes', {})).map(horizonOf).filter((v) => v.id && !v.closed);
       src.horizons = { items, at: now, error: '' };
@@ -678,10 +681,10 @@ export async function runPass(db, { caller, now = Date.now() } = {}) {
 const callerOf = (db, deps) => deps.caller ?? connectorCaller({ db, vault: deps.vault ?? null, runtime: deps.runtime ?? null, env: deps.env ?? process.env });
 
 /** Lanza una pasada si no hay otra en marcha. Devuelve la promesa (la que ya estaba, si había una). */
-export function refreshTeamLoad(db, deps = {}, { now = Date.now() } = {}) {
+export function refreshTeamLoad(db, deps = {}, { now = Date.now(), force = false } = {}) {
   const running = inFlight.get(db);
   if (running) return running;
-  const p = runPass(db, { caller: callerOf(db, deps), now }).catch((e) => {
+  const p = runPass(db, { caller: callerOf(db, deps), now, force }).catch((e) => {
     const st = stateRow(db);
     saveState(db, { ...st, status: 'error', note: clip(e.message, 300), attempted_at: now });
     return { status: 'error', reads: 0, error: e.message };
@@ -711,7 +714,7 @@ export function requestRefresh(db, deps = {}, { now = Date.now() } = {}) {
   const st = stateRow(db);
   if (st.attempted_at && now - st.attempted_at < FORCE_MIN_MS) return { started: false, running: false, note: 'Se acaba de leer hace menos de un minuto' };
   if (!gestionTarget(db, 'buscar_tickets').target) throw new TeamLoadError(gestionTarget(db, 'buscar_tickets').missing.reason, 409);
-  refreshTeamLoad(db, deps, { now });
+  refreshTeamLoad(db, deps, { now, force: true });
   return { started: true, running: true };
 }
 

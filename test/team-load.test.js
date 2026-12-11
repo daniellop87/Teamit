@@ -265,6 +265,20 @@ test('prioridad: si el listado no la trae se lee con ver_ticket (con tope por pa
   await runPass(db, { caller, now: NOW + 10 * 60_000 });
   assert.equal(calls.filter((c) => c.tool === 'ver_ticket').length, 0);
   assert.equal(calls.filter((c) => c.tool === 'ver_proyecto').length, 0);
+  // Los listados de proyectos y velas cambian despacio: cada 30 min (o al forzar con «Actualizar»); las incidencias, siempre.
+  const lists = () => calls.filter((c) => c.tool === 'listar_proyectos' || c.tool === 'listar_horizontes').length;
+  assert.equal(lists(), 0);
+  assert.equal(calls.filter((c) => c.tool === 'buscar_tickets').length, 5);
+  calls.length = 0;
+  await runPass(db, { caller, now: NOW + 20 * 60_000, force: true });
+  assert.equal(lists(), 2);
+  calls.length = 0;
+  await runPass(db, { caller, now: NOW + 40 * 60_000 });
+  assert.equal(lists(), 0);
+  calls.length = 0;
+  await runPass(db, { caller, now: NOW + 51 * 60_000 });
+  assert.equal(lists(), 2);
+  assert.equal(getTeamLoad(db, { now: NOW + 51 * 60_000 }).totals.projects_active, 2);
   // Si el listado ya trae la prioridad, no se pide la ficha.
   resetState();
   for (const list of Object.values(tickets)) for (const t of list) t.prioridad = 'Media';
@@ -356,7 +370,7 @@ test('si una parte falla se conserva lo último que se supo de ella, con el erro
   await runPass(db, { caller, now: NOW });
   failTool = 'listar_horizontes';
   horizonsReply = { horizontes: [] };
-  const r = await runPass(db, { caller, now: NOW + 60_000 });
+  const r = await runPass(db, { caller, now: NOW + 60_000, force: true }); // los listados, al forzar (o a los 30 min)
   assert.equal(r.status, 'partial');
   const load = getTeamLoad(db, { now: NOW + 60_000 });
   assert.equal(load.totals.horizons_open, 2);
