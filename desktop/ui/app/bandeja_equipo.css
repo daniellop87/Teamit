@@ -1,0 +1,16 @@
+/* «Del equipo» y el «Resumen del equipo» (bandeja_equipo.js): en segundo plano, sin color que llame la atención. */
+.eq-fold > summary .eq-sub { margin-left: auto; font-weight: 400; }
+.eq-people { display: flex; flex-direction: column; gap: 2px; padding-top: 6px; }
+.eq-person { border-radius: 8px; }
+.eq-person > summary { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 8px; cursor: pointer; list-style: none; min-width: 0; }
+.eq-person > summary::-webkit-details-marker { display: none; }
+.eq-person > summary:hover { background: var(--hover, rgba(255, 255, 255, .04)); }
+.eq-person[open] > summary { background: var(--hover, rgba(255, 255, 255, .04)); }
+.eq-name { white-space: nowrap; }
+.eq-n { white-space: nowrap; }
+.eq-top { color: var(--muted, #9aa3ad); font-size: 13px; }
+.eq-items { padding: 8px 0 10px 34px; }
+.eq-items:empty { display: none; }
+.eq-digest { display: flex; flex-direction: column; gap: 8px; }
+.eq-lines { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.eq-watch-int { gap: 8px; margin-top: 8px; flex-wrap: wrap; }

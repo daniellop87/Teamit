@@ -449,11 +449,12 @@ TM.view('bandeja', {
         title: 'Vuelve a mirar en su origen (Gestión, correo, Teams) si tus avisos siguen pendientes' + (rc.last_run_at ? ' · última vez ' + TM.ago(rc.last_run_at) : '') });
       check.classList.add('inbox-v-head-check');
       headBox.replaceChildren(ui.head('Bandeja', pulse, [
+        TM.bandejaEquipo.levelButton(S.inbox, { reload: () => reload() }),
         ui.btn('Vigilancias', { ghost: true, icon: 'eye', onclick: () => setTab('vigilancias') }),
         check,
         ui.iconBtn('refresh', { title: 'Actualizar', onclick: () => reload() }),
       ]));
-      noteBox.replaceChildren(...(S.error ? [ui.notice(S.error, 'bad', { icon: 'plug', action: ui.btn('Reintentar', { small: true, onclick: () => reload() }) })] : []));
+      noteBox.replaceChildren(...(S.error ? [ui.notice(S.error, 'bad', { icon: 'plug', action: ui.btn('Reintentar', { small: true, onclick: () => reload() }) })] : []), ...TM.bandejaEquipo.offer(S.inbox, { reload: () => reload() }));
       const count = (t) => {
         if (t.id === 'todo') return live.length || '';
         if (t.id === 'vigilancias') return (S.watch && S.watch.watches.length) || '';
@@ -483,6 +484,8 @@ TM.view('bandeja', {
       if (tab === 'avisos') Object.assign(o, { before: banners(), after: avisosFolds(), empty: avisosEmpty() });
       else if (tab === 'todo') Object.assign(o, { empty: todoEmpty(), after: [solvedFold()].filter(Boolean) });
       else o.empty = ui.card({ body: ui.empty(EMPTY[tab][0], EMPTY[tab][1], { icon: 'check' }) });
+      // «Del equipo» (en segundo plano) y el «Resumen del equipo», debajo de lo tuyo (bandeja_equipo.js).
+      if (tab === 'todo' || tab === 'avisos') o.after = [...TM.bandejaEquipo.section(S.inbox, { itemCard: (it) => itemCard(it), open: param === 'equipo' && !(param = null), repaint: () => paint(), reload: () => reload() }), ...(o.after || [])];
       body.replaceChildren(...V.render(list, o));
     }
     function todoEmpty() {
@@ -607,6 +610,7 @@ TM.view('bandeja', {
             { label: 'Dejar de vigilar', icon: 'trash', danger: true, run: () => removeWatch(w) },
           ]) })),
         h('div', { class: 'muted small inbox-v-instr' }, firstSentence(w.instructions, 200)),
+        TM.bandejaEquipo.watchToggle(w, { reload: () => reloadWatch() }),
         w.last_status === 'failed' && w.last_error ? ui.notice(w.last_error, 'bad', { icon: 'x' }) : null);
     }
     function intervals(cur) {
@@ -654,7 +658,7 @@ TM.view('bandeja', {
     const avisoParam = /^aviso\/([^/]+)(\/asignar)?$/.exec(param || '');
     if (avisoParam && avisoParam[2]) TM.avisoAssign(avisoParam[1], { onChange: () => reload(300) });
     else if (avisoParam) openAviso(avisoParam[1]);
-    else if (param && !TABS.some((t) => t.id === param)) openAviso(param);
+    else if (param && param !== 'equipo' && !TABS.some((t) => t.id === param)) openAviso(param);
     TM.avisoReload = () => reload(300);
     ctx.onChange(() => reload(100));
     ctx.poll(() => reload(), 60000);
