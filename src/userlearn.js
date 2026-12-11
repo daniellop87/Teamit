@@ -294,7 +294,7 @@ const descKey = (s) => fold(s).replace(/\d+/g, '#').replace(/[^a-z0-9#ñ ]/g, ''
 
 function learnTime(db, user, now) {
   const rows = db.prepare(`SELECT kind, subject, data, created_at FROM user_signals WHERE user_id = ? AND domain = 'imputacion' AND subject <> ''
-    AND kind IN ('imputed', 'incident') AND created_at > ?`).all(user.id, now - WINDOW_DAYS * DAY);
+    AND kind IN ('imputed', 'incident') AND created_at > ? ORDER BY created_at`).all(user.id, now - WINDOW_DAYS * DAY);
   const tomb = tombstones(db, user.id, 'time:');
   const groups = new Map();
   for (const r of rows) {
