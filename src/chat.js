@@ -27,6 +27,7 @@ import { estimateTokens, isTooLong, pickConnectors, rankConnectors, toolBudget, 
 import { ContextError, KEEP_RECENT, RECENT_CHARS, RECENT_MESSAGES, clearContext, compactConversation, contextView, costView, historyLine, listMarkers, modelHistory, needsCompaction, saveContext, setModel } from './chat_context.js';
 import { chatReminder, chatReminderBlock, reminderChatLines } from './reminders.js';
 import { chatPrefBlock, prefChatLines, recordSignal } from './userlearn.js';
+import { chatDudaBlock, dudaChatLines } from './aprendizaje.js';
 
 export const MANAGER_ID = 'it-manager';
 export const MAX_MESSAGE = 8000;
@@ -80,7 +81,7 @@ function touchLive(id, { quiet = false } = {}) {
 }
 
 // panel: el resumen visual (panel.js) no se lee como texto; se guarda aparte y se dibuja en el mensaje.
-const BLOCK_KINDS = '(?:acciones|consultas|memoria|recordatorios|preferencias|panel)';
+const BLOCK_KINDS = '(?:acciones|consultas|memoria|recordatorios|preferencias|duda|panel)';
 const DONE_BLOCKS = new RegExp('```' + BLOCK_KINDS + '[ \\t]*\\r?\\n[\\s\\S]*?```', 'gi');
 const OPEN_BLOCK = new RegExp('```' + BLOCK_KINDS, 'i');
 
@@ -461,6 +462,8 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     ...reminderChatLines(db, conv.created_by),
     // Lo que sé de la persona: sus preferencias (dichas y aprendidas) y cómo guardar las nuevas (userlearn.js).
     ...prefChatLines(db, conv.created_by, { query: message }),
+    // Una duda pendiente de Teamit, solo al empezar la conversación y si tiene que ver con lo que pregunta (aprendizaje.js).
+    ...dudaChatLines(db, conv, { message, history, summary }),
     '',
     `Proyecto actual: ${project ? project.name : projectId}`,
     open.length ? 'Tickets abiertos en el proyecto (no los dupliques):' : 'No hay tickets abiertos en el proyecto.',
@@ -550,7 +553,7 @@ export function parseQueries(output) {
  * se descarta todo lo que no cumpla el formato, se limitan tamaños y el agente o la herramienta deben existir.
  */
 export function parseActions(db, output, catalog = [], { projectId = 'general' } = {}) {
-  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```(?:memoria|recordatorios|preferencias|panel)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
+  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```(?:memoria|recordatorios|preferencias|duda|panel)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
   const valid = new Set(db.prepare('SELECT id FROM agents WHERE retired_at IS NULL').all().map((a) => a.id));
   const actions = [];
   const seenAccess = new Set();
@@ -879,6 +882,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
           try { noted = chatReminderBlock(db, conv, output); } catch { /* los recordatorios nunca rompen la respuesta */ }
           // Lo que dice que prefiere, para siempre: a «Lo que sé de ti» (solo suyo), con una línea corta en la respuesta.
           try { noted.push(...chatPrefBlock(db, conv, output)); } catch { /* las preferencias nunca rompen la respuesta */ }
+          try { noted.push(...chatDudaBlock(db, conv, output)); } catch { /* las dudas nunca rompen la respuesta */ }
           // El panel (```panel): validado y recortado (panel.js); se guarda con el mensaje y no sale en su texto.
           const { panel } = extractPanel(output);
           if (!visible && !actions.length && !noted.length && !panel) throw new Error('El IT Manager devolvió una respuesta vacía');

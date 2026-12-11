@@ -60,6 +60,14 @@ export const CONDITIONAL_BLOCKS = {
   'recordatorios.chat.formato': 'Solo si la persona tiene recordatorios abiertos.',
   'aprendizaje.chat': 'Solo si la persona tiene preferencias guardadas.',
   'aprendizaje.chat.limites': 'Solo si la persona tiene preferencias guardadas.',
+  'aprendizaje.diario.intro': 'Diario de aprendizaje: una vez al día por persona, a su hora y solo si hubo actividad.',
+  'aprendizaje.diario.reglas': 'Diario de aprendizaje: una vez al día por persona, a su hora y solo si hubo actividad.',
+  'aprendizaje.diario.limites': 'Diario de aprendizaje: una vez al día por persona, a su hora y solo si hubo actividad.',
+  'aprendizaje.diario.formato': 'Diario de aprendizaje: una vez al día por persona, a su hora y solo si hubo actividad.',
+  'aprendizaje.semana.intro': 'Consolidación semanal del aprendizaje: los viernes, después del diario.',
+  'aprendizaje.semana.formato': 'Consolidación semanal del aprendizaje: los viernes, después del diario.',
+  'aprendizaje.duda.chat': 'Solo al empezar una conversación con una duda pendiente que tenga que ver con lo que pregunta.',
+  'aprendizaje.duda.chat.formato': 'Solo al empezar una conversación con una duda pendiente que tenga que ver con lo que pregunta.',
 };
 
 /* ================================================================ en el proceso aparte */
