@@ -67,13 +67,14 @@ export function needsApproval(brief, title = '') {
 }
 
 /**
- * ¿Puede interrumpir? Lo tuyo, siempre (salvo que hayas apagado a mano su vigilancia). Lo del equipo: con «Todo», si su
- * vigilancia interrumpe; con «Lo mío y lo que necesita mi aprobación», lo que pide tu aprobación; con «Solo lo mío», nunca.
+ * ¿Puede interrumpir? Lo tuyo, siempre (salvo que hayas apagado a mano su vigilancia). Lo del equipo: con «Solo lo mío»,
+ * nunca; con «Lo mío y lo que necesita mi aprobación», lo que pide tu aprobación; con «Todo», eso y todo lo de las
+ * vigilancias que interrumpen (las «Mis …» de serie; las del equipo, si las enciendes).
  */
 export function interrupts({ scope, approval = false, watch = null, level = DEFAULT_LEVEL }) {
   if (watch && watch.interrupts === 0) return false;
   if (scope !== 'team') return true;
-  if (level === 'all') return watchInterrupts(watch);
+  if (level === 'all') return watchInterrupts(watch) || !!approval;
   if (level === 'approval') return !!approval;
   return false;
 }
