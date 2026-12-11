@@ -10,7 +10,8 @@
 //   TM.teamLoad.stamp(data, onDone)    «Actualizado hace X min» y el botón para releer.
 //   TM.teamLoad.detail(box, id, kind, { onTab, stamp })  el detalle de una persona: sus listas, con enlace a Gestión.
 //   TM.teamLoad.open(id, kind)         ese detalle en un panel lateral.
-//   TM.teamLoad.widget()               el bloque «Equipo ahora» de Hoy (se refresca solo cada 3 min mientras se ve).
+//   TM.teamLoad.widget({ compact })    el bloque «Equipo ahora» de Hoy (se refresca solo cada 3 min mientras se ve);
+//                                      compact: en una línea (box.setCompact(bool) lo cambia).
 (function () {
   const { h, ui, api, icon } = TM;
   TM.ICONS.folder = '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.2l2 2.2h8.8A1.5 1.5 0 0 1 21 8.7v9.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/>';
@@ -175,11 +176,30 @@
       h('div', { class: 'tl-wgrid' }, kpis, rank));
   }
 
-  /** El bloque «Equipo ahora»: se pinta con lo que haya y se refresca solo mientras está en pantalla. */
-  function widget() {
+  /**
+   * «Equipo ahora» en una línea: cuando «Lo importante ahora» (arriba de Hoy) ya enseña la carga del equipo, aquí no se
+   * repite; queda lo esencial y «Ver detalle» para desplegarlo.
+   */
+  function paintCompact(box, d, expand) {
+    const t = (d && d.totals) || {};
+    const linked = (d && d.people ? d.people : []).filter((p) => p.linked);
+    const sat = linked.filter((p) => p.level === 'saturada' || p.level === 'alta').length;
+    const parts = d && (d.refreshed_at || (d.sources && d.sources.tickets)) ? [t.tickets_open != null ? t.tickets_open + ' incidencias abiertas' : '', t.unassigned ? t.unassigned + ' sin asignar' : '', linked.length ? sat + ' de ' + linked.length + ' con carga alta' : ''].filter(Boolean) : ['Sin leer todavía'];
+    box.replaceChildren(h('div', { class: 'tl-compact' },
+      h('span', { class: 'pn-top-t' }, icon('team', 14), 'Equipo ahora'),
+      h('span', { class: 'tl-cline', title: 'Ya se ve arriba, en «Lo importante ahora»' }, parts.join(' · ')),
+      stamp(d, () => paintCompact(box, cache, expand)),
+      ui.btn('Ver detalle', { small: true, ghost: true, icon: 'down', onclick: expand })));
+  }
+
+  /** El bloque «Equipo ahora»: se pinta con lo que haya y se refresca solo mientras está en pantalla. o.compact: en una línea. */
+  function widget(o = {}) {
+    let compact = !!o.compact;
     const box = h('div', { class: 'pn-box tl-widget', role: 'region', 'aria-label': 'Equipo ahora' }, ui.loading('Mirando la carga del equipo…'));
-    if (cache) paintWidget(box, cache);
-    const load = (o) => get(o).then((d) => { if (box.isConnected || !box.parentNode) paintWidget(box, d); if (d.refreshing) follow((x) => paintWidget(box, x)); }).catch((e) => { if (!cache) box.replaceChildren(ui.notice(e.message, 'warn')); });
+    const draw = (d) => { box.classList.toggle('tl-is-compact', compact); if (compact) paintCompact(box, d, () => { compact = false; draw(cache); }); else paintWidget(box, d); };
+    box.setCompact = (on) => { if (compact === !!on) return; compact = !!on; if (cache) draw(cache); };
+    if (cache) draw(cache);
+    const load = (o) => get(o).then((d) => { if (box.isConnected || !box.parentNode) draw(d); if (d.refreshing) follow((x) => draw(x)); }).catch((e) => { if (!cache) box.replaceChildren(ui.notice(e.message, 'warn')); });
     // Solo al abrir Hoy (no cuando Hoy se vuelve a dibujar cada minuto con el bloque ya en pantalla): si no, cada
     // pantalla abierta forzaría una lectura de Gestión cada 5 min además de las del servidor.
     load({ open: !document.querySelector('.tl-widget') });

@@ -11,9 +11,13 @@
 //   DELETE /api/vistas/artifacts/:id
 //   POST   /api/vistas/artifacts/:id/duplicate
 //   GET    /api/vistas/usage                    (administradores) composiciones y gasto de los últimos 30 días
+//   GET    /api/vistas/adaptive/:slot           la vista adaptativa de Hoy (hoy) o de la Bandeja (bandeja): la guardada si la
+//                                               situación no ha cambiado de forma que importe y tiene menos de 30 min
+//   POST   /api/vistas/adaptive/:slot/recompose «Recomponer»: vuelve a componer ya (con el cupo del día y el tope)
 import { V, catalogSummary } from './vista.js';
 import { fetchProvider, shapeFor, vistaCtxFor, VistaDataError } from './vista_providers.js';
 import { composeVista, VistaError, VISTA_MAX_USD, VISTA_PER_DAY } from './vista_compose.js';
+import { AdaptiveError, adaptiveVista } from './vista_adaptive.js';
 import { ArtifactError, createArtifact, deleteArtifact, duplicateArtifact, getArtifact, listArtifacts, updateArtifact } from './vista_store.js';
 
 export async function vistasApi({ db, runtime, req, res, user, parts, h, env = process.env }) {
@@ -42,6 +46,8 @@ export async function vistasApi({ db, runtime, req, res, user, parts, h, env = p
       const result = await fetchProvider(db, user, String(body?.provider || ''), body?.params || {});
       return send(200, { props: shapeFor(type, result) });
     }
+    if (kind === 'adaptive' && id && !sub && req.method === 'GET') return send(200, await adaptiveVista(db, runtime, user, id, { env }));
+    if (kind === 'adaptive' && id && sub === 'recompose' && req.method === 'POST') return send(200, await adaptiveVista(db, runtime, user, id, { env, force: true }));
     if (kind === 'usage' && !id && req.method === 'GET') {
       if (user.role !== 'admin') throw new h.HttpError(403, 'Solo para administradores');
       const since = Date.now() - 30 * 86400000;
@@ -57,7 +63,7 @@ export async function vistasApi({ db, runtime, req, res, user, parts, h, env = p
       if (id && sub === 'duplicate' && req.method === 'POST') return send(201, duplicateArtifact(db, user, id, ctx));
     }
   } catch (err) {
-    if (err instanceof ArtifactError || err instanceof VistaError || err instanceof VistaDataError) throw new h.HttpError(err.status, err.message);
+    if (err instanceof ArtifactError || err instanceof VistaError || err instanceof VistaDataError || err instanceof AdaptiveError) throw new h.HttpError(err.status, err.message);
     throw err;
   }
   return false;

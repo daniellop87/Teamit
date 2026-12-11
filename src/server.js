@@ -928,7 +928,10 @@ export function createApp({
         const [resource, rid] = url.pathname.split('/').filter(Boolean).slice(1);
         // La voz lleva su propio registro (con duración y tamaño, sin audio ni texto): no se repite aquí ni avisa a los paneles.
         // Mi tiempo tampoco: el escritorio manda muestras cada pocos minutos y lo que importa (imputar) lleva su propio registro.
-        if (user && req.method !== 'GET' && resource !== 'auth' && resource !== 'voice' && resource !== 'time' && res.statusCode < 400) {
+        // Las vistas piden sus datos, se validan y se componen por POST, pero no cambian nada: tampoco cuentan (si no, una
+        // pantalla con vistas que se rehace al haber cambios, como Hoy, no pararía de pedirse a sí misma).
+        const vistaRead = resource === 'vistas' && ['data', 'validate', 'compose', 'adaptive'].includes(rid);
+        if (user && req.method !== 'GET' && resource !== 'auth' && resource !== 'voice' && resource !== 'time' && !vistaRead && res.statusCode < 400) {
           logEvent(db, { actor: `user:${user.username}`, type: `${resource}.${req.method.toLowerCase()}`, entity_type: resource, entity_id: rid ?? res.auditEntity ?? null });
           events.emit('event', { type: 'changed', resource, id: rid ?? res.auditEntity ?? null });
         }

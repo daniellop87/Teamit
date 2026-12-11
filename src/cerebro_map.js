@@ -28,6 +28,8 @@ export const CONDITIONAL_BLOCKS = {
   'vista.compose.intro': 'Vistas: lo usa el compositor (POST /api/vistas/compose) cuando una pantalla pide una vista.',
   'vista.compose.formato': 'Vistas: lo usa el compositor (POST /api/vistas/compose).',
   'vista.compose.datos': 'Vistas: lo usa el compositor (POST /api/vistas/compose).',
+  'vista.compose.hoy': 'Hoy, «Lo importante ahora»: lo usa el compositor cuando la situación cambia (GET /api/vistas/adaptive/hoy).',
+  'vista.compose.bandeja': 'Bandeja, «Por dónde empezar»: lo usa el compositor cuando cambian los avisos (GET /api/vistas/adaptive/bandeja).',
   'vista.chat': 'Solo cuando la pregunta del chat pide algo visual (comparar, evolución, reparto, un esquema, un informe…).',
   'chat.datos': 'Solo cuando el chat consulta conectores por el protocolo de consultas (sin conectores nativos).',
   'tickets.modo_accion': 'Solo cuando una persona aprueba el plan de un ticket (modo acción).',
