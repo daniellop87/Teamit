@@ -7,7 +7,7 @@
 //   topicOf(it, ctx)           el tema de lo informativo: proyectos | tickets | renovaciones | carga | correo | otros
 //   urgencyOf(it, ctx)         'alta' (vencido, vence hoy o urgente) | 'media' (vence pronto) | 'baja'
 //   matches(it, f, ctx)        f: { src, person, client } (claves; vacío = todo)
-//   build(items, f, ctx)       { decide, topics: [{ key, label, items }], team: [{ key, label, items }], counts }
+//   build(items, f, ctx)       { decide, topics: [{ key, label, items }], counts: { decide, mine, info, total } }
 //   historyOf(it, w, ctx)      [{ at, when, text }]: lo que se sabe de su vida (lo vio, cambió, se pospuso, antes decía…)
 //   primaryAction(list)        la acción recomendada de una lista (la principal, sin «Descartar»)
 //   attendAction(it, list)     la que lo da por hecho (H en «Repasar»); dismissAction(list): la que lo descarta (D)
@@ -149,7 +149,7 @@
     if (f.client && x.clientKey !== f.client) return false;
     return true;
   }
-  /** Los orígenes que hay, en orden fijo, con cuántos de cada uno (sin los del equipo). */
+  /** Los orígenes que hay, en orden fijo, con cuántos de cada uno. */
   function sources(items, ctx = {}) {
     const n = {};
     for (const it of items) { const s = systemOf(it, ctx); n[s] = (n[s] || 0) + 1; }
@@ -164,30 +164,21 @@
     const due = (it) => BV().facets(it, ctx).due;
     return list.slice().sort((a, b) => rank.get(a) - rank.get(b) || (due(a) == null) - (due(b) == null) || (due(a) != null && due(b) != null ? due(a) - due(b) : 0) || created(b) - created(a));
   }
-  /** Lo del equipo (scope «team»), por persona: los que más tienen primero. */
-  function teamGroups(items, ctx = {}) {
-    const map = new Map();
-    for (const it of items) {
-      const x = BV().facets(it, ctx);
-      if (!map.has(x.personKey)) map.set(x.personKey, { key: x.personKey, label: x.person, items: [] });
-      map.get(x.personKey).items.push(it);
-    }
-    return [...map.values()].sort((a, b) => b.items.length - a.items.length || a.label.localeCompare(b.label, 'es'));
-  }
   /**
-   * Todo lo de la pantalla, ya filtrado: lo que decides (ordenado por urgencia y fecha), los temas de lo que conviene saber
-   * (en su orden fijo, solo los que tienen algo) y lo del equipo aparte (nunca en «Decide tú» ni en los temas).
+   * Todo lo de la pantalla, ya filtrado: lo que decides (ordenado por urgencia y fecha) y los temas de lo que conviene saber
+   * (en su orden fijo, solo los que tienen algo). Lo del equipo no viene en items (va aparte en /api/inbox, team, y lo pinta
+   * bandeja_equipo.js); si alguno llega porque «Qué me interrumpe» lo deja pasar (scope «team»), se ve, pero el titular
+   * («N decisiones te esperan») cuenta solo lo tuyo: counts.mine. El «Resumen del equipo» (kind digest) tampoco entra: lo
+   * pinta «Del equipo».
    */
   function build(items, f = emptyFilters(), ctx = {}) {
-    const shown = (items || []).filter((it) => matches(it, f, ctx));
-    const mine = shown.filter((it) => !isTeam(it));
-    const team = shown.filter(isTeam);
-    const decide = sortDecide(mine.filter(needsDecision), ctx);
+    const shown = (items || []).filter((it) => it && it.kind !== 'digest' && matches(it, f, ctx));
+    const decide = sortDecide(shown.filter(needsDecision), ctx);
     const per = new Map(TOPICS.map(([k]) => [k, []]));
-    for (const it of mine) if (!needsDecision(it)) per.get(topicOf(it, ctx)).push(it);
+    for (const it of shown) if (!needsDecision(it)) per.get(topicOf(it, ctx)).push(it);
     const topics = TOPICS.map(([key, label]) => ({ key, label, items: per.get(key).sort((a, b) => created(b) - created(a)) })).filter((t) => t.items.length);
     const info = topics.reduce((n, t) => n + t.items.length, 0);
-    return { decide, topics, team: teamGroups(team, ctx), counts: { decide: decide.length, info, team: team.length, total: shown.length } };
+    return { decide, topics, counts: { decide: decide.length, mine: decide.filter((it) => !isTeam(it)).length, info, total: shown.length } };
   }
 
   /* ---------- historial ---------- */
@@ -272,7 +263,7 @@
 
   root.BandejaA = {
     SYSTEMS, SYSTEM, TOPICS, TOPIC_LABEL, URGENCY_RANK, DECISIVE,
-    templateOf, systemOf, needsDecision, topicOf, urgencyOf, emptyFilters, isActive, matches, sources, sortDecide, teamGroups, build,
+    templateOf, systemOf, needsDecision, topicOf, urgencyOf, emptyFilters, isActive, matches, sources, sortDecide, build,
     whenLabel, historyOf, primaryAction, attendAction, dismissAction, needsFlow, isTeam,
   };
 })();

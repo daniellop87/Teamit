@@ -1,9 +1,10 @@
 // La Bandeja «Decidir y saber» (diseño A): arriba lo que espera una decisión tuya, una fila por cosa (se abre en el sitio
 // con qué pasa, los datos, quién, de dónde viene y su historial); debajo, lo que conviene saber agrupado por temas
-// (plegados; cada línea abre el detalle a la derecha); al final lo que se resolvió solo, lo pospuesto, lo anterior y lo del
-// equipo. «Repasar de una en una» lo pone de una en una, con el teclado. Lo puro está en bandeja_a_model.js.
+// (plegados; cada línea abre el detalle a la derecha); al final lo que se resolvió solo, lo pospuesto, lo anterior y «Del
+// equipo» (bandeja_equipo.js). «Repasar de una en una» lo pone de una en una, con el teclado. Lo puro está en bandeja_a_model.js.
 //
-//   const v = TM.bandejaA(env)   env: { watchItem(id), reload(ms), checkAll(), checking(), recheckOne(id), restore(i),
+//   const v = TM.bandejaA(env)   env: { box() → la respuesta de /api/inbox, openTeam (abrir «Del equipo» al entrar),
+//                                       watchItem(id), reload(ms), checkAll(), checking(), recheckOne(id), restore(i),
 //                                       snoozeMenu(anchor, i), snoozeTo(i, Date|null), openWhy(id), talk(i), extraFor(it),
 //                                       notes() → nodos, emptyAll() → nodo, watchState() → { resolved, snoozed, previous, lastCheck },
 //                                       openVigilancias() }
@@ -341,29 +342,33 @@
     }
 
     /**
-     * «Del equipo»: lo que el servidor marca con scope «team» (avisos de otras personas del equipo), fuera de «Decide tú» y de
-     * los temas, en un solo grupo plegado y por persona. Sin scope, no aparece.
+     * «Del equipo» y el «Resumen del equipo» son de bandeja_equipo.js (TM.bandejaEquipo.section, con lo que trae
+     * /api/inbox en team); aquí solo se le dice cómo pintar cada elemento: una línea que abre el detalle a la derecha.
      */
-    function teamSection(groups) {
-      if (!groups.length) return null;
-      const n = groups.reduce((s, g) => s + g.items.length, 0);
-      return h('section', { class: 'ba-grp ba-team' }, h('div', { class: 'ba-lab' }, 'Del equipo ', h('span', { class: 'c' }, String(n))),
-        fold('equipo', 'De otras personas del equipo', n, () => groups.flatMap((g) => [h('div', { class: 'ba-plab' }, h('span', { class: 'ba-av' }, initials(g.label)), g.label, h('span', { class: 'ba-n' }, ' · ' + g.items.length)), ...g.items.map(line)]), { glyph: 'team' }));
+    let openTeam = !!env.openTeam;
+    function teamSection() {
+      const nodes = TM.bandejaEquipo ? TM.bandejaEquipo.section(env.box(), { itemCard: line, open: openTeam, repaint: () => paint(), reload: () => env.reload(300) }) : [];
+      openTeam = false;
+      return nodes.length ? h('section', { class: 'ba-grp ba-team' }, nodes) : null;
     }
 
     /* ---------- cabecera y filtros ---------- */
     function head() {
-      const n = model.counts.decide, m = model.counts.info;
+      // El titular cuenta solo lo tuyo; lo del equipo se dice aparte (y está en «Del equipo», al final).
+      const n = model.counts.mine, m = model.counts.info;
+      const team = ((env.box() || {}).counts || {}).team || 0;
       const checking = env.checking();
       const last = env.watchState().lastCheck;
       const title = n ? n + (n === 1 ? ' decisión te espera' : ' decisiones te esperan') : 'Nada que decidir';
       const sub = [m ? (n ? 'Y ' : '') + m + (m === 1 ? ' cosa para que lo sepas' : ' cosas para que lo sepas') : 'Nada nuevo para que lo sepas',
-        checking ? 'comprobando ahora…' : last ? 'todo comprobado ' + TM.ago(last) : 'sin comprobar todavía'].join(' · ');
+        team ? team + ' del equipo en segundo plano' : '',
+        checking ? 'comprobando ahora…' : last ? 'todo comprobado ' + TM.ago(last) : 'sin comprobar todavía'].filter(Boolean).join(' · ');
       const check = ui.btn(checking ? 'Comprobando…' : 'Comprobar ahora', { icon: 'sync', disabled: checking, onclick: () => env.checkAll(),
         title: 'Vuelve a mirar en su origen (Gestión, correo, Teams) si tus avisos siguen pendientes' });
       const focus = ui.btn('Repasar de una en una', { primary: true, icon: 'play', disabled: !n, onclick: () => startFocus(), title: n ? 'Una decisión cada vez, con el teclado' : 'No hay nada que decidir' });
       return [
         h('div', { class: 'ba-hd' }, h('h1', null, title), h('div', { class: 'ba-tools' },
+          TM.bandejaEquipo ? TM.bandejaEquipo.levelButton(env.box(), { reload: () => env.reload(300) }) : null,
           ui.btn('Vigilancias', { ghost: true, icon: 'eye', onclick: () => env.openVigilancias(), title: 'Qué se vigila y cada cuánto' }), check, focus)),
         h('div', { class: 'ba-sub' }, sub),
       ];
@@ -376,7 +381,7 @@
         ...opts.map((o) => ({ label: o.label, hint: String(o.count), on: f[key] === o.key, run: () => setF({ [key]: o.key }) }))]);
     }
     function filters() {
-      const srcs = M().sources(items.filter((it) => !M().isTeam(it)), ctx).filter((s) => ['gestion', 'correo', 'teams'].includes(s.key) || s.count);
+      const srcs = M().sources(items.filter((it) => it.kind !== 'digest'), ctx).filter((s) => ['gestion', 'correo', 'teams'].includes(s.key) || s.count);
       const chip = (on, label, ico, run, title) => h('button', { class: 'ba-chip' + (on ? ' on' : ''), type: 'button', 'aria-pressed': String(on), title: title || label, onclick: run }, ico ? icon(ico, 13) : null, label);
       const names = (dim) => new Map(BV().options(items, dim, ctx).map((o) => [o.key, o.label]));
       const person = f.person ? names('people').get(f.person) || 'Persona' : 'Cualquier persona';
@@ -409,11 +414,11 @@
       const live = items.filter((it) => !gone.has(it.key));
       model = M().build(live, f, ctx);
       const parts = [...head(), ...(env.notes() || [])];
-      if (!items.length && !laterFolds().length) parts.push(env.emptyAll());
+      if (!items.length && !laterFolds().length) parts.push(env.emptyAll(), teamSection());
       else {
         parts.push(filters());
         if (M().isActive(f) && !model.counts.total) parts.push(h('div', { class: 'ba-none' }, icon('filter', 14), 'Nada con estos filtros. ', h('button', { class: 'ba-link', type: 'button', onclick: () => setF(M().emptyFilters()) }, 'Quitar filtros')));
-        parts.push(decideSection(), infoSection(), teamSection(model.team));
+        parts.push(decideSection(), infoSection(), teamSection());
       }
       root.replaceChildren(...parts.filter(Boolean));
       const keys = new Set(live.map((it) => it.key));
@@ -430,7 +435,8 @@
 
     /* ---------- el detalle a la derecha ---------- */
     function openDetail(x) {
-      const it = typeof x === 'object' ? x : items.find((i) => i.key === x || i.id === x);
+      const team = (((env.box() || {}).team || {}).people || []).flatMap((p) => p.items || []);
+      const it = typeof x === 'object' ? x : [...items, ...team].find((i) => i.key === x || i.id === x);
       if (!it) return false;
       const s = sourceLine(it);
       TM.drawer({

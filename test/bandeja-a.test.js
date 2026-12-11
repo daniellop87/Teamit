@@ -1,5 +1,6 @@
 // Bandeja «Decidir y saber» (diseño A): qué va a «Decide tú» y qué a «Para que lo sepas», en qué tema, de qué color es el
-// punto, cómo filtran el origen, la persona y el cliente, y que lo del equipo (scope «team») va aparte. Sin abrir la pantalla.
+// punto, cómo filtran el origen, la persona y el cliente, y que el titular solo cuenta lo tuyo (lo del equipo, scope «team»,
+// lo pinta «Del equipo» de bandeja_equipo.js). Sin abrir la pantalla.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -127,31 +128,25 @@ test('build: «Decide tú», temas con lo informativo y cuentas', () => {
     ['proyectos', 'Proyectos que se quedan atrás', ['i2', 'i1']],
     ['renovaciones', 'Renovaciones', ['i3']],
   ]);
-  assert.deepEqual(plain(r.counts), { decide: 1, info: 3, team: 0, total: 4 });
-  assert.deepEqual(plain(r.team), []);
+  assert.deepEqual(plain(r.counts), { decide: 1, mine: 1, info: 3, total: 4 });
 });
 
-test('equipo: lo que trae scope «team» nunca entra en «Decide tú» ni en los temas; va aparte, por persona', () => {
+test('equipo: el titular cuenta solo lo tuyo y el «Resumen del equipo» no entra en las listas (lo pinta «Del equipo»)', () => {
   const items = [
-    notice({ id: 'mine', decide: '¿Lo miras?' }),
-    notice({ id: 'tA1', scope: 'team', decide: '¿Lo miras?', person: 'Laura', owner: 'Laura' }),
-    notice({ id: 'tA2', scope: 'team', severity: 'info', title: 'Tickets viejos de Laura', owner: 'Laura' }),
-    notice({ id: 'tB1', scope: 'team', severity: 'urgent', owner: 'Sara Gil' }),
+    notice({ id: 'mine', decide: '¿Lo miras?', scope: 'mine', belongs_to: 'Tú' }),
+    // Con «Qué me interrumpe» en «Todo», lo del equipo llega en items: se ve, pero no cuenta en «N decisiones te esperan».
+    notice({ id: 'tA1', scope: 'team', belongs_to: 'Laura', decide: '¿Lo miras?' }),
     notice({ id: 'info', severity: 'info', title: 'Proyecto parado', watch_name: 'Proyectos y tareas', scope: 'mine' }),
+    { key: 'digest:d1', kind: 'digest', id: 'd1', severity: 'info', quiet: true, scope: 'mine', title: 'Resumen del equipo', created_at: NOW, link: '#/bandeja/equipo',
+      actions: [{ id: 'open', label: 'Ver el equipo', method: 'GO', path: '#/bandeja/equipo', primary: true }] },
   ];
   const r = A.build(items, A.emptyFilters(), C);
-  assert.deepEqual(plain(r.decide.map((x) => x.id)), ['mine']);
+  assert.deepEqual(plain(r.decide.map((x) => x.id)).sort(), ['mine', 'tA1']);
   assert.deepEqual(plain(r.topics.flatMap((t) => t.items.map((x) => x.id))), ['info']);
-  assert.deepEqual(plain(r.team.map((g) => [g.label, g.items.map((x) => x.id)])), [['Laura', ['tA1', 'tA2']], ['Sara Gil', ['tB1']]]);
-  assert.equal(r.counts.decide, 1);
-  assert.equal(r.counts.info, 1);
-  assert.equal(r.counts.team, 3);
-  // Los filtros también valen para lo del equipo.
-  assert.deepEqual(plain(A.build(items, { ...A.emptyFilters(), person: 'sara gil' }, C).team.map((g) => g.label)), ['Sara Gil']);
-  // Sin scope (el servidor de antes), todo es tuyo.
-  const old = A.build(items.map(({ scope, ...x }) => x), A.emptyFilters(), C);
-  assert.equal(old.team.length, 0);
-  assert.equal(old.counts.decide, 3);
+  assert.deepEqual(plain(r.counts), { decide: 2, mine: 1, info: 1, total: 3 });
+  // Sin scope (lo que no es un aviso, o un servidor de antes), todo es tuyo.
+  const old = A.build(items.slice(0, 3).map(({ scope, ...x }) => x), A.emptyFilters(), C);
+  assert.equal(old.counts.mine, 2);
 });
 
 test('historial: del origen a la última comprobación, con lo pospuesto y lo que decía antes', () => {

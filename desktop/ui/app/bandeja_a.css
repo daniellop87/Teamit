@@ -117,6 +117,15 @@
 .ba-line .ba-link { flex: none; font-size: 12px; }
 .ba-plab { display: flex; gap: 8px; align-items: center; padding: 12px 0 4px; font-weight: 600; font-size: 12.5px; color: var(--tx2); }
 
+/* «Del equipo» (bandeja_equipo.js) dentro de la Bandeja A: plano, como un tema más */
+.ba-team .eq-fold.card { background: none; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; box-shadow: none; padding: 0; }
+.ba-team .eq-fold > summary { padding: 13px 10px; border-radius: 10px; font: 550 14px var(--font); color: var(--tx2); }
+.ba-team .eq-fold > summary:hover { background: var(--s1); }
+.ba-team .eq-fold[open] > summary { margin-bottom: 0; }
+.ba-team .eq-people { padding: 0 10px 12px 32px; }
+.ba-team .eq-items { display: block; padding: 2px 0 8px 32px; }
+.ba-team .eq-digest { margin-bottom: 12px; }
+
 /* detalle a la derecha */
 .ba-dw { display: flex; flex-direction: column; gap: 14px; }
 .ba-dw-src { display: flex; gap: 8px; align-items: center; color: var(--tx3); font-size: 12.5px; min-width: 0; }

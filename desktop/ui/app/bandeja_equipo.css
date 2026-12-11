@@ -6,6 +6,7 @@
 .eq-person > summary::-webkit-details-marker { display: none; }
 .eq-person > summary:hover { background: var(--hover, rgba(255, 255, 255, .04)); }
 .eq-person[open] > summary { background: var(--hover, rgba(255, 255, 255, .04)); }
+.eq-av { width: 22px; height: 22px; border-radius: 50%; background: var(--s3); color: var(--tx2); font-size: 10px; font-weight: 650; display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .eq-name { white-space: nowrap; }
 .eq-n { white-space: nowrap; }
 .eq-top { color: var(--muted, #9aa3ad); font-size: 13px; }

@@ -1,6 +1,6 @@
 // Bandeja: lo que espera una decisión tuya arriba y, debajo, lo que conviene saber agrupado por temas (diseño «Decidir y
-// saber», en bandeja_a.js), el detalle de cada aviso de las vigilancias («Ver por qué»), lo pospuesto, lo ya decidido y la
-// configuración de qué se vigila (#/bandeja/vigilancias).
+// saber», en bandeja_a.js), «Del equipo» al final (#/bandeja/equipo lo abre; bandeja_equipo.js), el detalle de cada aviso
+// de las vigilancias («Ver por qué»), lo pospuesto, lo ya decidido y la configuración de qué se vigila (#/bandeja/vigilancias).
 TM.view('bandeja', {
   title: 'Bandeja', icon: 'inbox', group: '', order: 3, wide: true,
   async render(root, param, ctx) {
@@ -297,9 +297,11 @@ TM.view('bandeja', {
       return ui.card({ body: ui.empty('Nada te espera', sub, { icon: 'check', action: d && !d.watches.length && d.can_manage ? ui.btn('Elegir qué vigilar', { primary: true, icon: 'eye', onclick: () => setTab('vigilancias') }) : null }) });
     }
     const A = TM.bandejaA({
+      box: () => S.inbox, openTeam: param === 'equipo',
       watchItem, reload: (ms) => reload(ms), checkAll, checking: () => S.checking || !!((S.watch && S.watch.recheck) || {}).running,
       recheckOne, restore, snoozeMenu, snoozeTo: (i, until) => snooze(i, until), openWhy: (id) => openAviso(id), talk, extraFor,
-      notes: () => [...(S.error ? [ui.notice(S.error, 'bad', { icon: 'plug', action: ui.btn('Reintentar', { small: true, onclick: () => reload() }) })] : []), ...banners()],
+      notes: () => [...(S.error ? [ui.notice(S.error, 'bad', { icon: 'plug', action: ui.btn('Reintentar', { small: true, onclick: () => reload() }) })] : []), ...banners(),
+        ...(TM.bandejaEquipo ? TM.bandejaEquipo.offer(S.inbox, { reload: () => reload() }) : [])],
       emptyAll, watchState, openVigilancias: () => setTab('vigilancias'),
     });
 
