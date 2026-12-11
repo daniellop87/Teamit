@@ -245,6 +245,8 @@ export async function mockRuntime(prompt, agent, _ctx) {
     return JSON.stringify(out);
   }
   if (String(prompt).startsWith('[[SUMMARY]]')) return '[mock] Resumen ejecutivo simulado de la evaluacion.';
+  // Juez de un ensayo de «Cerebro»: un veredicto de ejemplo.
+  if (String(prompt).startsWith('[[JUEZ]]')) return '```veredicto\n{"mejor": "igual", "por_que": "[mock] Veredicto de demostración: sin un modelo real no se compara nada."}\n```';
   // Resumen de una conversación del chat (/compact): en demostración, el principio de lo que pidió la persona.
   if (String(prompt).startsWith('[[COMPACT]]')) {
     const asked = [...String(prompt).matchAll(/^Persona: (.{0,140})/gm)].map((m) => `- La persona pidió: ${m[1]}`);
