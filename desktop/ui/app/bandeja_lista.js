@@ -202,7 +202,8 @@
     }
     const canSnooze = (it) => it.kind === 'notice' || it.kind === 'meeting' || (it.kind === 'reminder' && (it.actions || []).some((a) => a.id === 'postpone'));
     async function run(it, a, btn, text) {
-      if (a.reply || a.redirect) { full.add(it.key); update(); return; }
+      // Lo que escribe en Gestión (dar el toque, comentar, pedir el cierre) se confirma en la tarjeta entera, con su texto editable.
+      if (a.reply || a.redirect || a.confirm) { full.add(it.key); update(); return; }
       if (btn) btn.disabled = true;
       try {
         await Inbox.act(it, a, text);
