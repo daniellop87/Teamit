@@ -706,7 +706,8 @@ export function connectorCaller({ db, vault = null, runtime = null, env = proces
     }
     const pool = createMcpPool({ db, vault, projectId: 'general', mode: 'act' });
     try {
-      const r = await pool.call(connector, tool, args);
+      // Con «read», la respuesta entera (sin el recorte de 12.000 caracteres de las respuestas para el chat).
+      const r = await pool.call(connector, tool, args, read ? { limit: 400_000 } : {});
       return { ok: !r.isError, output: read ? String(r.text ?? '').slice(0, 400_000) : clip(r.text, 2000), args, exact: true };
     } finally {
       await pool.closeAll();
