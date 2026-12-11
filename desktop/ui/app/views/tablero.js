@@ -15,7 +15,7 @@ TM.view('tablero', {
 
     /* ---------- constantes y ayudas ---------- */
     const COLS = [
-      { key: 'inbox', label: 'Por revisar', hint: 'Lo que ha visto el equipo. Encárgalo o descártalo.' },
+      { key: 'inbox', label: 'Por revisar', hint: 'Lo que han visto las vigilancias. Encárgalo a un agente, asígnalo a una persona o descártalo.' },
       { key: 'todo', label: 'Por hacer', hint: 'Pendiente de empezar.', status: 'todo', has: (t) => (t.status === 'todo' || t.status === 'backlog') && !t.job_status },
       { key: 'doing', label: 'En curso', hint: 'Un agente está con ello.', status: 'in_progress', has: (t) => t.status === 'in_progress' || ((t.status === 'todo' || t.status === 'backlog') && !!t.job_status) },
       { key: 'waiting', label: 'Esperándote', hint: 'Necesita tu revisión o está bloqueado.', status: 'review', has: (t) => t.status === 'review' || t.status === 'blocked' },
@@ -129,9 +129,13 @@ TM.view('tablero', {
       try {
         const r = await api('watch/items/' + i.id + '/' + verb, { method: 'POST' });
         const ids = (r && r.result && r.result.ticket_ids) || [];
-        TM.done(verb === 'dismiss' ? 'Aviso descartado' : ids.length ? (r.result.started ? 'Encargado: el equipo ya está trabajando' : 'Tareas creadas') : 'Marcado como atendido', i.id);
+        TM.done(verb === 'dismiss' ? 'Aviso descartado' : ids.length ? (r.result.started ? 'Encargado: el agente ya está trabajando' : 'Tareas creadas') : 'Marcado como atendido', i.id);
       } catch (e) { bad(e); }
       reload();
+    }
+    function talk(i) {
+      TM.closeDrawer();
+      TM.askManager('Sobre este aviso: «' + i.title + '». ' + (i.why || '') + ' ' + (i.summary || '') + '\n\nPropuesta: ' + (i.proposal || '(sin propuesta)') + '\n\nAyúdame a decidir qué hacer.');
     }
     async function snooze(i, until) {
       try {
@@ -266,19 +270,25 @@ TM.view('tablero', {
       const b = avisoBrief(i);
       const sev = SEV[i.severity] || SEV.normal;
       const line = (label, text) => (text ? h('div', { class: 'tk-line' }, h('b', null, label), h('span', null, text)) : null);
-      const card = h('div', { class: 'tk aviso sev-' + (i.severity || 'normal'), tabindex: '0', role: 'button', 'aria-label': i.title,
-        onclick: () => { if (!justDragged) TM.go('bandeja'); } },
+      const stop = (fn) => (e) => { e.stopPropagation(); return fn(e); };
+      const open = () => TM.openAviso(i, { onChange: reload, talk: TM.askManager ? talk : null });
+      // Lo mismo que en la Bandeja: por qué avisa y cada acción con su nombre. El título y las líneas se leen enteros.
+      const card = h('div', { class: 'tk aviso sev-' + (i.severity || 'normal'), tabindex: '0', role: 'button', 'aria-label': 'Ver por qué: ' + i.title,
+        onclick: () => { if (!justDragged) open(); } },
         h('div', { class: 'tk-tags' }, ui.badge(sev[0], sev[1], { dot: true }), originBadge(b.source),
           i.reminded_at ? ui.badge('Recordatorio', 'blue', { title: 'Lo pospusiste y ha vuelto' }) : null),
         h('div', { class: 'tk-title' }, i.title),
-        b.who ? h('div', { class: 'tk-foot' }, ui.avatar({ id: 'p:' + b.who, name: b.who }, 'sm'), h('span', { class: 'ellipsis' }, b.who), h('span', { class: 'tk-due' }, TM.ago(i.created_at))) : null,
+        b.who ? h('div', { class: 'tk-foot' }, ui.avatar({ id: 'p:' + b.who, name: b.who }, 'sm'), h('span', { class: 'ellipsis', title: b.who }, b.who), h('span', { class: 'tk-due', title: TM.datetime(i.created_at) }, TM.ago(i.created_at))) : null,
+        TM.avisoWhy(i),
         line('Te piden', b.ask), line('Propone', b.action),
         h('div', { class: 'tk-acts' },
-          ui.btn((i.tickets || []).length ? 'Encargar' : 'Atendido', { small: true, icon: 'check', onclick: (e) => { e.stopPropagation(); return avisoAct(i, 'accept'); } }),
-          ui.btn('Posponer', { small: true, ghost: true, icon: 'clock', onclick: (e) => { e.stopPropagation(); snoozeMenu(e.currentTarget, i); } }),
-          ui.btn('Descartar', { small: true, ghost: true, onclick: (e) => { e.stopPropagation(); return avisoAct(i, 'dismiss'); } }),
+          ui.btn(TM.avisoAgentLabel(i), { small: true, icon: 'check', title: (i.tickets || []).length ? 'Crea las tareas propuestas y un agente se pone a trabajar' : 'No hay tareas propuestas: lo da por atendido', onclick: stop(() => avisoAct(i, 'accept')) }),
+          ui.btn('Asignar a una persona', { small: true, icon: 'person', title: 'Dárselo a alguien del equipo: incidencia en Gestión o un recordatorio para ti', onclick: stop(() => TM.avisoAssign(i, { onChange: reload })) }),
+          ui.btn('Posponer', { small: true, ghost: true, icon: 'clock', onclick: stop((e) => snoozeMenu(e.currentTarget, i)) }),
+          ui.btn('Descartar', { small: true, ghost: true, icon: 'x', title: 'Archivarlo sin hacer nada (se puede deshacer)', onclick: stop(() => avisoAct(i, 'dismiss')) }),
+          ui.btn('Ver por qué', { small: true, ghost: true, icon: 'eye', onclick: stop(open) }),
           originBtn(b.source, b.link, { small: true }),
-          TM.askManager ? ui.iconBtn('chat', { title: 'Hablarlo con el IT Manager', size: 14, onclick: (e) => { e.stopPropagation(); TM.askManager('Sobre este aviso: «' + i.title + '». ' + (i.summary || '') + '\n\nPropuesta: ' + (i.proposal || '(sin propuesta)') + '\n\nAyúdame a decidir qué hacer.'); } }) : null));
+          TM.askManager ? ui.iconBtn('chat', { title: 'Hablarlo con el IT Manager', size: 14, onclick: stop(() => talk(i)) }) : null));
       card.addEventListener('pointerdown', (e) => dragStart(e, { kind: 'aviso', i }, card));
       return card;
     }

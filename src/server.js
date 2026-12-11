@@ -20,6 +20,7 @@ import { timeApi } from './api_time.js';
 import { setTimeDeps } from './timeassist.js';
 import { peopleApi } from './api_people.js';
 import { remindersApi } from './api_reminders.js';
+import { userPrefsApi } from './api_userprefs.js';
 import { autonomyFields } from './autonomy.js';
 import { recordUndo, undoApi } from './undo.js';
 import { vaultApi } from './api_vault.js';
@@ -348,7 +349,7 @@ export function createApp({
       if (await mcpApi({ db, vault, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await browserApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await voiceApi({ db, vault, req, res, url, user, parts, env: process.env, fetch: fetchImpl ?? globalThis.fetch, h: helpers })) return undefined;
-      if (await watchApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      if (await watchApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access, caller: timeCaller })) return undefined;
       if (await chatApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access, caller: timeCaller })) return undefined;
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await inboxApi({ db, req, res, user, parts, h: helpers, access, worker: jobs, vault })) return undefined;
@@ -358,6 +359,8 @@ export function createApp({
       if (await peopleApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, caller: timeCaller })) return undefined;
       // Recordatorios: solo los de quien pregunta.
       if (await remindersApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, tools: reminderTools })) return undefined;
+      // Lo que sé de ti: solo las preferencias de quien pregunta.
+      if (await userPrefsApi({ db, req, res, user, parts, h: helpers })) return undefined;
       if (await undoApi({ db, req, res, user, parts, h: helpers, worker: jobs })) return undefined;
       if (await labApi({ db, vault, vms, labTests, worker: jobs, req, res, user, parts, h: helpers, access, ...lab })) return undefined;
       if (await vmsApi({ db, vault, vms, req, res, url, user, parts, h: helpers, access })) return undefined;

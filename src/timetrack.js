@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { RunError } from './errors.js';
 import { logEvent } from './events.js';
+import { recordSignal } from './userlearn.js';
 import { availableConnectors } from './connectors.js';
 import { createMcpPool, isNative, isPinned, mcpEnabled, mcpOf, toolsOf } from './mcp/registry.js';
 import { nativeToolName } from './mcp/native.js';
@@ -800,6 +801,7 @@ export async function impute(db, user, body, { caller, now = Date.now(), target:
       detail: { ticket: it.ticket_ref, minutes: it.minutes, day: it.day, connector: connector.name, tool: target.tool, status, ms: Date.now() - t0 },
     });
     results.push({ entry_id: entry.id, ticket_ref: it.ticket_ref, minutes: it.minutes, status, error });
+    if (status === 'applied') recordSignal(db, user, { domain: 'imputacion', kind: 'imputed', subject: it.client, ref: entry.id, data: { minutes: it.minutes, description: it.description.slice(0, 200), origin: entry.origin ?? 'tracked' } });
   }
   return { target, results, undo: false, undo_note: `${target.system} no deja borrar una imputación desde Teamit: si te equivocas, corrígela en ${target.system}.` };
 }

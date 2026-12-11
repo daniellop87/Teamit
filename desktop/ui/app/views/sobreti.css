@@ -1,0 +1,22 @@
+/* Lo que sé de ti: sobrio, sin barras de color, sin brillos ni degradados. Todo visible. */
+.st-intro { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border-radius: var(--r2); background: var(--s1); border: 1px solid var(--line); color: var(--tx2); line-height: 1.55; margin-top: 4px; }
+.st-intro > span { color: var(--tx3); margin-top: 2px; }
+.st-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 14px 0 4px; }
+.st-groups { gap: 6px; }
+.st-group { margin-top: 18px; }
+.st-gh { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; color: var(--tx2); min-width: 0; }
+.st-gh h2 { font-size: 15px; color: var(--tx); white-space: nowrap; }
+.st-gsub { text-align: right; white-space: normal; }
+.st-list { display: flex; flex-direction: column; gap: 8px; }
+.st-item { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border-radius: var(--r); background: var(--s1); border: 1px solid var(--line); min-width: 0; }
+.st-item:hover { border-color: var(--line2); }
+.st-item.off .st-text, .st-item.off .st-ev { opacity: .6; }
+.st-orig { width: 30px; height: 30px; flex: none; display: inline-grid; place-items: center; border-radius: 9px; background: var(--s2); border: 1px solid var(--line); color: var(--tx2); }
+.st-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.st-tags { display: flex; gap: 6px; flex-wrap: wrap; }
+.st-text { color: var(--tx); font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.st-ev { display: flex; gap: 6px; align-items: flex-start; color: var(--tx2); font-size: 12.5px; }
+.st-ev > span:first-child { color: var(--tx3); margin-top: 2px; }
+.st-meta { color: var(--tx3); font-size: 12px; }
+.st-acts { display: flex; gap: 2px; flex: none; }
+@media (max-width: 1100px) { .st-stats { grid-template-columns: 1fr; } .st-gsub { display: none; } }

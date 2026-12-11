@@ -186,3 +186,39 @@
 .gl-own.mine { color: var(--tx); background: var(--s3); border: 1px solid var(--line3); }
 .gl-own.other { color: var(--tx2); background: transparent; border: 1px solid var(--line2); }
 .gl-quick.not-mine .gl-tldr { color: var(--tx2); }
+
+/* Avisos: «por qué te aviso», el panel «Ver por qué» y «Asignar a una persona» (aviso.js). */
+.av-why { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.45; color: var(--tx2); }
+.av-why svg { flex: none; margin-top: 2px; color: var(--tx3); }
+.av-head { display: flex; flex-direction: column; gap: 12px; }
+.av-acts { gap: 8px; }
+.av-sec { display: flex; flex-direction: column; gap: 8px; }
+.av-sec h3 { font: 650 12px var(--font); letter-spacing: .04em; text-transform: uppercase; color: var(--tx3); margin: 0; }
+.av-text { white-space: pre-wrap; line-height: 1.5; }
+.av-ev { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 12px; background: var(--s2); border: 1px solid var(--line); }
+.av-ev-meta { font-size: 12.5px; color: var(--tx2); font-weight: 600; }
+.av-ev-q { margin: 0; padding: 0; white-space: pre-wrap; font-size: 13px; line-height: 1.5; color: var(--tx); font-style: italic; }
+.av-dl { display: grid; grid-template-columns: minmax(110px, max-content) 1fr; gap: 6px 14px; margin: 0; font-size: 13px; }
+.av-dl dt { color: var(--tx3); font-weight: 600; }
+.av-dl dd { margin: 0; color: var(--tx); word-break: break-word; }
+.av-help dt { color: var(--tx); }
+.av-help dd { color: var(--tx2); }
+.av-assign { display: flex; flex-direction: column; gap: 14px; min-height: 120px; }
+.av-a-head { display: flex; flex-direction: column; gap: 6px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.av-a-title { font: 640 15px/1.35 var(--display); color: var(--tx); }
+.av-a-q { font: 640 14px var(--font); color: var(--tx); }
+.av-a-list { display: flex; flex-direction: column; gap: 6px; }
+.av-cand { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 10px 12px; border-radius: 12px; background: var(--s2); border: 1px solid var(--line); color: var(--tx); cursor: pointer; font: inherit; }
+.av-cand:hover, .av-cand:focus-visible { border-color: var(--line2); background: var(--s3); outline: none; }
+.av-cand-b { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.av-cand-n { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.av-cand-r { font-size: 12.5px; color: var(--tx2); line-height: 1.4; }
+.av-cand-w { font-size: 12px; color: var(--warn); line-height: 1.4; }
+.av-cand-s { flex: none; font-size: 12px; color: var(--tx3); font-variant-numeric: tabular-nums; }
+.av-opt { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 12px; background: var(--s2); border: 1px solid var(--line); }
+.av-opt.off { opacity: .75; }
+.av-opt-t { display: flex; align-items: center; gap: 8px; font-weight: 650; color: var(--tx); }
+.av-opt-why { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--warn); }
+.av-confirm { display: flex; flex-direction: column; gap: 12px; }
+.av-done { display: flex; align-items: flex-start; gap: 10px; color: var(--tx); }
+.av-done svg { flex: none; color: var(--ok, #4ADE80); margin-top: 2px; }

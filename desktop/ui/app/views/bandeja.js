@@ -13,7 +13,7 @@ TM.view('bandeja', {
       { id: 'reuniones', label: 'Reuniones', test: (i) => i.kind === 'meeting' },
       { id: 'decisiones', label: 'Decisiones', test: (i) => DECIDE.has(i.kind) },
       { id: 'avisos', label: 'Avisos', test: (i) => i.kind === 'notice' },
-      { id: 'revisar', label: 'Para revisar', test: (i) => i.kind === 'review' || i.kind === 'blocked' },
+      { id: 'revisar', label: 'Para revisar', test: (i) => i.kind === 'review' || i.kind === 'blocked' || i.kind === 'learned' },
       { id: 'vigilancias', label: 'Vigilancias' },
     ];
     const EMPTY = {
@@ -142,14 +142,6 @@ TM.view('bandeja', {
     }
 
     /* ---------- acciones sobre avisos ---------- */
-    async function decide(i, verb) {
-      const r = await api('watch/items/' + i.id + '/' + verb, { method: 'POST', body: {} });
-      const res = r.result || {};
-      const n = (res.ticket_ids || []).length;
-      TM.closeDrawer();
-      await TM.done(verb === 'dismiss' ? 'Descartado' : n ? (res.started ? 'Encargado: el equipo ya está trabajando' : 'Tareas creadas') : 'Marcado como atendido', i.id);
-      TM.emit('change'); reload(300);
-    }
     async function snooze(i, until) {
       try {
         const r = await api('watch/items/' + i.id + '/snooze', { method: 'POST', body: { until: until ? until.getTime() : null } });
@@ -188,7 +180,7 @@ TM.view('bandeja', {
       let i = watchItem(id);
       if (!i) { try { S.watch = await api('watch'); } catch (e) { TM.toast(e.message, { kind: 'bad' }); return; } i = watchItem(id); }
       if (!i) { TM.toast('Ese aviso ya no está', { kind: 'bad' }); return; }
-      TM.drawer({ title: i.title, sub: (i.watch_name || 'Vigilancia') + ' · ' + TM.datetime(i.created_at), render: (body) => body.append(...avisoDetail(i)) });
+      TM.openAviso(i, { top: avisoTop, talk, onChange: () => reload(300) });
     }
     // Lo de un vistazo de un aviso guardado (el mismo cálculo que las tarjetas, con todo su texto).
     function glanceOf(i) {
@@ -226,13 +218,13 @@ TM.view('bandeja', {
       });
       return out;
     }
-    function avisoDetail(i) {
+    // Lo de arriba del panel «Ver por qué» en la Bandeja: la frase, los datos clave y el tiempo. El resto (por qué, la
+    // prueba, qué hace cada opción y las acciones) es el panel común de aviso.js, el mismo que en el Tablero.
+    function avisoTop(i) {
       const b = brief(i);
       const g = glanceOf(i);
       const snoozed = isSnoozed(i);
       const out = [];
-
-      // En 10 segundos: la frase, los datos, el tiempo y la decisión con su botón.
       const quick = h('div', { class: 'gl-quick sev-' + (i.severity || 'normal') });
       const sevName = { urgent: 'Urgente', normal: 'Atención', info: 'Para saber' }[i.severity || 'normal'] || 'Atención';
       // De quién es, arriba y a la vista: «Tuya» o «De Andrés Fierro». Si no se sabe, nada.
@@ -249,32 +241,15 @@ TM.view('bandeja', {
       }
       const line = timeline(g.dates);
       if (line) quick.append(line);
-
-      const res = i.result || {};
-      const n = (res.ticket_ids || []).length;
       if (i.status === 'new') {
-        const tickets = i.tickets || [];
-        const question = (i.brief || {}).decide || (snoozed ? 'Pospuesto: vuelve ' + whenFuture(i.snoozed_until) : tickets.length ? '¿Lo encargas al equipo?' : '¿Lo das por atendido?');
-        const acts = h('div', { class: 'row wrap gl-acts' });
-        if (snoozed) {
-          acts.append(ui.btn('Verlo ya', { primary: true, onclick: () => snooze(i, null) }), ui.btn('Cambiar cuándo', { icon: 'clock', onclick: (e) => snoozeMenu(e.currentTarget, i) }));
-        } else {
-          acts.append(
-            ui.btn(tickets.length ? 'Encargar al equipo' : 'Atendido', { primary: true, icon: 'check', onclick: () => decide(i, 'accept') }),
-            ui.btn('Posponer', { icon: 'clock', onclick: (e) => snoozeMenu(e.currentTarget, i) }),
-            ui.btn('Hablarlo', { icon: 'chat', title: 'Hablarlo con el IT Manager', onclick: () => talk(i) }),
-            ui.btn('Descartar', { ghost: true, onclick: () => decide(i, 'dismiss') }));
-        }
-        if (b.link) acts.append(ui.btn(originLabel(b.source, b.link), { ghost: true, icon: 'out', onclick: () => openUrl(b.link) }));
-        const gref = b.source === 'gestion' && TM.suggestPeople ? TM.gestionRef(b.link, i.title, i.summary) : '';
-        if (gref) acts.append(ui.btn('Sugerir a quién', { ghost: true, icon: 'person', title: 'A qué persona del equipo darle la incidencia ' + gref, onclick: () => TM.suggestPeople({ kind: 'ticket', ref: gref }) }));
-        quick.append(h('div', { class: 'gl-do' },
-          h('div', { class: 'gl-q' }, icon('chev', 15, 2.2), h('span', null, question)),
-          b.action ? h('div', { class: 'gl-a selectable' }, b.action, b.to ? h('span', { class: 'muted' }, ' → ' + b.to) : null) : null,
-          acts));
+        const question = snoozed ? 'Pospuesto: vuelve ' + whenFuture(i.snoozed_until) : (i.brief || {}).decide || '';
+        if (snoozed) quick.append(h('div', { class: 'gl-do' }, h('div', { class: 'gl-q' }, icon('chev', 15, 2.2), h('span', null, question)),
+          h('div', { class: 'row wrap gl-acts' }, ui.btn('Verlo ya', { primary: true, onclick: () => snooze(i, null) }), ui.btn('Cambiar cuándo', { icon: 'clock', onclick: (e) => snoozeMenu(e.currentTarget, i) }))));
+        else if (question || b.action) quick.append(h('div', { class: 'gl-do' },
+          question ? h('div', { class: 'gl-q' }, icon('chev', 15, 2.2), h('span', { class: 'selectable' }, question)) : null,
+          b.action ? h('div', { class: 'gl-a selectable' }, b.action, b.to ? h('span', { class: 'muted' }, ' → ' + b.to) : null) : null));
       }
       out.push(quick);
-
       out.push(h('div', { class: 'row wrap inbox-v-tags' },
         ui.badge(SEV[i.severity] ? SEV[i.severity][0] : i.severity, SEV[i.severity] ? SEV[i.severity][1] : '', { dot: true }),
         originBadge(b.source),
@@ -283,45 +258,15 @@ TM.view('bandeja', {
         i.status === 'new' && i.reminded_at ? ui.badge('Recordatorio · pospuesto ' + (i.snooze_count || 1) + ((i.snooze_count || 1) > 1 ? ' veces' : ' vez'), 'warn') : null,
         snoozed ? ui.badge('Vuelve ' + whenFuture(i.snoozed_until), 'blue') : null));
       if (b.missing.length) out.push(ui.notice('Falta para decidir: ' + b.missing.join(' · '), 'warn', { icon: 'flag' }));
-
-      if (i.status === 'accepted') {
-        out.push(ui.notice(n ? 'Encargado al equipo (' + n + (n === 1 ? ' tarea)' : ' tareas)') : 'Atendido', 'ok', { icon: 'check', action: n ? ui.btn('Ver en el tablero', { small: true, onclick: () => { TM.closeDrawer(); TM.go('tablero', n === 1 ? res.ticket_ids[0] : null); } }) : null }));
+      const res = i.result || {};
+      const n = (res.ticket_ids || []).length;
+      if (i.status === 'accepted' && res.handled !== 'person') {
+        out.push(ui.notice(n ? 'Encargado a los agentes (' + n + (n === 1 ? ' tarea)' : ' tareas)') : 'Atendido', 'ok', { icon: 'check', action: n ? ui.btn('Ver en el tablero', { small: true, onclick: () => { TM.closeDrawer(); TM.go('tablero', n === 1 ? res.ticket_ids[0] : null); } }) : null }));
         if ((res.waiting || []).length) out.push(ui.notice('Alguna tarea no ha podido empezar: ' + (res.waiting[0].reason || 'sin motivo'), 'warn'));
       } else if (i.status === 'dismissed') {
         out.push(ui.notice('Descartado ' + (i.decided_at ? TM.ago(i.decided_at) : ''), '', { icon: 'x' }));
       }
       if (i.status !== 'new' && b.link) out.push(h('div', { class: 'row' }, ui.btn(originLabel(b.source, b.link), { ghost: true, icon: 'out', onclick: () => openUrl(b.link) })));
-
-      // Todo lo demás, plegado: está ahí si quieres leerlo, no estorba si no.
-      const more = h('div', { class: 'col gl-more-body' });
-      const row = (cls, label, text, extra) => h('div', { class: 'inbox-v-line ' + cls }, h('span', { class: 'inbox-v-lbl' }, label), h('span', { class: 'selectable' }, text, extra || null));
-      const lines = [
-        b.ask ? row('ask', 'Te piden', b.ask) : null,
-        b.action ? row('act', 'Propone', b.action, b.to ? h('span', { class: 'muted' }, ' → ' + b.to) : null) : null,
-      ].filter(Boolean);
-      if (lines.length) more.append(h('div', { class: 'inbox-v-lines' }, lines));
-      const sec = (title, node) => h('div', { class: 'inbox-v-sec' }, h('h3', null, title), node);
-      if (i.summary) more.append(sec('Qué pasa', h('div', { class: 'selectable inbox-v-text' }, i.summary)));
-      if (i.proposal) more.append(sec('Solución que propone', ui.md(i.proposal)));
-      if (i.research) more.append(sec('Qué ha comprobado', ui.md(i.research)));
-      if ((i.tickets || []).length) {
-        more.append(sec('Trabajo que encargaría al equipo', h('div', { class: 'list' }, i.tickets.map((t) => {
-          const who = TM.agent(t.assignee_id);
-          return h('div', { class: 'li inbox-v-tk' },
-            ui.avatar(t.assignee_id, 'sm'),
-            h('div', { class: 'grow' },
-              h('div', { class: 'row', style: 'gap:8px' }, h('b', { class: 'grow' }, t.title), ui.badge(TM.PRIO[t.priority] || t.priority, PRIO_TONE[t.priority] || '')),
-              h('div', { class: 'muted small' }, who ? who.name : t.assignee_id || 'Sin asignar'),
-              t.description ? h('details', { class: 'inbox-v-fold sm' }, h('summary', null, 'Ver lo que le contaría'), h('div', { class: 'selectable inbox-v-text small' }, t.description)) : null));
-        }))));
-      }
-      if (b.missing.length) more.append(sec('Datos que faltan para decidir', h('ul', { class: 'inbox-v-ul' }, b.missing.map((m) => h('li', null, m)))));
-      if (more.childNodes.length) {
-        const parts = [i.summary ? 'qué pasa' : '', i.proposal ? 'solución' : '', i.research ? 'qué ha comprobado' : '', (i.tickets || []).length ? (i.tickets.length === 1 ? '1 tarea' : i.tickets.length + ' tareas') : ''].filter(Boolean);
-        out.push(h('details', { class: 'inbox-v-fold card gl-more', open: i.status !== 'new' && !g.facts.length && !(i.brief || {}).tldr },
-          h('summary', null, icon('memory', 15), 'Leer todo', parts.length ? h('span', { class: 'muted small' }, parts.join(' · ')) : null),
-          more));
-      }
       return out;
     }
 
@@ -343,9 +288,8 @@ TM.view('bandeja', {
       // Los avisos se posponen con el menú de «Posponer» (varias opciones) y, si no proponen tareas, se dan por atendidos.
       let shown = it;
       if (it.kind === 'notice') {
-        const acts = (it.actions || []).filter((a) => a.id !== 'snooze');
-        if (!acts.some((a) => a.id === 'accept')) acts.unshift({ id: 'apply', label: 'Atendido', method: 'POST', path: '/api/watch/items/' + it.id + '/accept', body: {}, primary: true });
-        shown = { ...it, actions: acts };
+        // «Posponer» abre su menú (varias opciones) en vez de la hora fija.
+        shown = { ...it, actions: (it.actions || []).filter((a) => a.id !== 'snooze') };
       }
       let node;
       const view = Inbox.render(shown, {
@@ -353,7 +297,7 @@ TM.view('bandeja', {
         view: false,
         noTask: !!o.noTask,
         extra: extraFor(it),
-        open: it.kind === 'reminder' ? () => TM.go('recordatorios', it.id === 'suggestions' ? null : it.id) : it.kind === 'notice' || it.kind === 'meeting' ? () => openAviso(it.id) : it.kind === 'access' || it.kind === 'reauth' ? () => { location.hash = it.link; } : it.ticket_id ? () => TM.go('tablero', it.ticket_id) : null,
+        open: it.kind === 'learned' ? () => TM.go('sobre-ti') : it.kind === 'reminder' ? () => TM.go('recordatorios', it.id === 'suggestions' ? null : it.id) : it.kind === 'notice' || it.kind === 'meeting' ? () => openAviso(it.id) : it.kind === 'access' || it.kind === 'reauth' ? () => { location.hash = it.link; } : it.ticket_id ? () => TM.go('tablero', it.ticket_id) : null,
         later: it.kind === 'notice' ? (e) => snoozeMenu(e.currentTarget, watchItem(it.id) || it) : null,
         onDone: () => {
           const c = cards.get(it.key); if (c) c.done = true;
@@ -491,7 +435,7 @@ TM.view('bandeja', {
         ['preguntas', 'Te preguntan', rest.filter((i) => i.kind === 'question')],
         ['decisiones', 'Decisiones', rest.filter((i) => DECIDE.has(i.kind))],
         ['avisos', 'Avisos', rest.filter((i) => i.kind === 'notice')],
-        ['revisar', 'Para revisar', rest.filter((i) => i.kind === 'review' || i.kind === 'blocked')],
+        ['revisar', 'Para revisar', rest.filter((i) => i.kind === 'review' || i.kind === 'blocked' || i.kind === 'learned')],
       ].filter((g) => g[2].length);
       if (!groups.length) {
         const w = S.watch;
@@ -540,8 +484,9 @@ TM.view('bandeja', {
           h('summary', null, icon('check', 15), 'Avisos anteriores', h('span', { class: 'muted' }, String(old.length))),
           h('div', { class: 'list' }, old.slice(0, 60).map((i) => {
             const n = ((i.result || {}).ticket_ids || []).length;
+            const person = i.status === 'accepted' && (i.result || {}).handled === 'person' ? i.result.person_name : '';
             return h('div', { class: 'li click', onclick: () => openAviso(i.id) },
-              i.status === 'accepted' ? ui.badge(n ? 'Encargado' : 'Atendido', 'ok', { dot: true }) : ui.badge('Descartado', '', { dot: true }),
+              person ? ui.badge('Asignado a ' + person, 'ok', { dot: true }) : i.status === 'accepted' ? ui.badge(n ? 'Encargado' : 'Atendido', 'ok', { dot: true }) : ui.badge('Descartado', '', { dot: true }),
               h('div', { class: 'grow ellipsis' }, i.title),
               h('span', { class: 'muted small' }, (i.watch_name ? i.watch_name + ' · ' : '') + whenText(i.decided_at || i.created_at)),
               i.status === 'accepted' && n ? ui.btn('Tablero', { small: true, ghost: true, icon: 'board', onclick: stop(() => TM.go('tablero', n === 1 ? i.result.ticket_ids[0] : null)) }) : null);
@@ -641,13 +586,18 @@ TM.view('bandeja', {
     /* ---------- arranque ---------- */
     await load();
     paint();
-    if (param && !TABS.some((t) => t.id === param)) openAviso(param);
+    // #/bandeja/aviso/<id> abre su «Ver por qué»; …/asignar, «Asignar a una persona» (los enlaces de la tarjeta flotante).
+    const avisoParam = /^aviso\/([^/]+)(\/asignar)?$/.exec(param || '');
+    if (avisoParam && avisoParam[2]) TM.avisoAssign(avisoParam[1], { onChange: () => reload(300) });
+    else if (avisoParam) openAviso(avisoParam[1]);
+    else if (param && !TABS.some((t) => t.id === param)) openAviso(param);
+    TM.avisoReload = () => reload(300);
     ctx.onChange(() => reload(100));
     ctx.poll(() => reload(), 60000);
     // Cuenta atrás de las reuniones.
     ctx.poll(() => root.querySelectorAll('[data-at]').forEach((n) => { n.textContent = Inbox.until(Number(n.dataset.at)); }), 20000);
     // Mientras una vigilancia revisa, se sigue de cerca.
     ctx.poll(() => { if (S.watch && S.watch.watches.some((w) => w.running)) reloadWatch(); }, 4000);
-    return () => clearTimeout(rt);
+    return () => { clearTimeout(rt); if (TM.avisoReload) TM.avisoReload = null; };
   },
 });

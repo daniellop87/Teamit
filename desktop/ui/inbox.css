@@ -161,3 +161,24 @@ button.it-chip.link:hover, button.it-chip.link:focus-visible { background: rgba(
 .item.k-reminder .btn.primary { background: #2F8F88; border-color: #2F8F88; color: #fff; }
 .item.k-reminder .btn.primary:hover { background: #36A39B; }
 .it-top .rem-bell { margin-left: -1px; }
+
+/* Avisos: nada cortado sin forma de leerlo entero. Título y frase en dos líneas, «por qué» en tres (entero al pasar el
+   ratón y en «Ver por qué»), datos y acciones que bajan de línea si no caben. Cada acción con su nombre. */
+.item.k-notice .ttl { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.item.k-notice .it-tldr { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.item.k-notice .it-top { align-items: flex-start; }
+.item.k-notice .it-top .it-sev, .item.k-notice .it-top .it-who { margin-top: 2px; }
+.item.k-notice.compact .it-chips { height: auto; }
+.item.k-notice .it-decide span { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.it-why { display: flex; align-items: flex-start; gap: 7px; font-size: 12.5px; line-height: 1.4; color: rgba(247,246,243,.8); min-width: 0; }
+.it-why .it-ic { flex: none; margin-top: 3px; color: rgba(247,246,243,.45); }
+.it-why span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.item.has-labels .it-foot, .item.compact.has-labels .it-foot { flex-wrap: wrap; }
+.item.has-labels .acts, .item.compact.has-labels .acts { flex-wrap: wrap; flex: 1 1 auto; gap: 6px; }
+.item.compact.has-labels .acts .btn.primary { max-width: none; }
+.btn.lb { display: inline-flex; align-items: center; gap: 6px; }
+.btn.lb .it-ic { flex: none; opacity: .8; }
+@media (max-width: 720px) {
+  .item.compact .btn.lb { width: 28px; padding: 0; justify-content: center; }
+  .item.compact .btn.lb .lbl { display: none; }
+}

@@ -318,7 +318,10 @@
       const r = await api('time/assist', { method: 'POST', body: { text: v } });
       if (!r.drafts.length) { out.replaceChildren(ui.notice(r.message, 'warn')); return; }
       text.value = '';
-      TM.toast(r.drafts.length === 1 ? 'Preparado un borrador. Revísalo e impútalo.' : 'Preparados ' + r.drafts.length + ' borradores. Revísalos e impútalos.', { kind: 'ok' });
+      // Lo que se rellenó con lo habitual de ese cliente («Lo que sé de ti»): se dice, para que se revise.
+      const habit = (r.items || []).find((it) => it.learned);
+      const why = habit ? ' He puesto lo que sueles con ' + (habit.client || 'ese cliente') + ': ' + [habit.learned.minutes ? fmt(habit.minutes) : '', habit.learned.description ? '«' + habit.description + '»' : ''].filter(Boolean).join(', ') + '.' : '';
+      TM.toast((r.drafts.length === 1 ? 'Preparado un borrador. Revísalo e impútalo.' : 'Preparados ' + r.drafts.length + ' borradores. Revísalos e impútalos.') + why, { kind: 'ok', ms: why ? 9000 : undefined });
       TM.refresh();
     } });
     text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go.click(); } });

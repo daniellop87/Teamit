@@ -20,6 +20,7 @@ import { connectorCaller } from './timetrack.js';
 import { estimateTokens, isTooLong, pickConnectors, rankConnectors, toolBudget, toolSearchOn } from './toolbudget.js';
 import { ContextError, KEEP_RECENT, RECENT_CHARS, RECENT_MESSAGES, clearContext, compactConversation, contextView, costView, historyLine, listMarkers, modelHistory, needsCompaction, saveContext, setModel } from './chat_context.js';
 import { chatReminder, chatReminderBlock, reminderChatLines } from './reminders.js';
+import { chatPrefBlock, prefChatLines, recordSignal } from './userlearn.js';
 
 export const MANAGER_ID = 'it-manager';
 export const MAX_MESSAGE = 8000;
@@ -72,7 +73,7 @@ function touchLive(id, { quiet = false } = {}) {
   if (!quiet) for (const fn of changeFns) { try { fn(id); } catch { /* quien escucha nunca rompe el chat */ } }
 }
 
-const BLOCK_KINDS = '(?:acciones|consultas|memoria|recordatorios)';
+const BLOCK_KINDS = '(?:acciones|consultas|memoria|recordatorios|preferencias)';
 const DONE_BLOCKS = new RegExp('```' + BLOCK_KINDS + '[ \\t]*\\r?\\n[\\s\\S]*?```', 'gi');
 const OPEN_BLOCK = new RegExp('```' + BLOCK_KINDS, 'i');
 
@@ -465,6 +466,8 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     ...peopleContextLines(db, { query: message, chat: true }),
     // Recordatorios de la persona: cuándo apuntarlos, cómo gestionarlos y un resumen de los próximos días (reminders.js).
     ...reminderChatLines(db, conv.created_by),
+    // Lo que sé de la persona: sus preferencias (dichas y aprendidas) y cómo guardar las nuevas (userlearn.js).
+    ...prefChatLines(db, conv.created_by, { query: message }),
     '',
     `Proyecto actual: ${project ? project.name : projectId}`,
     open.length ? 'Tickets abiertos en el proyecto (no los dupliques):' : 'No hay tickets abiertos en el proyecto.',
@@ -553,7 +556,7 @@ export function parseQueries(output) {
  * se descarta todo lo que no cumpla el formato, se limitan tamaños y el agente o la herramienta deben existir.
  */
 export function parseActions(db, output, catalog = [], { projectId = 'general' } = {}) {
-  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```(?:memoria|recordatorios)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
+  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```(?:memoria|recordatorios|preferencias)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
   const valid = new Set(db.prepare('SELECT id FROM agents WHERE retired_at IS NULL').all().map((a) => a.id));
   const actions = [];
   const seenAccess = new Set();
@@ -869,6 +872,8 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
           // Lo que apunta o cambia en los recordatorios de la persona: se hace ya (son suyos y ella lo ha pedido) y se dice con su enlace.
           let noted = [];
           try { noted = chatReminderBlock(db, conv, output); } catch { /* los recordatorios nunca rompen la respuesta */ }
+          // Lo que dice que prefiere, para siempre: a «Lo que sé de ti» (solo suyo), con una línea corta en la respuesta.
+          try { noted.push(...chatPrefBlock(db, conv, output)); } catch { /* las preferencias nunca rompen la respuesta */ }
           if (!visible && !actions.length && !noted.length) throw new Error('El IT Manager devolvió una respuesta vacía');
           // Los conectores se cierran antes de dar la respuesta por terminada: "libre" significa que no queda nada vivo.
           await pool?.closeAll();
@@ -1057,6 +1062,14 @@ async function applyConnectorCall(db, vault, action, conv, payload, user, access
   });
 }
 
+// Lo que la persona decide sobre una acción del IT Manager: una señal (tipo de acción, conector y herramienta; nunca los
+// argumentos). Por ahora solo se guarda: servirá para dar más autonomía en lo que siempre aprueba.
+const actionSignal = (db, user, action, kind, extra = {}) => {
+  let p = {};
+  try { p = JSON.parse(action.payload); } catch { /* sin datos */ }
+  recordSignal(db, user, { domain: 'chat', kind, rule: action.kind, scope: p.connector_name ?? '', scope_label: p.connector_name ?? '', ref: action.id, data: { tool: p.tool ?? '', ...extra } });
+};
+
 /** Ejecuta una acción propuesta con los permisos de quien la aprueba. Si falla antes de empezar, la acción sigue pendiente. */
 export async function applyAction(db, runtime, actionId, user, access, env = process.env, vault = null, { worker = null, caller = null } = {}) {
   const action = db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId);
@@ -1070,6 +1083,7 @@ export async function applyAction(db, runtime, actionId, user, access, env = pro
   // Imputar tiempo propuesto en el chat: solo lo de quien habla (sus borradores), con su clic como aprobación.
   if (action.kind === 'time_impute') {
     await applyTimeAction(db, action, user, { runtime, env, vault });
+    actionSignal(db, user, action, 'approved');
     return publicAction(db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId));
   }
 
@@ -1080,12 +1094,14 @@ export async function applyAction(db, runtime, actionId, user, access, env = pro
     } catch (err) {
       throw new ChatError(err.message, err.status ?? 409);
     }
+    actionSignal(db, user, action, 'approved');
     return publicAction(db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId));
   }
 
   if (action.kind === 'connector_call') {
     if (payload.connector_id === ACCESS_ID) await applyAccess(db, vault, action, conv, payload, user, access);
     else await applyConnectorCall(db, vault, action, conv, payload, user, access);
+    actionSignal(db, user, action, 'approved');
     return publicAction(db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId));
   }
 
@@ -1107,6 +1123,7 @@ export async function applyAction(db, runtime, actionId, user, access, env = pro
     actor: `user:${user.username}`, type: 'chat_action_applied', entity_type: 'chat_action', entity_id: actionId,
     project_id: conv.project_id, detail: { kind: action.kind, ...result },
   });
+  actionSignal(db, user, action, 'approved');
   if (result.review_id) runReview(db, runtime, result.review_id, env).catch((err) => console.error(err));
   if (result.ticket_ids?.length && worker) {
     // El equipo se pone a trabajar ya: no hace falta esperar al latido ni lanzar cada ticket a mano.
@@ -1122,6 +1139,7 @@ export function dismissAction(db, actionId, user) {
   if (!action || !canUseConversation(conv, user)) throw new ChatError('Acción no encontrada', 404);
   if (action.status !== 'proposed') throw new ChatError('Esta acción ya está decidida', 409);
   db.prepare("UPDATE chat_actions SET status = 'dismissed', decided_at = ?, decided_by = ? WHERE id = ?").run(Date.now(), user.username, actionId);
+  actionSignal(db, user, action, 'rejected');
   if (action.kind === 'time_impute') {
     // Sus borradores se van con ella (no hay nada que deshacer en Gestión: no se imputó).
     discardTimeAction(db, action, user);
@@ -1166,5 +1184,6 @@ export function redirectAction(db, runtime, actionId, user, access, rawText, env
     actor: `user:${user.username}`, type: 'approval_redirected', entity_type: 'chat_action', entity_id: actionId, project_id: conv.project_id,
     detail: { source: 'chat', tool: p.tool ?? '', chars: text.length },
   });
+  actionSignal(db, user, action, 'edited', { chars: text.length });
   return publicAction(db.prepare('SELECT * FROM chat_actions WHERE id = ?').get(actionId));
 }

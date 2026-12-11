@@ -47,7 +47,7 @@ export async function peopleApi({ db, runtime, vault, req, res, url, user, parts
     }
     if (id === 'suggest' && (m === 'GET' || m === 'POST')) {
       const q = m === 'GET' ? Object.fromEntries(url.searchParams) : await h.readJson(req);
-      return send(200, await suggest(db, q, { caller: call }));
+      return send(200, await suggest(db, q, { caller: call, user }));
     }
     if (id === 'assignments') {
       if (!sub && m === 'GET') return send(200, listAssignments(db, { status: url.searchParams.get('status') || null }));

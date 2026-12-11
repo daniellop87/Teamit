@@ -8,6 +8,7 @@ import { cachedOrganizations } from './timenow.js';
 import { clientIn, createReminder, getSettings, matchPerson, notifyDue, personIn } from './reminders.js';
 import { foldKeep, parseWhen, toolDate } from './reminder_dates.js';
 import { TeamsError, detectTeams, graphAccess } from './reminder_teams.js';
+import { reminderRuleOf, reminderSilencer } from './userlearn.js';
 
 /**
  * Teamit se da cuenta de lo que pide un seguimiento y lo deja como recordatorio (sugerido, salvo que la persona haya
@@ -410,8 +411,13 @@ export async function detectForUser(db, user, { tools, runtime = null, env: cfg 
           continue;
         }
       }
-      const r = createReminder(db, user, body, { now, source, status: mode === 'auto' || mode === 'active' ? 'active' : 'suggested', createdBy: 'agent' });
+      // Lo que la persona descarta siempre (o pidió no ver): se guarda ya descartado, para no sugerirlo ni contarlo otra vez.
+      const tag = reminderRuleOf(source, f);
+      const quiet = mode === 'active' ? null : reminderSilencer(db, user, { ...tag, title: f.title }, { now, count: false });
+      const r = createReminder(db, user, body, { now, source, status: mode === 'auto' || mode === 'active' ? 'active' : 'suggested', createdBy: 'agent', quiet: !!quiet });
       if (r.duplicate) continue;
+      db.prepare(`UPDATE reminders SET rule = ?, scope = ?${quiet ? ", status = 'dismissed'" : ''} WHERE id = ?`).run(tag.rule, tag.scope, r.reminder.id);
+      if (quiet) { reminderSilencer(db, user, { ...tag, title: f.title }, { now }); out.silenced = (out.silenced ?? 0) + 1; continue; }
       n += 1; out.created += 1;
       if (mode === 'auto' || mode === 'active') out.auto += 1; else out.suggested += 1;
     }
@@ -472,7 +478,7 @@ export async function detectForUser(db, user, { tools, runtime = null, env: cfg 
               if (!money.take(CALL_USD)) break;
               const thread = jsonOf(await tools.read('ver_hilo_ticket', { id: Number(t.ref), limite: 15 }));
               const m = pendingMention(listIn(thread), self);
-              if (m) findings.push({ title: `Te mencionan: #${t.ref}${t.title ? ` · ${t.title}` : ''}`, due_at: nextSlot(now), source_ref: t.ref, source_label: `Gestión #${t.ref}`, client: t.client,
+              if (m) findings.push({ kind: 'mention', title: `Te mencionan: #${t.ref}${t.title ? ` · ${t.title}` : ''}`, due_at: nextSlot(now), source_ref: t.ref, source_label: `Gestión #${t.ref}`, client: t.client,
                 source_link: /^https:\/\//.test(t.link) ? t.link : '', reason: `${m.author || 'Alguien'} te menciona y sigue sin respuesta: «${m.text}»`, source_key: `ticket:${t.ref}:mention:${m.at ?? hash(m.text)}` });
             }
           }

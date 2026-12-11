@@ -22,6 +22,8 @@
       h('span', { class: 'me' }, TM.initials(me.username || '?')),
       h('div', { class: 'grow' }, h('div', { class: 'ellipsis', style: 'font-weight:600' }, me.username || 'Teamit'), h('div', { class: 'muted small' }, me.role === 'admin' ? 'Administración' : 'Miembro')),
       ui.iconBtn('more', { title: 'Más', onclick: async (e) => { const anchor = e.currentTarget; const track = TM.web ? null : await inv('time_tracking').catch(() => null); ui.menu(anchor, [
+        // Lo que sé de ti: personal y privado, por eso vive en tu cuenta y no en el lateral.
+        { label: 'Lo que sé de ti', icon: 'person', run: () => TM.go('sobre-ti') },
         { label: 'Cambiar mi contraseña', icon: 'lock', run: changePassword },
         { label: 'Voz y micrófono', icon: 'mic', run: () => voiceSettings() },
         '-',
@@ -83,6 +85,7 @@
         { group: 'Hacer', label: 'Nueva tarea', icon: 'plus', run: () => TM.go('tablero', 'nueva') },
         { group: 'Hacer', label: 'Hablar', icon: 'mic', hint: 'Ctrl+Alt+Espacio', run: () => listen() },
         { group: 'Hacer', label: 'Voz y micrófono', icon: 'gear', run: () => voiceSettings() },
+        { group: 'Ir a', label: 'Lo que sé de ti', icon: 'person', run: () => TM.go('sobre-ti') },
         { group: 'Hacer', label: 'Nueva conversación con el IT Manager', icon: 'chat', run: () => TM.go('conversacion', 'nueva') },
         { group: 'Hacer', label: 'Nueva vigilancia', icon: 'eye', run: () => TM.go('bandeja', 'vigilancias') },
         ...state.projects.filter((p) => p.id !== state.project).map((p) => ({ group: 'Proyecto', label: 'Cambiar a ' + p.name, icon: 'flag', run: () => TM.setProject(p.id) })),
