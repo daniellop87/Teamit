@@ -621,8 +621,8 @@ export async function runDaily(db, user, { runtime = null, env = process.env, no
         for (const p of v.proposals) {
           const cur = await currentTarget(db, p.kind, p.id);
           if (!cur) { summary.dropped += 1; continue; }
-          addProposal(db, u, { run, day, kind: p.kind, id: cur.t.id, label: cur.t.title, current: cur.text, proposed: `${cur.text.replace(/\s+$/, '')}\n\n${p.text}`, reason: p.reason }, now);
-          summary.proposals += 1;
+          if (addProposal(db, u, { run, day, kind: p.kind, id: cur.t.id, label: cur.t.title, current: cur.text, proposed: `${cur.text.replace(/\s+$/, '')}\n\n${p.text}`, reason: p.reason }, now)) summary.proposals += 1;
+          else summary.dropped += 1;
         }
         summary.stage_b = 'done';
       } catch (e) {
@@ -883,8 +883,9 @@ export function weekReport(db, user, { since, now = Date.now(), sum = {} } = {})
   const pend = pendingDudas(db, user, now).length;
   const lines = [{ text: `Esta semana he aprendido ${lessons.length === 1 ? '1 cosa nueva' : `${lessons.length} cosas nuevas`} y he confirmado ${reinf.length === 1 ? '1 que ya sabía' : `${reinf.length} que ya sabía`}.`, link: '#/sobre-ti/diario' }];
   for (const i of lessons.slice(0, 4)) lines.push({ text: `${i.scope === 'equipo' ? 'Equipo · ' : ''}${clip(i.text, 140)}`, link: `#/sobre-ti/diario/${i.id}` });
-  if (sum.merged || sum.memories) lines.push({ text: `He juntado ${sum.merged + (sum.memories ?? 0)} cosas repetidas.`, link: '#/sobre-ti/diario' });
-  if (sum.retired) lines.push({ text: `He dejado en pausa ${sum.retired} que ya no usabas.`, link: '#/sobre-ti' });
+  const merged = (sum.merged ?? 0) + (sum.memories ?? 0);
+  if (merged) lines.push({ text: merged === 1 ? 'He juntado 1 cosa repetida.' : `He juntado ${merged} cosas repetidas.`, link: '#/sobre-ti/diario' });
+  if (sum.retired) lines.push({ text: sum.retired === 1 ? 'He dejado en pausa 1 cosa que ya no usabas.' : `He dejado en pausa ${sum.retired} cosas que ya no usabas.`, link: '#/sobre-ti' });
   if (pend) lines.push({ text: pend === 1 ? 'Tengo 1 duda para ti.' : `Tengo ${pend} dudas para ti.`, link: '#/sobre-ti/dudas' });
   while (lines.length < 5) {
     const extra = [{ text: 'Todo lo aprendido se puede olvidar o corregir desde el Diario.', link: '#/sobre-ti/diario' },
