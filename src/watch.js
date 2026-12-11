@@ -13,6 +13,8 @@ import { WORK_RULES, learnToolUse, saveLearned, taskMemoryLines, toolMemoryLines
 import { recordUndo } from './undo.js';
 import { agentReminders } from './reminders.js';
 import { runInfo, whyFields, whyLine } from './watch_why.js';
+import { normalizePanel, panelPromptLines } from './panel.js';
+import { savePanel } from './panel_store.js';
 
 /**
  * Vigilancia proactiva. Cada cierto tiempo el IT Manager revisa lo que se le ha pedido (el correo, los tickets...),
@@ -375,6 +377,7 @@ export function buildWatchPrompt({ db, watch, native = null, known = [], now = D
     ...selfLines(knownSelves(db, watch.created_by)),
     'Si el aviso es una reunión o algo con hora (una llamada, una visita, un vencimiento de hoy), añade "starts_at": fecha y hora de inicio en ISO 8601 con zona: Teamit te lo recuerda justo antes.',
     'Si ves algo que la persona debe recordar o hacer con fecha (una visita a un cliente, un seguimiento, algo prometido por correo), añade además un bloque ```recordatorios con un array JSON (máximo 5): [{"titulo", "cuando": "AAAA-MM-DD HH:MM" o «el jueves a las 10», "nota", "persona", "cliente"}]. Se le sugieren en Recordatorios; no crean incidencias ni escriben en ningún sistema.',
+    ...panelPromptLines('watch'),
     'La persona lee los avisos de un vistazo y no se para a leer párrafos: "title", "tldr", "facts", "decide", "who", "ask" y "action" deben entenderse en tres segundos, sin jerga ni detalles (los detalles van en summary, research y proposal).',
     `"tickets" es opcional (máximo ${MAX_TICKETS_PER_ITEM} por aviso). "missing" es opcional (máximo 3). Fuera del bloque, escribe solo una línea de resumen y, si has aprendido algo de las herramientas, el bloque memoria.`,
     '',
@@ -418,6 +421,8 @@ export function parseItems(db, output) {
         ...(startsAt(raw.starts_at) ? { starts_at: startsAt(raw.starts_at) } : {}),
         missing: (Array.isArray(raw.missing) ? raw.missing : []).map((m) => clean(m, 160)).filter(Boolean).slice(0, 3),
         ...glanceFields(raw), ...ownerFields(raw), ...whyFields(raw) },
+      // El panel del aviso (panel.js): validado y recortado; se guarda aparte (tabla panels).
+      panel: raw.panel ? normalizePanel(raw.panel) : null,
     });
   }
   return items;
@@ -479,6 +484,7 @@ export async function runWatch(db, runtime, vault, watchId, { env = process.env 
       const r = insert.run(id, watchId, runId, it.source_key, it.severity, it.title, it.summary, it.research, it.proposal, JSON.stringify(it.tickets), JSON.stringify(withSelf(it.brief ?? {}, selves)), Date.now());
       if (Number(r.changes) === 1) {
         created += 1;
+        if (it.panel) savePanel(db, { kind: 'watch', refId: id, source: 'agente', panel: it.panel, createdBy: watch.created_by });
         logEvent(db, { actor: `agent:${manager.id}`, type: it.severity === 'urgent' ? 'watch_item_urgent' : 'watch_item_new', entity_type: 'watch_item', entity_id: id, project_id: watch.project_id, detail: { watch: watch.name } });
       }
     }
