@@ -19,6 +19,7 @@
     "allow-fit",
     "allow-hud-context",
     "allow-strip-info",
+    "allow-strip-want",
     "allow-show-surface",
     "allow-open-teamit",
     "allow-hand-data",

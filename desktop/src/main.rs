@@ -17,6 +17,8 @@
 
 #[cfg(windows)]
 mod voice;
+#[cfg(windows)]
+mod taskbar_ui;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,6 +59,7 @@ struct Shared {
     seen: Mutex<Option<HashSet<String>>>,     // lo que ya te ha enseñado (None hasta la primera lectura)
     hand: Mutex<Vec<String>>,                 // lo que la mano tiene que enseñarte, en orden
     strip_at: Mutex<Option<(i32, i32, u32, u32)>>,
+    strip_want: Mutex<f64>,                   // lo que ocupa el contenido de la tira (píxeles lógicos), lo dice la propia tira
     raised_at: Mutex<Option<Instant>>,
     wake_on: AtomicBool,       // escuchar «Oye Teamit»
     dictating: AtomicBool,     // dictando ahora: la escucha de la palabra suelta el micrófono
@@ -485,9 +488,11 @@ fn pulse_loop(app: AppHandle) {
 
 /* ---------- Tira en la barra de tareas ---------- */
 
-/// Dónde va la tira (píxeles físicos), o None si ahora no tiene sitio.
+/// Dónde va la tira (píxeles físicos), o None si ahora no tiene sitio. Ocupa lo que necesita su contenido (`want`, en
+/// píxeles lógicos) hasta donde empiezan los iconos centrados (`icons_at`, el botón Inicio); si no se sabe dónde empiezan,
+/// como mucho una cuarta parte de la barra.
 #[cfg(windows)]
-fn strip_rect(w: &WebviewWindow, t: &win::Taskbar) -> Option<(i32, i32, u32, u32)> {
+fn strip_rect(w: &WebviewWindow, t: &win::Taskbar, want: f64, icons_at: Option<i32>) -> Option<(i32, i32, u32, u32)> {
     let (tw, th) = (t.right - t.left, t.bottom - t.top);
     // Solo con la barra abajo, fija y con los iconos centrados: es cuando queda libre el hueco de la izquierda.
     if t.autohide || t.left_aligned || tw <= th || th < 24 { return None; }
@@ -499,10 +504,15 @@ fn strip_rect(w: &WebviewWindow, t: &win::Taskbar) -> Option<(i32, i32, u32, u32
     let sc = m.scale_factor();
     // Con Widgets activado, su botón (el tiempo) ocupa el principio de la barra.
     let offset = ((if t.widgets { 196.0 } else { 10.0 }) * sc) as i32;
-    let width = ((STRIP_W * sc) as i32).min((tw as f64 * 0.25) as i32 - offset);
+    let x = t.left + offset;
+    let room = match icons_at.filter(|&s| s > x + (200.0 * sc) as i32 && s < t.left + tw / 2) {
+        Some(s) => s - x - (16.0 * sc) as i32,
+        None => (tw as f64 * 0.25) as i32 - offset,
+    };
+    let width = ((want.max(200.0) * sc).ceil() as i32).min(room);
     if width < (200.0 * sc) as i32 { return None; }
     let pad = (5.0 * sc) as i32;
-    Some((t.left + offset, t.top + pad, width as u32, (th - 2 * pad).max(1) as u32))
+    Some((x, t.top + pad, width as u32, (th - 2 * pad).max(1) as u32))
 }
 
 #[cfg(windows)]
@@ -510,11 +520,20 @@ fn strip_loop(app: AppHandle) {
     std::thread::spawn(move || {
         let mut placed: Option<(i32, i32, u32, u32)> = None;
         let mut edge: Option<(i32, i32, u32, u32)> = None;
+        // Dónde empiezan los iconos centrados: se vuelve a mirar cada pocos segundos (cambian al anclar o abrir programas).
+        let probe = taskbar_ui::Probe::new();
+        let mut icons_at: Option<i32> = None;
+        let mut probed: Option<Instant> = None;
         loop {
             std::thread::sleep(Duration::from_millis(800));
             let Some(w) = app.get_webview_window("strip") else { continue };
             let on = *app.state::<Shared>().strip_on.lock().unwrap();
-            let want = if on { win::taskbar().and_then(|t| strip_rect(&w, &t)) } else { None };
+            if on && probed.map_or(true, |p| p.elapsed() >= Duration::from_secs(4)) {
+                icons_at = probe.as_ref().and_then(|p| p.start_left());
+                probed = Some(Instant::now());
+            }
+            let content = *app.state::<Shared>().strip_want.lock().unwrap();
+            let want = if on { win::taskbar().and_then(|t| strip_rect(&w, &t, content, icons_at)) } else { None };
             match want {
                 Some(r) => {
                     let Ok(h) = w.hwnd() else { continue };
@@ -1166,6 +1185,13 @@ async fn save_backup(app: AppHandle) -> Value {
     }
 }
 
+/// La tira dice cuánto ocupa su contenido (píxeles lógicos) para que su ventana se ajuste a él.
+#[tauri::command]
+fn strip_want(app: AppHandle, width: f64) {
+    if !width.is_finite() { return; }
+    *app.state::<Shared>().strip_want.lock().unwrap() = width.clamp(200.0, 1200.0);
+}
+
 #[tauri::command]
 fn open_teamit(app: AppHandle, path: Option<String>) {
     hide(&app, "hud");
@@ -1202,6 +1228,7 @@ fn main() {
             seen: Mutex::new(None),
             hand: Mutex::new(vec![]),
             strip_at: Mutex::new(None),
+            strip_want: Mutex::new(STRIP_W),
             raised_at: Mutex::new(None),
             wake_on: AtomicBool::new(pref("palabra", false)),
             dictating: AtomicBool::new(false),
@@ -1214,7 +1241,7 @@ fn main() {
             ahora_hidden_at: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
-            api, hud_state, hide_window, fit, hud_context, strip_info, show_surface, open_teamit,
+            api, hud_state, hide_window, fit, hud_context, strip_info, strip_want, show_surface, open_teamit,
             hand_data, hand_done, hand_reveal, hand_focus, refresh_inbox, voice_listen, voice_status, voice_busy, win_ctl, open_url, save_backup, time_tracking
         ])
         // Micrófono sin preguntar cada vez, pero solo para nuestras propias pantallas (todas cargan páginas del programa, nunca
