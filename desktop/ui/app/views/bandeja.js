@@ -250,6 +250,9 @@ TM.view('bandeja', {
           b.action ? h('div', { class: 'gl-a selectable' }, b.action, b.to ? h('span', { class: 'muted' }, ' → ' + b.to) : null) : null));
       }
       out.push(quick);
+      // El panel del aviso (del IT Manager o de «Hazme un panel»). Uno automático no se enseña: «En 10 segundos» ya lo cubre.
+      if (TM.panel) out.push(TM.panel.lazy({ kind: 'watch', id: i.id, skipAuto: true, ctx: { reply: (text) => { TM.closeDrawer(); TM.askManager('Sobre el aviso «' + i.title + '»: ' + text); } } }));
+
       out.push(h('div', { class: 'row wrap inbox-v-tags' },
         ui.badge(SEV[i.severity] ? SEV[i.severity][0] : i.severity, SEV[i.severity] ? SEV[i.severity][1] : '', { dot: true }),
         originBadge(b.source),
