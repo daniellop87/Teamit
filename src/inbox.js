@@ -8,6 +8,7 @@ import { timeNudges } from './timetrack.js';
 import { vaultInboxItems } from './vault_view.js';
 import { reminderInboxItems } from './reminders.js';
 import { learnedInboxItems } from './userlearn.js';
+import { splitWho } from './watch_why.js';
 
 /**
  * Bandeja de lo que espera a una persona, en un solo sitio: preguntas de los agentes, decisiones (planes, cambios,
@@ -18,7 +19,8 @@ import { learnedInboxItems } from './userlearn.js';
  * { key, kind, id, severity: urgent|normal|info, who: {id, name, title}, from, title, body, ask, proposal, link, source,
  *   options[], project_id, ticket_id, created_at, actions: [{ id, label, method, path, body?, primary?, reply? }] }
  * Los avisos traen además lo de un vistazo: { tldr, facts: [{label, value, kind}], due: 'AAAA-MM-DD', decide, research } y,
- * si se sabe, de quién es: { owner: 'Andrés Fierro', mine: true|false, owner_kind: 'user'|'other'|'none' } (si no se sabe, no vienen).
+ * si se sabe, de quién es: { owner: 'Andrés Fierro', mine: true|false, owner_kind: 'user'|'other'|'none' } (si no se sabe, no vienen),
+ * y para agrupar y filtrar: { watch_name, client, person (quien envió o abrió lo que se vio), since: 'AAAA-MM-DD' } (lo que no se sabe no viene).
  * Los cambios propuestos (change, y proposal cuando es un cambio en un sistema) traen además: sentence (qué va a pasar, en
  * castellano llano), for_whom (a quién asigna trabajo, por su nombre), origin ({ task, root, alert, source: {label, link},
  * client, project, chat }), connector_name, tool y arguments (para «Detalles»), group (la tarea de la que salen) y la acción
@@ -47,6 +49,17 @@ const glance = (b, i) => ({
   ...(typeof b.mine === 'boolean' ? { mine: b.mine } : {}),
   ...(['user', 'other', 'none'].includes(b.owner_kind) ? { owner_kind: b.owner_kind } : {}),
 });
+/**
+ * Para agrupar y filtrar la Bandeja: el cliente (lo que dijo la revisión o la empresa de «Persona · Empresa»), la persona
+ * de lo que se vio (quien envió el correo o abrió la incidencia) y desde cuándo está pendiente. Lo que no se sabe no viene.
+ */
+const about = (b) => {
+  const ev = b.evidence && typeof b.evidence === 'object' ? b.evidence : {};
+  const split = splitWho(b.who);
+  const client = clip(b.client || split.company, 120);
+  const person = clip(ev.from || split.person, 120);
+  return { ...(client ? { client } : {}), ...(person ? { person } : {}), ...(typeof b.since === 'string' && b.since ? { since: b.since.slice(0, 10) } : {}) };
+};
 
 /**
  * Un botón de un aviso, con su ruta. Lo que hace el servidor va a /act con su clave (el servidor la busca entre las que
@@ -144,7 +157,7 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null } 
         key: `meeting:${i.id}${soon ? ':soon' : ''}`, kind: 'meeting', id: i.id, severity: soon ? (i.severity === 'urgent' ? 'urgent' : 'normal') : 'info',
         who: who('it-manager'), from: clip(b.who, 120), title: i.title, ask: clip(b.ask, 300), body: clip(i.summary, 600),
         proposal: clip(b.action || i.proposal, 300), source: b.source || 'calendario', link: b.link || '#/avisos', starts_at: b.starts_at, soon,
-        created_at: i.created_at, ...glance(b, i),
+        created_at: i.created_at, ...glance(b, i), ...about(b), watch_name: i.watch_name,
         actions: [
           ...(b.link ? [act('open', 'Entrar', 'OPEN', b.link, { primary: true })] : []),
           act('dismiss', 'Listo', 'POST', `/api/watch/items/${i.id}/dismiss`, { body: {}, primary: !b.link }),
@@ -161,7 +174,7 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null } 
       proposal: clip(b.action || i.proposal, 300), source: b.source || '', link: b.link || '#/avisos', reminder: Boolean(i.reminded_at),
       created_at: i.reminded_at || i.created_at, ...glance(b, i),
       // Por qué te aviso: la misma frase en todas las pantallas (watch_why.js).
-      why: i.why, watch_name: i.watch_name,
+      why: i.why, watch_name: i.watch_name, ...about(b),
       actions, questions, actions_from: i.origen,
     });
   }
