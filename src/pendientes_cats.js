@@ -26,7 +26,7 @@ const uniq = (a) => [...new Set(a)];
 export const CATEGORIES = [
   { key: 'cierre_becario', label: 'Cierres de becarios', instruction: 'Aprobar o rechazar el cierre.', refKind: 'ticket', agent: 'service-desk-lead',
     re: /cierres? (de )?becari|solicitud(es)? de cierre|cierre/,
-    guide: 'Comprueba que la incidencia está de verdad resuelta: que el hilo cierra el problema con el cliente, que la checklist no tiene obligatorias pendientes, que hay tiempo imputado razonable y que la solución está escrita. Si algo falta, recomienda rechazar y redacta para el becario un motivo claro, amable y concreto (qué falta y cómo arreglarlo).' },
+    guide: 'Comprueba que la incidencia está de verdad resuelta: que el hilo cierra el problema con el cliente, que la checklist no tiene obligatorias pendientes, que hay tiempo imputado razonable y que la solución está escrita. Gestión ya pasa su propia revisión automática (ia: aprobada, recurrida…; ia_motivos: por qué): compruébala con lo leído (por ejemplo, «no hay tiempo imputado» con ver_tiempos_ticket) y, si sigue sin resolverse, recomienda rechazar. Si algo falta, recomienda rechazar y redacta para el becario un motivo claro, amable y concreto (qué falta y cómo arreglarlo; por ejemplo, que impute el tiempo dedicado con una nota de lo que hizo).' },
   { key: 'tipo_actuacion', label: 'Tipo de actuación no admitido', instruction: 'Corregir el tipo en la incidencia o admitirlo en el cliente.', refKind: 'ticket', agent: 'service-desk-lead',
     re: /tipo.{0,6}actuacion|actuacion no admitid/,
     guide: 'Compara el tipo de actuación de la incidencia con los que admite el cliente. Lo normal es corregir la incidencia a un tipo admitido (di cuál y por qué encaja con lo que se hizo); admitir el tipo en el cliente solo tiene sentido si ese cliente de verdad contrata ese tipo de trabajo. Di cuál de las dos es más sensata y por qué.' },
@@ -145,12 +145,17 @@ function pickRaw(o, re) {
 const boolOf = (v) => (v === true || v === 'true' || v === 1 || v === 'si' || v === 'sí' ? true : v === false || v === 'false' || v === 0 || v === 'no' ? false : null);
 const idOf = (v) => { const m = /\d{1,9}/.exec(String(v ?? '')); return m ? m[0] : ''; };
 
-/** AAAA-MM-DD de lo que diga Gestión («2026-12-11T…», «hoy», «hace 3 días»…). */
+/**
+ * AAAA-MM-DD de lo que diga Gestión: «2026-12-11 12:09» (hora local, listar_aprobaciones), «1796903466.63» (segundos
+ * desde 1970 en texto, ver_ticket), «hoy», «hace 3 días»…
+ */
 export function sinceOf(v, now = Date.now()) {
   const s = String(v ?? '').trim();
+  const day = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
   if (m) return `${m[1]}-${m[2]}-${m[3]}`;
-  const day = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  if (/^\d{9,10}(\.\d+)?$/.test(s)) return day(Number(s) * 1000);
+  if (/^\d{12,13}$/.test(s)) return day(Number(s));
   const f = fold(s);
   if (f === 'hoy') return day(now);
   if (f === 'ayer') return day(now - DAY);
@@ -169,8 +174,12 @@ const MINE_FLAG = /^(te toca|tu turno|mio|para ti|es mio|mine)$/;
 const WHO = /^(becario|solicitante|pedido por|tecnico|requested by|autor|quien)$/;
 const LINK = /^(enlace|url|link)$/;
 
-/** Un elemento tal como lo dé Gestión, en la forma común. category: la clave; sub: etapa | consulta (velas). */
-function normItem(o, category, { source, sub = '' } = {}) {
+/**
+ * Un elemento tal como lo dé Gestión, en la forma común. category: la clave; sub: etapa | consulta (velas).
+ * approval: viene de listar_aprobaciones, donde «id» es SIEMPRE el de la solicitud (en un cierre, la incidencia va en
+ * «ticket_id»; resolver_solicitud_cierre pide la incidencia, resolver_solicitud_etapa la solicitud).
+ */
+function normItem(o, category, { source, sub = '', approval = false } = {}) {
   const cat = CATEGORY.get(category);
   let refKind = cat.refKind;
   let refId = '', requestId = '';
@@ -180,8 +189,9 @@ function normItem(o, category, { source, sub = '' } = {}) {
   const req = idOf(pick(o, /^(solicitud( id)?|request id|id solicitud|consulta id)$/));
   const id = idOf(pick(o, /^id$/));
   const kindTxt = fold(pick(o, /^(tipo|kind|clase)$/));
-  if (refKind === 'horizonte') { refId = hz || (req ? '' : id); requestId = req || (hz ? id : ''); }
+  if (refKind === 'horizonte') { refId = hz || (req || approval ? '' : id); requestId = req || (hz || approval ? id : ''); }
   else if (refKind === 'externo') refId = ex || id;
+  else if (category === 'cierre_becario' && approval) { refId = tk; requestId = tk ? '' : req || id; }
   else if (category === 'cierre_becario') { refId = tk || id; requestId = req && req !== refId ? req : ''; }
   else { refId = tk || id; requestId = req; }
   if (/horizonte|vela/.test(kindTxt) && refKind !== 'horizonte') refKind = 'horizonte';
@@ -208,6 +218,13 @@ function normItem(o, category, { source, sub = '' } = {}) {
     if (Array.isArray(cur)) out.detail.etiquetas_proyecto = cur.map((x) => one(scalar(x), 80)).filter(Boolean).slice(0, 30);
   }
   if (category === 'categorias_pedidas') out.detail.pedida = one(pick(o, /^(categoria|categoria pedida|nombre categoria|pedida)$/), 120);
+  // Cierres: el id de la solicitud (solo para enseñarlo) y la revisión automática de Gestión («ia»: aprobada | recurrida…,
+  // con sus motivos). Se enseñan como prueba y el especialista los comprueba.
+  if (category === 'cierre_becario') {
+    if (approval && id && id !== refId) out.detail.solicitud_id = id;
+    const motivos = pickRaw(o, /^(ia motivos|motivos ia)$/);
+    if (Array.isArray(motivos)) out.detail.ia_motivos = motivos.map((x) => one(scalar(x), 300)).filter(Boolean).slice(0, 8);
+  }
   if (!out.title) out.title = one(pick(o, /^(descripcion|motivo|nota)$/), 200) || (refId ? `#${refId}` : cat.label);
   return out;
 }
@@ -243,21 +260,31 @@ function listsOf(obj) {
 
 export const MAX_PER_CATEGORY = 30;
 
+const subOf = (t) => (/consulta/.test(t) ? 'consulta' : /estudio|etapa/.test(t) ? 'etapa' : /cierre/.test(t) ? 'cierre' : '');
+const PENDING = /^(pending|pendiente|abierta|open)$/;
+
 /**
- * listar_aprobaciones → elementos de «Cierres de becarios» y «Velas esperando al arquitecto». Acepta una lista con «tipo»
- * en cada elemento o listas separadas (cierres, estudios, consultas). Devuelve { items, ok } (ok: false si no se entiende).
+ * listar_aprobaciones → elementos de «Cierres de becarios» y «Velas esperando al arquitecto». La forma real es
+ * { cierres: [...], etapas: [...] } (y, si un día llegan aparte, consultas: [...]); la lista de cada clave manda sobre el
+ * «tipo» del elemento. Si no trae esas claves, se busca cualquier lista con «tipo». Lo que no esté pendiente se salta.
+ * Devuelve { items, ok } (ok: false si no se entiende).
  */
 export function parseApprovals(text) {
   const obj = parseJsonLoose(text);
   if (obj == null) return { items: [], ok: false };
+  const known = obj && typeof obj === 'object' && !Array.isArray(obj)
+    ? Object.entries(obj).filter(([k, v]) => Array.isArray(v) && subOf(fold(k))).map(([k, v]) => ({ key: k, list: v, sub: subOf(fold(k)) }))
+    : [];
+  const lists = known.length ? known : listsOf(obj).map(({ key, list }) => ({ key, list, sub: '' }));
   const items = [];
-  for (const { key, list } of listsOf(obj)) {
+  for (const { key, list, sub: byKey } of lists) {
     for (const o of list) {
       if (!o || typeof o !== 'object' || Array.isArray(o)) continue;
-      const t = fold(`${pick(o, /^(tipo|kind|clase|categoria)$/)} ${key}`);
-      const sub = /consulta/.test(t) ? 'consulta' : /estudio|etapa/.test(t) ? 'etapa' : /cierre/.test(t) ? 'cierre' : '';
+      const estado = fold(pick(o, /^(estado|status)$/));
+      if (estado && !PENDING.test(estado)) continue;
+      const sub = byKey || subOf(fold(`${pick(o, /^(tipo|kind|clase|categoria)$/)} ${key}`));
       if (!sub) continue;
-      const it = normItem(o, sub === 'cierre' ? 'cierre_becario' : 'velas_arquitecto', { source: 'listar_aprobaciones', sub: sub === 'cierre' ? '' : sub });
+      const it = normItem(o, sub === 'cierre' ? 'cierre_becario' : 'velas_arquitecto', { source: 'listar_aprobaciones', sub: sub === 'cierre' ? '' : sub, approval: true });
       if (it.ref_id || it.request_id) items.push(it);
     }
   }
@@ -358,18 +385,32 @@ export function parseAdmitted(text) {
   return { restricted: r ?? admitted.length > 0, admitted };
 }
 
-/** Lo que importa de ver_ticket: tipo de actuación, nivel, categoría, cliente, asunto, estado. */
+/** Lo que falta por clasificar (clasificacion_pendiente de ver_ticket), dicho en castellano. */
+export const CLASS_LABEL = { action: 'tipo de actuación', catmain: 'categoría principal', catother: 'otras categorías', group: 'nivel', onsite: 'presencial o no' };
+
+/**
+ * Lo que importa de ver_ticket: tipo de actuación, nivel, categoría, cliente, asunto, estado ({ id, nombre }), lo que falta
+ * por clasificar (clasificacion_pendiente: action, catmain, catother, group, onsite), la checklist (tareas: { hechas,
+ * obligatorias_pendientes, total }), quién la lleva y cuándo se creó (segundos desde 1970 en texto).
+ */
 export function parseTicket(text) {
   const o0 = parseJsonLoose(text);
   if (!o0 || typeof o0 !== 'object' || Array.isArray(o0)) return {};
   const o = o0.ticket && typeof o0.ticket === 'object' ? o0.ticket : o0.incidencia && typeof o0.incidencia === 'object' ? o0.incidencia : o0;
+  const tasks = pickRaw(o, /^(tareas|checklist)$/);
+  const num = (v) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : null);
   return {
-    action_type: one(pick(o, /^(action type|tipo de actuacion|tipo actuacion|tipo)$/), 120),
+    action_type: one(pick(o, /^(action type|tipo de actuacion|tipo actuacion)$/), 120),
     group: one(pick(o, /^(group|grupo|nivel)$/), 60),
     category: one(pick(o, /^(category main|categoria|categoria principal)$/), 120),
     client: one(pick(o, CLIENT), 120),
     subject: one(pick(o, TITLE), 200),
     status: one(pick(o, /^(estado|status)$/), 40),
+    pending_class: strList(pickRaw(o, /^(clasificacion pendiente|pending classification)$/)).map((x) => x.toLowerCase()).slice(0, 10),
+    tasks: tasks && typeof tasks === 'object' && !Array.isArray(tasks)
+      ? { done: num(tasks.hechas), required_pending: num(tasks.obligatorias_pendientes), total: num(tasks.total) } : null,
+    assignee: one(pick(o, /^(asignado a|assignee|tecnico)$/), 80),
+    created: sinceOf(pick(o, /^(creado|created( at)?)$/)),
   };
 }
 
@@ -406,8 +447,26 @@ export function prepReads(it) {
     default: return [];
   }
 }
+/**
+ * Lo que hay que leer después, con lo ya leído: en «Tipo de actuación», si «Te esperan» no traía el cliente, los tipos que
+ * admite el cliente que dice la incidencia.
+ */
+export function moreReads(it, reads = {}) {
+  if (it.category === 'tipo_actuacion' && !it.client && !(reads.ver_tipos_actuacion_cliente ?? []).length && (reads.ver_ticket ?? []).length) {
+    const t = parseTicket(reads.ver_ticket[0]);
+    if (t.client) return [['ver_tipos_actuacion_cliente', { organizacion: t.client }]];
+  }
+  return [];
+}
+
 /** Las categorías que necesitan los valores válidos de empezar_aqui. */
 export const NEEDS_CATALOG = new Set(['revision_niveles', 'categorias_pedidas', 'categoria_proyecto']);
+/** ¿Hacen falta los valores de empezar_aqui? También en «Tipo de actuación» si el cliente admite todos (restringido: false). */
+export function needsCatalog(it, reads = {}) {
+  if (NEEDS_CATALOG.has(it.category)) return true;
+  const adm = (reads.ver_tipos_actuacion_cliente ?? [])[0];
+  return it.category === 'tipo_actuacion' && !!adm && parseAdmitted(adm).restricted === false;
+}
 
 /**
  * El contexto con el que se construyen las opciones y el cambio exacto: ids, cliente y las listas leídas de Gestión.
@@ -421,13 +480,32 @@ export function buildContext(it, { reads = {}, catalog = null, people = [] } = {
     client: it.client || ticket.client || '',
   };
   const cat = catalog ?? { grupos: [], categorias: [], tipos_actuacion: [], etiquetas: [] };
+  const warnings = [];
+  const missing = (ticket.pending_class ?? []).map((k) => CLASS_LABEL[k] ?? k);
+  if (it.category === 'cierre_becario') {
+    // La revisión automática de Gestión y la checklist: hechos que se enseñan siempre, se elija lo que se elija.
+    const ia = one(it.detail?.ia ?? '', 40);
+    const motivos = Array.isArray(it.detail?.ia_motivos) ? it.detail.ia_motivos : [];
+    ctx.ia = ia;
+    ctx.ia_motivos = motivos;
+    if (ia && !/^(aprobada|ok|valida|correcta)$/.test(fold(ia))) warnings.push(`La revisión automática de Gestión dice «${ia}»${motivos.length ? `: ${motivos.join(' ')}` : '.'}`);
+    ctx.required_pending = ticket.tasks?.required_pending ?? null;
+    if (ctx.required_pending > 0) warnings.push(`La checklist tiene ${ctx.required_pending} ${ctx.required_pending === 1 ? 'tarea obligatoria pendiente' : 'tareas obligatorias pendientes'}: aprobar fallaría.`);
+    if (missing.length) warnings.push(`A la incidencia le falta por clasificar: ${missing.join(', ')}. Al aprobar, Gestión puede negarse a cerrarla hasta que se rellene.`);
+  }
   if (it.category === 'tipo_actuacion') {
     const adm = first('ver_tipos_actuacion_cliente') ? parseAdmitted(first('ver_tipos_actuacion_cliente')) : { restricted: null, admitted: [] };
     ctx.current_type = ticket.action_type || one(it.detail?.tipo_actuacion ?? it.detail?.action_type ?? '', 120);
-    ctx.admitted = adm.admitted.filter((t) => fold(t) !== fold(ctx.current_type));
+    ctx.no_type = !ctx.current_type && (ticket.pending_class ?? []).includes('action');
+    // restringido: false = el cliente admite todos: se ofrecen los tipos válidos de Gestión (empezar_aqui).
+    const pool = adm.restricted === false ? cat.tipos_actuacion : adm.admitted;
+    ctx.admitted = pool.filter((t) => fold(t) !== fold(ctx.current_type));
     ctx.restricted = adm.restricted;
     ctx.all_admitted = adm.admitted;
+    if (adm.restricted === true) warnings.push(`El cliente solo admite: ${adm.admitted.join(', ') || '(ninguno)'}.`);
+    if (ctx.no_type) warnings.push('La incidencia aún no tiene tipo de actuación.');
   }
+  ctx.warnings = warnings;
   if (it.category === 'revision_niveles') { ctx.current = ticket.group; ctx.choices = cat.grupos; }
   if (it.category === 'categorias_pedidas') { ctx.current = ticket.category; ctx.requested = it.detail?.pedida || ''; ctx.choices = cat.categorias; }
   if (it.category === 'categoria_proyecto') { ctx.current = ticket.category; ctx.choices = cat.categorias.filter((c) => fold(c) !== fold(ticket.category)); }
@@ -461,17 +539,24 @@ export function optionsFor(it, ctx = {}) {
   const okReq = Number.isFinite(req) && req > 0;
   const manual = (key, label) => ({ key, label, tool: null, manual: true });
   switch (it.category) {
-    case 'cierre_becario':
-      return [
-        { key: 'aprobar', label: 'Aprobar el cierre', tool: 'resolver_solicitud_cierre', disabled: noId },
-        { key: 'rechazar', label: 'Rechazar el cierre', tool: 'resolver_solicitud_cierre', text: { label: 'Motivo para el becario', required: true, max: TEXT_MAX }, disabled: noId },
-      ];
+    case 'cierre_becario': {
+      const pending = Number(ctx.required_pending) > 0;
+      const approve = { key: 'aprobar', label: 'Aprobar el cierre', tool: 'resolver_solicitud_cierre',
+        disabled: noId ?? (pending ? 'La checklist tiene tareas obligatorias pendientes: el cierre fallaría' : undefined) };
+      // El motivo que se sugiere al cambiar (solo en la pantalla; nunca va al modelo fuera de los datos).
+      const hint = (ctx.ia_motivos ?? []).length ? clip(`Antes de pedir el cierre, revisa esto: ${ctx.ia_motivos.join(' ')}`, TEXT_MAX) : '';
+      const reject = { key: 'rechazar', label: 'Rechazar el cierre', tool: 'resolver_solicitud_cierre', text: { label: 'Motivo para el becario', required: true, max: TEXT_MAX, ...(hint ? { suggested: hint } : {}) }, disabled: noId };
+      // Si la revisión de Gestión lo ha recurrido o la checklist no deja cerrar, rechazar va primero.
+      const flagged = pending || (ctx.ia && !/^(aprobada|ok|valida|correcta)$/.test(fold(ctx.ia)));
+      return flagged ? [reject, approve] : [approve, reject];
+    }
     case 'tipo_actuacion':
       return [
-        { key: 'cambiar_tipo', label: 'Cambiar el tipo en la incidencia', tool: 'editar_ticket', value: { name: 'tipo', label: 'Tipo admitido por el cliente', choices: ctx.admitted ?? [] },
-          disabled: noId ?? (ctx.admitted?.length ? undefined : 'No se sabe qué tipos admite el cliente') },
+        { key: 'cambiar_tipo', label: ctx.no_type ? 'Poner el tipo en la incidencia' : 'Cambiar el tipo en la incidencia', tool: 'editar_ticket',
+          value: { name: 'tipo', label: ctx.restricted === false ? 'Tipo de actuación' : 'Tipo admitido por el cliente', choices: ctx.admitted ?? [] },
+          disabled: noId ?? (ctx.admitted?.length ? undefined : ctx.restricted === false ? 'Gestión no ha dado la lista de tipos de actuación' : 'No se sabe qué tipos admite el cliente') },
         { key: 'admitir_tipo', label: ctx.current_type ? `Admitir ${quote(ctx.current_type)} en el cliente` : 'Admitir el tipo en el cliente', tool: 'fijar_tipos_actuacion_cliente',
-          disabled: !ctx.client ? 'No se sabe el cliente' : !ctx.current_type ? 'No se sabe el tipo de la incidencia' : ctx.restricted !== true ? 'No se ha podido leer la lista de tipos del cliente' : undefined },
+          disabled: !ctx.client ? 'No se sabe el cliente' : ctx.restricted === false ? 'El cliente ya admite todos los tipos' : ctx.no_type ? 'La incidencia aún no tiene tipo de actuación' : !ctx.current_type ? 'No se sabe el tipo de la incidencia' : ctx.restricted !== true ? 'No se ha podido leer la lista de tipos del cliente' : undefined },
       ];
     case 'revision_niveles':
       return [

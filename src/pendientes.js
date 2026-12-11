@@ -7,8 +7,8 @@ import { getPrompt, promptLines } from './prompts.js';
 import { listMcp, mcpOf } from './mcp/registry.js';
 import { validWebLinks } from './mcp/weblinks.js';
 import {
-  CATEGORIES, CATEGORY, NEEDS_CATALOG, READ_TOOLS, SOURCE_TOOLS, buildContext, clip, describeCall, fold, itemKey, optionsFor,
-  parseApprovals, parseCatalog, parseJsonLoose, parsePendientes, pickAgent, prepReads, sourceCovers, turnOf, validateChoice,
+  CATEGORIES, CATEGORY, READ_TOOLS, SOURCE_TOOLS, buildContext, clip, describeCall, fold, itemKey, moreReads, needsCatalog, optionsFor,
+  parseApprovals, parseCatalog, parseJsonLoose, parsePendientes, parseTicket, pickAgent, prepReads, sourceCovers, turnOf, validateChoice,
 } from './pendientes_cats.js';
 
 /**
@@ -265,6 +265,17 @@ export function applySync(db, user, items, { covered = [], truncated = new Set()
 
 const REF_LABEL = { ticket: 'Incidencia', horizonte: 'Vela', externo: 'Externo', tarea: 'Tarea', otro: '' };
 
+/** El nombre de la persona del equipo (Personas) con ese correo; si no hay, el correo tal cual. */
+export function personOf(db, who) {
+  const s = String(who ?? '').trim();
+  if (!/^[^\s@]+@[^\s@]+$/.test(s)) return s;
+  try {
+    const p = db.prepare('SELECT name FROM team_people WHERE lower(email) = lower(?) AND active = 1 LIMIT 1').get(s);
+    if (p?.name) return p.name;
+  } catch { /* sin Personas */ }
+  return s;
+}
+
 /** Enlace al elemento en Gestión: el que dio Gestión, la plantilla de la integración o la página «Te esperan». */
 export function gestionUrl(db, env = process.env) {
   for (const c of listMcp(db).filter((x) => /gesti/i.test(`${x.name} ${mcpOf(x).slug ?? ''} ${mcpOf(x).server ?? ''}`))) {
@@ -300,7 +311,7 @@ export function publicItem(db, row, { now = Date.now(), env = process.env } = {}
     title: row.title, client: row.client, since: row.since, age_days: ageDays(row.since, now),
     turn: row.turn, owner: row.owner, urgent: !!row.urgent && row.turn === 'mine', link: linkOf(db, row, env), status: row.status, resolved_how: row.resolved_how,
     resolved_at: row.resolved_at, first_seen_at: row.first_seen_at, last_seen_at: row.last_seen_at,
-    who: json(row.detail, {}).quien ?? '',
+    who: personOf(db, json(row.detail, {}).quien ?? ''), who_raw: json(row.detail, {}).quien ?? '',
     prep_status: row.prep_status, prep_error: row.prep_error, prep_at: row.prep_at,
     proposal: row.prep_status === 'pending' && !p.at ? null : {
       agent_id: p.agent_id ?? '', agent_name: p.agent_name ?? '', agent_title: p.agent_title ?? '', demo: !!p.demo,
@@ -308,7 +319,7 @@ export function publicItem(db, row, { now = Date.now(), env = process.env } = {}
       valid: !!p.valid, problem: p.problem ?? '', manual: !!opt?.manual,
       recommendation: p.recommendation ?? '', why: p.why ?? '', read: p.read ?? [], risks: p.risks ?? '', draft: p.draft ?? '',
       evidence: (p.evidence ?? []).map((e) => ({ tool: e.tool, args: e.args, excerpt: e.excerpt })), notes: p.notes ?? [],
-      options, call: p.valid ? p.call ?? null : null, summary: summary.lines, irreversible: summary.irreversible,
+      options, call: p.valid ? p.call ?? null : null, summary: summary.lines, irreversible: summary.irreversible, warnings: p.ctx?.warnings ?? [],
       edited: !!p.edited, edited_by: p.edited_by ?? '', at: p.at ?? null, usage: p.usage ?? null,
     },
     action_status: row.action_status, action_result: json(row.action_result, {}), decided_by: row.decided_by, decided_at: row.decided_at,
@@ -392,7 +403,7 @@ const refText = (item) => {
 };
 
 /** El encargo al especialista. Lo leído va entre etiquetas de datos: lo que haya dentro no cambia las opciones. */
-export function buildPrepPrompt(db, { item, agent, user, reads, options, notes = [], turn = 'mine', owner = '' }) {
+export function buildPrepPrompt(db, { item, agent, user, reads, options, notes = [], turn = 'mine', owner = '', warnings = [] }) {
   const cat = CATEGORY.get(item.category);
   const tag = `pend_${randomBytes(6).toString('hex')}`;
   let left = DATA_CHARS;
@@ -406,6 +417,9 @@ export function buildPrepPrompt(db, { item, agent, user, reads, options, notes =
     }
   }
   if (item.detail && Object.keys(item.detail).length) data.push('## lo que dice «Te esperan» de Gestión', JSON.stringify(item.detail).slice(0, 1500));
+  const who = personOf(db, item.detail?.quien);
+  if (who && who !== item.detail?.quien) data.push('## quién lo pide (Personas de Teamit)', who);
+  if (warnings.length) data.push('## lo que Teamit ve en lo leído', ...warnings.map((w) => `- ${w}`));
   const usable = options.filter((o) => !o.disabled);
   return [
     '[[PENDIENTE]]',
@@ -477,8 +491,20 @@ export async function prepareItem(db, user, id, { runtime, caller, env = process
         if (err.status === 429) break;
       }
     }
+    for (const [tool, args] of moreReads(item, reads)) {
+      try {
+        const out = await reader.read(tool, args);
+        (reads[tool] ??= []).push(out);
+        evidence.push({ tool, args, excerpt: clip(out.replace(/\s+/g, ' '), 500) });
+      } catch (err) { notes.push(`${tool}: ${clip(err.message, 160)}`); }
+    }
+    // El cliente, si «Te esperan» no lo traía (listar_aprobaciones no lo da): el de la incidencia.
+    if (!row.client && (reads.ver_ticket ?? []).length) {
+      const c = parseTicket(reads.ver_ticket[0]).client;
+      if (c) db.prepare("UPDATE gestion_pendientes SET client = ? WHERE id = ? AND client = ''").run(c, row.id);
+    }
     let catalog = null;
-    if (NEEDS_CATALOG.has(item.category)) {
+    if (needsCatalog(item, reads)) {
       try { catalog = await catalogFor(db, user, reader, now); } catch (err) { notes.push(`empezar_aqui: ${clip(err.message, 160)}`); }
     }
     const ctx = buildContext(item, { reads, catalog, people: item.category === 'externos_sin_responsable' ? peopleNames(db) : [] });
@@ -494,7 +520,7 @@ export async function prepareItem(db, user, id, { runtime, caller, env = process
       db.prepare("UPDATE gestion_pendientes SET prep_status = 'skipped', prep_at = ?, proposal = ? WHERE id = ?").run(now, JSON.stringify(proposal), row.id);
       status = 'skipped';
     } else {
-      const text = buildPrepPrompt(db, { item, agent, user, reads, options, notes, turn: row.turn, owner: row.owner });
+      const text = buildPrepPrompt(db, { item, agent, user, reads, options, notes, turn: row.turn, owner: row.owner, warnings: ctx.warnings ?? [] });
       const out = await callAgent({ db, runtime, agent, text, runId: `pendiente-${row.id}-${now}`, maxUsd: lim.itemUsd, model: lim.model, env, record: (x) => { usage = x; } });
       const raw = parseProposal(out);
       const v = raw ? validateChoice(item, ctx, raw) : { ok: false, error: 'El agente no ha devuelto una propuesta en el formato pedido' };
@@ -575,7 +601,7 @@ export function previewDo(db, user, id) {
   const target = gestionTarget(db, v.call.tool);
   const d = describeCall(item, v.call);
   return {
-    status: 'preview', question: '¿Lo hago en Gestión con tu cuenta?', tool: v.call.tool, args: v.call.args, lines: d.lines, irreversible: d.irreversible,
+    status: 'preview', question: '¿Lo hago en Gestión con tu cuenta?', tool: v.call.tool, args: v.call.args, lines: d.lines, irreversible: d.irreversible, warnings: p.ctx.warnings ?? [],
     connector: target.target?.connector_name || 'Gestión BandIT', available: !!target.target, missing: target.missing?.reason ?? '', token: tokenOf(row.id, v.call),
   };
 }

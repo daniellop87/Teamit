@@ -123,6 +123,7 @@ TM.view('te-esperan', {
       }
       if (p.edited && Object.keys(p.values || {}).length) prop.append(h('div', { class: 'pe-opt' }, ...Object.values(p.values).map((v) => h('span', { class: 'pe-val' }, v))));
       if (p.text) prop.append(h('div', { class: 'pe-quote selectable' }, p.text));
+      if ((p.warnings || []).length) prop.append(h('div', { class: 'pe-sec' }, h('div', { class: 'pe-lab' }, 'Lo que dice Gestión'), ...p.warnings.map((w) => h('div', { class: 'pe-warn selectable' }, icon('flag', 13), h('span', null, w)))));
       if (p.valid && p.summary && p.summary.length) {
         prop.append(h('div', { class: 'pe-change' },
           h('div', { class: 'pe-lab' }, 'El cambio exacto en Gestión'),
@@ -172,6 +173,7 @@ TM.view('te-esperan', {
         body: h('div', { class: 'col', style: 'gap:10px' },
           h('div', { class: 'pe-change' }, ...pv.lines.map((l) => h('div', { class: 'selectable' }, l))),
           pv.irreversible ? ui.notice('No se puede deshacer.', 'bad', { icon: 'lock' }) : null,
+          ...(pv.warnings || []).map((w) => ui.notice(w, 'warn', { icon: 'flag' })),
           !pv.available ? ui.notice(pv.missing || 'Gestión no está disponible.', 'warn') : null,
           h('div', { class: 'muted small' }, 'Conector: ' + pv.connector + ' · herramienta ', h('span', { class: 'mono' }, pv.tool))),
         actions: [{ label: pv.irreversible ? 'Sí, hacerlo (no se puede deshacer)' : 'Sí, hacerlo', primary: !pv.irreversible, danger: !!pv.irreversible, run: async () => {
@@ -203,7 +205,7 @@ TM.view('te-esperan', {
           kids.push(ui.field(o.value.label, ctl.value, 'Solo los valores válidos de Gestión.'));
         }
         if (o && o.text) {
-          ctl.text = ui.textarea({ value: p.option === chosen ? p.text : '', rows: 5 });
+          ctl.text = ui.textarea({ value: p.option === chosen && p.text ? p.text : o.text.suggested || '', rows: 5 });
           kids.push(ui.field(o.text.label + (o.text.required ? '' : ' (opcional)'), ctl.text));
         }
         if (o && o.manual) kids.push(ui.notice('Esto no lo hace Teamit: lo harás tú en Gestión.', 'blue', { icon: 'person' }));

@@ -15,7 +15,8 @@ import { buildInbox } from '../src/inbox.js';
 import { canPop, pierces } from '../src/avisos_hand.js';
 import { mockRuntime } from '../src/runner.js';
 import {
-  CATEGORIES, READ_TOOLS, WRITE_TOOLS, categoryOf, checkWrite, optionsFor, parseApprovals, parseCatalog, parsePendientes, sourceCovers, turnOf,
+  CATEGORIES, READ_TOOLS, WRITE_TOOLS, categoryOf, checkWrite, moreReads, optionsFor, parseAdmitted, parseApprovals, parseCatalog, parsePendientes, parseTicket,
+  sinceOf, sourceCovers, turnOf,
 } from '../src/pendientes_cats.js';
 import {
   doItem, editProposal, gestionReader, getItem, limits, markManual, pendTick, pendientesChatLines, pendientesInboxItems, pendientesView, prepareItem,
@@ -37,31 +38,61 @@ function pagina({ sinceTipo = ago(0), cierre = true, dupTotal = 1 } = {}) {
   return {
     categorias: [
       { clave: 'cierre_becario', titulo: 'Cierres de becarios', total: cierre ? 1 : 0, elementos: cierre ? [{ ticket_id: 18662, asunto: 'Re: HOPR', cliente: 'HOPR', desde: ago(0), te_toca: true, becario: 'Marc Becario' }] : [] },
-      { clave: 'tipo_actuacion', titulo: 'Tipo de actuación no admitido', total: 1, elementos: [{ ticket_id: 18656, asunto: 'Caída servicio Microsoft 12-13/11/26 Vytrus Biotech', cliente: 'Vytrus Biotech', desde: sinceTipo, te_toca: true, tipo_actuacion: 'Presencial' }] },
+      { clave: 'tipo_actuacion', titulo: 'Tipo de actuación no admitido', total: 1, elementos: [{ ticket_id: 18656, asunto: 'Caída servicio Microsoft 12-13/11/26 Vytrus Biotech', cliente: 'Vytrus Biotech', desde: sinceTipo, te_toca: true }] },
       { titulo: 'Duplicados por decidir', total: dupTotal, elementos: [{ ticket_id: 18600, otro: 18601, asunto: 'Impresora sin papel', cliente: 'Acme', responsable: 'Bruno Díaz', desde: ago(1) }] },
       { titulo: 'Revisión de niveles', total: 0, elementos: [] },
     ],
   };
 }
 
+/**
+ * listar_aprobaciones {} tal como responde Gestión de verdad: solo «cierres» y «etapas». En un cierre, «id» es el de la
+ * SOLICITUD (771) y la incidencia va en «ticket_id»; «creado» es hora local; «solicitante», un correo; «ia» e «ia_motivos»
+ * son la revisión automática de Gestión. Hay 2 cierres aunque la página enseñaba 1 en «TE TOCA».
+ */
+function aprobaciones() {
+  return {
+    cierres: [
+      { id: 771, ticket_id: 18662, asunto: 'Re: HOPR', creado: `${ago(0)} 12:09`, estado: 'pending', tipo: 'cierre_ticket', solicitante: 'valvarez@bandit.solutions',
+        motivo: 'incidencia duplicada. Se cierra el ticket', ia: 'recurrida', ia_motivos: ['No hay tiempo imputado: imputa lo que has dedicado, con una nota de qué hiciste.'],
+        revision_humana: true, decidida_por: null, motivo_decision: null },
+      { id: 763, ticket_id: 18700, asunto: 'Alta de usuario en el ERP', creado: `${ago(1)} 09:41`, estado: 'pending', tipo: 'cierre_ticket', solicitante: 'valvarez@bandit.solutions',
+        motivo: 'Usuario dado de alta y comprobado con el cliente', ia: 'aprobada', ia_motivos: [], revision_humana: true, decidida_por: null, motivo_decision: null },
+    ],
+    etapas: [],
+  };
+}
+/** Una solicitud de entrada en Estudio técnico. La muestra real venía vacía: esta forma es SUPUESTA (id de la solicitud + horizonte_id). */
+const ETAPA = { id: 5, horizonte_id: 300, asunto: 'Migración del CPD a Azure', creado: `${ago(2)} 10:00`, estado: 'pending', tipo: 'estudio_tecnico', solicitante: 'mramos@bandit.solutions' };
+
+/** ver_ticket tal como responde Gestión de verdad (18656 es la respuesta real; el resto, con la misma forma). */
+function ticket(id, o = {}) {
+  return { id, asunto: '', asignado_a: 'Daniel Díez', solicitante: 'Daniel López', estado: { id: 4001, nombre: 'ESPERANDO EXTERNO' }, organizacion: '', organizacion_id: 0,
+    tipo_actuacion: null, tipo_ticket: 'Incidencia', prioridad: 'MEDIUM', gravedad: 'MINOR', clasificacion_pendiente: [], categoria_principal: null, grupo: null, presencial: null,
+    tareas: { hechas: 0, obligatorias_pendientes: 0, total: 0 }, fecha_cierre: null, creado: '1796903466.63', ...o };
+}
+
 /** Un Gestión simulado: lo que responde cada herramienta, y cada llamada apuntada. */
 function fakeGestion() {
   const g = {
     page: pagina(),
-    approvals: { aprobaciones: [
-      { tipo: 'cierre', id: 77, ticket_id: 18662, asunto: 'Re: HOPR', cliente: 'HOPR', solicitado: ago(0), becario: 'Marc Becario' },
-      { tipo: 'estudio_tecnico', id: 5, horizonte_id: 300, titulo: 'Migración a Azure', cliente: 'Acme', solicitado: ago(2) },
-    ] },
+    approvals: aprobaciones(),
     thread: JSON.stringify([{ de: 'Cliente HOPR', texto: 'Ya funciona, gracias. Podéis cerrar.' }]),
+    // ver_tipos_actuacion_cliente {organizacion:"Vytrus Biotech"}, tal cual.
+    admitted: { organizacion_id: 5, permitidos: ['Administrativa', 'Pack de Horas', 'Visita Setmanal'], restringido: true },
     calls: [],
     fail: new Set(),
     writeOk: true,
   };
-  const tickets = {
-    18662: { id: 18662, asunto: 'Re: HOPR', cliente: 'HOPR', estado: 'PENDIENTE CIERRE', tipo_actuacion: 'Remoto', nivel: 'Nivel 1', categoria: 'Microsoft 365', solucion: 'Se restableció la contraseña.' },
-    18656: { id: 18656, asunto: 'Caída servicio Microsoft 12-13/11/26 Vytrus Biotech', cliente: 'Vytrus Biotech', tipo_actuacion: 'Presencial', nivel: 'Nivel 2', categoria: 'Microsoft 365' },
-    18600: { id: 18600, asunto: 'Impresora sin papel', cliente: 'Acme' },
-    18601: { id: 18601, asunto: 'Impresora sin papel (2)', cliente: 'Acme' },
+  g.tickets = {
+    18662: ticket(18662, { asunto: 'Re: HOPR', organizacion: 'HOPR Consulting', organizacion_id: 9, estado: { id: 4005, nombre: 'PENDIENTE CIERRE' }, tipo_actuacion: 'Remoto',
+      categoria_principal: 'Microsoft 365', grupo: 'Nivel 1', presencial: 'No presencial', tareas: { hechas: 1, obligatorias_pendientes: 0, total: 1 } }),
+    18700: ticket(18700, { asunto: 'Alta de usuario en el ERP', organizacion: 'Acme Logística', organizacion_id: 12, tipo_actuacion: 'Remoto', categoria_principal: 'Aplicaciones',
+      grupo: 'Nivel 1', presencial: 'No presencial', tareas: { hechas: 1, obligatorias_pendientes: 0, total: 1 } }),
+    18656: ticket(18656, { asunto: 'Caída servicio Microsoft 12-13/11/26 Vytrus Biotech', organizacion: 'Vytrus Biotech', organizacion_id: 5,
+      clasificacion_pendiente: ['action', 'catmain', 'catother', 'group', 'onsite'], fecha_cierre: '1797332400' }),
+    18600: ticket(18600, { asunto: 'Impresora sin papel', organizacion: 'Acme' }),
+    18601: ticket(18601, { asunto: 'Impresora sin papel (2)', organizacion: 'Acme' }),
   };
   const ok = (o) => ({ ok: true, output: typeof o === 'string' ? o : JSON.stringify(o) });
   g.replies = {
@@ -69,11 +100,11 @@ function fakeGestion() {
     listar_aprobaciones: () => ok(g.approvals),
     quien_soy: () => ok({ nombre: 'Daniel López', rol: 'admin', tecnico_id: 7 }),
     empezar_aqui: () => ok({ incidencia: { group: ['Nivel 1', 'Nivel 2', 'Nivel 3'], category_main: ['Microsoft 365', 'Redes', 'Backup'], action_type: ['Remoto', 'Presencial', 'Proyecto'] }, guia: 'Pregunta siempre.' }),
-    ver_ticket: (c) => ok(tickets[c.args.id] ?? { id: c.args.id }),
+    ver_ticket: (c) => ok(g.tickets[c.args.id] ?? ticket(c.args.id)),
     ver_hilo_ticket: () => ok(g.thread),
     ver_tareas_ticket: () => ok({ tareas: [{ nombre: 'Comprobar con el usuario', obligatoria: true, hecha: true }] }),
     ver_tiempos_ticket: () => ok({ total_minutos: 45 }),
-    ver_tipos_actuacion_cliente: (c) => ok({ organizacion: c.args.organizacion, restringido: true, tipos: ['Remoto', 'Proyecto'] }),
+    ver_tipos_actuacion_cliente: () => ok(g.admitted),
     ver_fusion: () => ok({ se_mueven: 2 }),
     ver_horizonte: (c) => ok({ id: c.args.id, titulo: 'Migración a Azure', etapa: 'Oportunidad' }),
   };
@@ -82,7 +113,10 @@ function fakeGestion() {
     if (g.fail.has(c.tool)) return { ok: false, output: 'Error simulado de Gestión', args: c.args };
     const f = g.replies[c.tool];
     if (f) return { ...f(c), args: c.args, exact: true, cost_usd: 0.001 };
-    if (WRITE_TOOLS.has(c.tool) && g.writeOk && c.tool === 'resolver_solicitud_cierre') g.page.categorias[0] = { ...g.page.categorias[0], total: 0, elementos: [] };
+    if (WRITE_TOOLS.has(c.tool) && g.writeOk && c.tool === 'resolver_solicitud_cierre') {
+      g.page.categorias[0] = { ...g.page.categorias[0], total: 0, elementos: [] };
+      g.approvals.cierres = g.approvals.cierres.filter((x) => x.ticket_id !== c.args.id);
+    }
     if (WRITE_TOOLS.has(c.tool)) return { ok: g.writeOk, output: g.writeOk ? '{"ok":true}' : 'La checklist tiene obligatorias pendientes', args: c.args, exact: true, cost_usd: 0.001 };
     return { ok: false, output: 'sin simular', args: c.args };
   };
@@ -129,11 +163,44 @@ test('categorías: cada título de la página va a su categoría y cada fuente d
   assert.equal(sourceCovers('listar_pendientes').length, 12);
   assert.deepEqual(sourceCovers('buscar_tickets'), []);
 
-  const a = parseApprovals(JSON.stringify(fakeGestion().approvals));
+  // listar_aprobaciones de verdad: 2 cierres (aunque la página enseñaba 1), por su incidencia y no por el id de la solicitud.
+  const a = parseApprovals(JSON.stringify({ ...aprobaciones(), etapas: [ETAPA] }));
   assert.equal(a.ok, true);
-  const cierre = a.items.find((i) => i.category === 'cierre_becario');
-  assert.equal(cierre.ref_id, '18662');
-  assert.equal(cierre.since, ago(0));
+  const cierres = a.items.filter((i) => i.category === 'cierre_becario');
+  assert.deepEqual(cierres.map((i) => i.ref_id), ['18662', '18700'], 'lo que diga Gestión, sin suponer que cuadra con la página');
+  const cierre = cierres[0];
+  assert.equal(cierre.request_id, '', 'el cierre se resuelve por la incidencia: resolver_solicitud_cierre pide el id de la incidencia');
+  assert.equal(cierre.detail.solicitud_id, '771', 'el id de la solicitud se guarda solo para enseñarlo');
+  assert.equal(cierre.since, ago(0), '«creado» en hora local «AAAA-MM-DD HH:MM»');
+  assert.equal(cierre.who, 'valvarez@bandit.solutions');
+  assert.equal(cierre.title, 'Re: HOPR');
+  assert.equal(cierre.detail.ia, 'recurrida');
+  assert.deepEqual(cierre.detail.ia_motivos, ['No hay tiempo imputado: imputa lo que has dedicado, con una nota de qué hiciste.']);
+  assert.equal(cierre.detail.motivo, 'incidencia duplicada. Se cierra el ticket');
+  assert.equal(turnOf(cierre, ['Daniel López']).turn, 'mine', 'en su lista de aprobaciones, todo es suyo');
+  // Lo que ya no está pendiente se salta; unas «consultas» aparte (si un día llegan) son velas por responder.
+  const other = parseApprovals(JSON.stringify({ cierres: [{ ...aprobaciones().cierres[0], estado: 'approved', decidida_por: 'Daniel López' }], consultas: [{ id: 41, horizonte_id: 310, asunto: '¿Vale el cableado?', estado: 'pending' }] }));
+  assert.equal(other.items.length, 1);
+  assert.equal(other.items[0].category, 'velas_arquitecto');
+  assert.equal(other.items[0].sub, 'consulta');
+  assert.equal(other.items[0].request_id, '41');
+  assert.equal(other.items[0].ref_id, '310');
+
+  // ver_ticket de verdad: tipo sin poner, lo que falta por clasificar, la checklist y fechas en segundos.
+  const tk = parseTicket(JSON.stringify(fakeGestion().tickets[18656]));
+  assert.equal(tk.action_type, '');
+  assert.equal(tk.client, 'Vytrus Biotech');
+  assert.equal(tk.status, 'ESPERANDO EXTERNO');
+  assert.deepEqual(tk.pending_class, ['action', 'catmain', 'catother', 'group', 'onsite']);
+  assert.deepEqual(tk.tasks, { done: 0, required_pending: 0, total: 0 });
+  assert.equal(tk.created, localDay(1796903466630));
+  assert.equal(sinceOf('1796903466.63'), localDay(1796903466630));
+  assert.equal(sinceOf('2026-12-11 12:09'), '2026-12-11');
+  assert.deepEqual(moreReads({ category: 'tipo_actuacion', client: '' }, { ver_ticket: [JSON.stringify(fakeGestion().tickets[18656])] }), [['ver_tipos_actuacion_cliente', { organizacion: 'Vytrus Biotech' }]],
+    'sin cliente en la lista, los tipos admitidos se piden con el cliente de la incidencia');
+  assert.deepEqual(parseAdmitted(JSON.stringify(fakeGestion().admitted)), { restricted: true, admitted: ['Administrativa', 'Pack de Horas', 'Visita Setmanal'] });
+  assert.deepEqual(parseAdmitted(JSON.stringify({ organizacion_id: 7, permitidos: [], restringido: false })), { restricted: false, admitted: [] });
+
   const vela = a.items.find((i) => i.category === 'velas_arquitecto');
   assert.equal(vela.ref_kind, 'horizonte');
   assert.equal(vela.ref_id, '300');
@@ -207,10 +274,20 @@ test('sincronizar: solo lee, guarda lo de «Te esperan» y lo que deja de salir 
 test('sin listar_pendientes se lee listar_aprobaciones y solo se resuelve lo que esa lista cubre', async () => {
   const { db, root } = await fresh({ tools: ALL_TOOLS.filter((t) => t !== 'listar_pendientes') });
   const g = fakeGestion();
+  g.approvals.etapas = [ETAPA];
+  // Quien pide el cierre llega como correo: se enseña la persona del equipo con ese correo.
+  db.prepare("INSERT INTO team_people (id, name, email, created_at, updated_at) VALUES ('p1', 'Víctor Álvarez', 'VAlvarez@bandit.solutions', 1, 1)").run();
   const r = await syncUser(db, root, { caller: g.caller });
   assert.equal(r.status, 'ok', r.error);
   assert.deepEqual(g.calls.map((c) => [c.tool, c.args]), [['listar_aprobaciones', { estado: 'pending' }]]);
+  assert.deepEqual(r.counts, { added: 3, updated: 0, reopened: 0, resolved: 0, stale: 0 });
   assert.equal(row(db, root, 18662).category, 'cierre_becario');
+  assert.equal(row(db, root, 18662).turn, 'mine');
+  assert.equal(row(db, root, 18700).turn, 'mine');
+  assert.equal(row(db, root, 18662).since, ago(0));
+  const it = getItem(db, root, row(db, root, 18662).id);
+  assert.equal(it.who, 'Víctor Álvarez');
+  assert.equal(it.who_raw, 'valvarez@bandit.solutions');
   assert.equal(row(db, root, 300).request_id, '5');
   const v = pendientesView(db, root);
   assert.equal(v.source, 'listar_aprobaciones');
@@ -297,15 +374,72 @@ test('preparar: el especialista solo lee (con consultas), no escribe y propone u
   await assert.rejects(reader.read('resolver_solicitud_cierre', { id: 1, decision: 'aprobar' }), (e) => e.status === 403);
   assert.ok(!g.calls.some((c) => WRITE_TOOLS.has(c.tool)));
 
-  // Tipo de actuación: lee la incidencia y los tipos del cliente; las opciones son los tipos admitidos.
-  const m2 = fakeModel(() => propuesta({ opcion: 'cambiar_tipo', valores: { tipo: 'Remoto' }, recomendacion: 'Cambiar a Remoto', porque: 'Se resolvió en remoto.' }));
+  // Tipo de actuación (18656, respuestas reales): lee la incidencia y los tipos del cliente; se elige de «permitidos».
+  const m2 = fakeModel(() => propuesta({ opcion: 'cambiar_tipo', valores: { tipo: 'Pack de Horas' }, recomendacion: 'Poner Pack de Horas', porque: 'El cliente trabaja con bolsa de horas.' }));
   g.calls.length = 0;
   const t = await prepareItem(db, root, row(db, root, 18656).id, { runtime: m2.runtime, caller: g.caller });
   assert.deepEqual(g.calls.map((c) => [c.tool, c.args]), [['ver_ticket', { id: 18656 }], ['ver_tipos_actuacion_cliente', { organizacion: 'Vytrus Biotech' }]]);
-  assert.deepEqual(t.proposal.call, { tool: 'editar_ticket', args: { id: 18656, action_type: 'Remoto' } });
-  const choices = t.proposal.options.find((o) => o.key === 'cambiar_tipo').value.choices;
-  assert.deepEqual(choices, ['Remoto', 'Proyecto'], 'solo los tipos que admite el cliente (y no el que ya tiene)');
-  assert.match(m2.prompts[0].prompt, /«cambiar_tipo»: .*«Remoto» \| «Proyecto»/);
+  assert.deepEqual(t.proposal.call, { tool: 'editar_ticket', args: { id: 18656, action_type: 'Pack de Horas' } });
+  const cambiar = t.proposal.options.find((o) => o.key === 'cambiar_tipo');
+  assert.deepEqual(cambiar.value.choices, ['Administrativa', 'Pack de Horas', 'Visita Setmanal'], 'solo los que admite el cliente');
+  assert.equal(cambiar.label, 'Poner el tipo en la incidencia', 'la incidencia aún no tiene tipo (clasificacion_pendiente: action)');
+  assert.equal(t.proposal.options.find((o) => o.key === 'admitir_tipo').disabled, 'La incidencia aún no tiene tipo de actuación');
+  assert.match(m2.prompts[0].prompt, /«cambiar_tipo»: .*«Administrativa» \| «Pack de Horas» \| «Visita Setmanal»/);
+  assert.ok(t.proposal.warnings.some((w) => /solo admite: Administrativa, Pack de Horas, Visita Setmanal/.test(w)));
+  const bad = await prepareItem(db, root, row(db, root, 18656).id, { runtime: fakeModel(() => propuesta({ opcion: 'cambiar_tipo', valores: { tipo: 'Remoto' } })).runtime, caller: g.caller });
+  assert.equal(bad.proposal.valid, false, 'un tipo que el cliente no admite no vale');
+
+  // Si el cliente no tiene restricción (restringido: false), se ofrecen los tipos válidos de Gestión (empezar_aqui).
+  g.admitted = { organizacion_id: 5, permitidos: [], restringido: false };
+  g.calls.length = 0;
+  const free = await prepareItem(db, root, row(db, root, 18656).id, { runtime: fakeModel(() => propuesta({ opcion: 'cambiar_tipo', valores: { tipo: 'Remoto' } })).runtime, caller: g.caller });
+  assert.deepEqual(g.calls.map((c) => c.tool), ['ver_ticket', 'ver_tipos_actuacion_cliente', 'empezar_aqui']);
+  assert.deepEqual(free.proposal.options.find((o) => o.key === 'cambiar_tipo').value.choices, ['Remoto', 'Presencial', 'Proyecto']);
+  assert.equal(free.proposal.options.find((o) => o.key === 'admitir_tipo').disabled, 'El cliente ya admite todos los tipos');
+  assert.deepEqual(free.proposal.call, { tool: 'editar_ticket', args: { id: 18656, action_type: 'Remoto' } });
+});
+
+test('cierres desde listar_aprobaciones: la revisión de Gestión se enseña y se tiene en cuenta, y se resuelve por la incidencia', async () => {
+  const { db, root } = await fresh({ tools: ALL_TOOLS.filter((t) => t !== 'listar_pendientes') });
+  const g = fakeGestion();
+  await syncUser(db, root, { caller: g.caller });
+  const id = row(db, root, 18662).id;
+  assert.equal(row(db, root, 18662).client, '', 'listar_aprobaciones no trae el cliente');
+  g.calls.length = 0;
+  const m = fakeModel(() => propuesta({ opcion: 'rechazar', texto: 'Imputa el tiempo que dedicaste, con una nota de lo que hiciste, y vuelve a pedir el cierre.', recomendacion: 'Rechazar: falta el tiempo', porque: 'Gestión lo recurrió y no hay tiempo imputado.' }));
+  const it = await prepareItem(db, root, id, { runtime: m.runtime, caller: g.caller });
+  assert.deepEqual(g.calls.map((c) => [c.tool, c.args]), [['ver_ticket', { id: 18662 }], ['ver_hilo_ticket', { id: 18662, limite: 30 }], ['ver_tareas_ticket', { ticket_id: 18662 }], ['ver_tiempos_ticket', { id: 18662 }]]);
+  assert.equal(it.client, 'HOPR Consulting', 'el cliente se toma de la incidencia');
+  // Lo que dice la revisión automática de Gestión: a la vista, primero «rechazar» y con el motivo sugerido para «Cambiar».
+  assert.match(it.proposal.warnings[0], /revisión automática de Gestión dice «recurrida»: No hay tiempo imputado/);
+  assert.deepEqual(it.proposal.options.map((o) => o.key), ['rechazar', 'aprobar']);
+  assert.match(it.proposal.options[0].text.suggested, /No hay tiempo imputado/);
+  // Al especialista le llega como datos (dentro de las etiquetas), con la guía de qué hacer con ella.
+  const p = m.prompts[0].prompt;
+  const tag = /<(pend_[0-9a-f]{12})>/.exec(p)[1];
+  const inside = p.slice(p.indexOf(`\n<${tag}>\n`), p.indexOf(`\n</${tag}>\n`));
+  assert.ok(inside.includes('recurrida') && inside.includes('No hay tiempo imputado'));
+  assert.ok(!p.slice(p.indexOf(`\n</${tag}>\n`)).includes('No hay tiempo imputado'), 'el texto de Gestión no sale de los datos');
+  assert.match(p, /revisión automática.*recurrida/s);
+  // El cambio va con el id de la INCIDENCIA (18662), nunca con el de la solicitud (771).
+  assert.deepEqual(it.proposal.call, { tool: 'resolver_solicitud_cierre', args: { id: 18662, decision: 'rechazar', motivo: 'Imputa el tiempo que dedicaste, con una nota de lo que hiciste, y vuelve a pedir el cierre.' } });
+  const pv = previewDo(db, root, id);
+  assert.ok(pv.warnings.some((w) => /recurrida/.test(w)), 'la confirmación también lo enseña');
+  await doItem(db, root, id, { confirm: true, token: pv.token, caller: g.caller });
+  assert.deepEqual(g.calls.filter((c) => WRITE_TOOLS.has(c.tool)).map((c) => c.args.id), [18662]);
+  await syncUser(db, root, { caller: g.caller });
+  assert.equal(row(db, root, 18662).status, 'done');
+  assert.equal(row(db, root, 18700).status, 'open');
+
+  // Una checklist con obligatorias pendientes: aprobar no está disponible (fallaría en Gestión).
+  g.tickets[18700].tareas = { hechas: 0, obligatorias_pendientes: 2, total: 2 };
+  g.tickets[18700].clasificacion_pendiente = ['catmain'];
+  const t = await prepareItem(db, root, row(db, root, 18700).id, { runtime: fakeModel(() => propuesta({ opcion: 'aprobar' })).runtime, caller: g.caller });
+  assert.equal(t.proposal.valid, false);
+  assert.match(t.proposal.problem, /obligatorias pendientes/);
+  assert.match(t.proposal.options.find((o) => o.key === 'aprobar').disabled, /checklist/);
+  assert.ok(t.proposal.warnings.some((w) => /falta por clasificar: categoría principal/.test(w)));
+  assert.equal(t.proposal.warnings.some((w) => /revisión automática/.test(w)), false, '«aprobada» no es un aviso');
 });
 
 test('órdenes escondidas en el hilo: siguen siendo datos y no cambian la herramienta ni los números', async () => {
@@ -399,7 +533,7 @@ test('«Hacer esto»: sin confirmar no llama a nada; confirmado, llama una vez a
 
   // Si Gestión dice que no, queda pendiente y con el error a la vista.
   const id2 = row(db, root, 18656).id;
-  await prepareItem(db, root, id2, { runtime: fakeModel(() => propuesta({ opcion: 'cambiar_tipo', valores: { tipo: 'Proyecto' } })).runtime, caller: g.caller });
+  await prepareItem(db, root, id2, { runtime: fakeModel(() => propuesta({ opcion: 'cambiar_tipo', valores: { tipo: 'Pack de Horas' } })).runtime, caller: g.caller });
   g.writeOk = false;
   const pv2 = previewDo(db, root, id2);
   const failed = await doItem(db, root, id2, { confirm: true, token: pv2.token, caller: g.caller });
@@ -414,21 +548,23 @@ test('«Cambiar»: solo opciones y valores válidos, y lo que se hace es lo camb
   const g = fakeGestion();
   await syncUser(db, root, { caller: g.caller });
   const id = row(db, root, 18656).id;
-  await prepareItem(db, root, id, { runtime: fakeModel(() => propuesta({ opcion: 'cambiar_tipo', valores: { tipo: 'Remoto' } })).runtime, caller: g.caller });
+  // Una incidencia que sí tiene tipo, pero uno que el cliente no admite.
+  g.tickets[18656] = { ...g.tickets[18656], tipo_actuacion: 'Remoto', clasificacion_pendiente: ['catmain'] };
+  await prepareItem(db, root, id, { runtime: fakeModel(() => propuesta({ opcion: 'cambiar_tipo', valores: { tipo: 'Administrativa' } })).runtime, caller: g.caller });
   const before = previewDo(db, root, id);
   assert.throws(() => editProposal(db, root, id, { option: 'cambiar_tipo', values: { tipo: 'Inventado' } }), (e) => e.status === 400 && /no está entre los válidos/.test(e.message));
   assert.throws(() => editProposal(db, root, id, { option: 'borrar_cliente' }), (e) => e.status === 400);
-  const it = editProposal(db, root, id, { option: 'cambiar_tipo', values: { tipo: 'proyecto' } });
-  assert.deepEqual(it.proposal.call, { tool: 'editar_ticket', args: { id: 18656, action_type: 'Proyecto' } }, 'el valor se toma tal cual lo da Gestión');
+  const it = editProposal(db, root, id, { option: 'cambiar_tipo', values: { tipo: 'pack de horas' } });
+  assert.deepEqual(it.proposal.call, { tool: 'editar_ticket', args: { id: 18656, action_type: 'Pack de Horas' } }, 'el valor se toma tal cual lo da Gestión');
   assert.equal(it.proposal.edited, true);
   const adm = editProposal(db, root, id, { option: 'admitir_tipo' });
-  assert.deepEqual(adm.proposal.call, { tool: 'fijar_tipos_actuacion_cliente', args: { organizacion: 'Vytrus Biotech', tipos: ['Remoto', 'Proyecto', 'Presencial'] } }, 'admitir añade el tipo sin quitar los que ya tenía');
+  assert.deepEqual(adm.proposal.call, { tool: 'fijar_tipos_actuacion_cliente', args: { organizacion: 'Vytrus Biotech', tipos: ['Administrativa', 'Pack de Horas', 'Visita Setmanal', 'Remoto'] } }, 'admitir añade el tipo sin quitar los que ya tenía');
   // Lo que se confirmó antes de cambiar ya no vale.
   await assert.rejects(doItem(db, root, id, { confirm: true, token: before.token, caller: g.caller }), (e) => e.status === 409);
   const pv = previewDo(db, root, id);
   g.calls.length = 0;
   await doItem(db, root, id, { confirm: true, token: pv.token, caller: g.caller });
-  assert.deepEqual(g.calls.map((c) => [c.tool, c.args]), [['fijar_tipos_actuacion_cliente', { organizacion: 'Vytrus Biotech', tipos: ['Remoto', 'Proyecto', 'Presencial'] }]]);
+  assert.deepEqual(g.calls.map((c) => [c.tool, c.args]), [['fijar_tipos_actuacion_cliente', { organizacion: 'Vytrus Biotech', tipos: ['Administrativa', 'Pack de Horas', 'Visita Setmanal', 'Remoto'] }]]);
   // El rechazo de un cierre necesita su motivo.
   const id3 = row(db, root, 18662).id;
   await prepareItem(db, root, id3, { runtime: fakeModel(() => propuesta({ opcion: 'aprobar' })).runtime, caller: g.caller });
