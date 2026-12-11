@@ -106,7 +106,7 @@
         convDot, h('div', { class: 'cv-vb-text' }, convLabel, convNote), convLevel.el, h('div', { class: 'cv-vb-tools' }, convPause, convMute, convOut));
       const PHASES = {
         starting: ['Preparando el micrófono', ''],
-        listening: ['Escuchando', () => 'Habla cuando quieras: cuando te calles ' + ((CM.cfg && CM.cfg.conv_silence_ms) || 1200) / 1000 + ' s, se lo paso al IT Manager.'],
+        listening: ['Escuchando', () => 'Habla cuando quieras; al callarte ' + (((CM.cfg && CM.cfg.conv_silence_ms) || 1200) / 1000).toLocaleString('es-ES') + ' s, lo envío.'],
         thinking: ['Pensando', 'El IT Manager está respondiendo.'],
         speaking: ['Hablando', 'Si hablas, me callo y te escucho.'],
         paused: ['En pausa', 'Pulsa Reanudar (Alt+P) para seguir.'],

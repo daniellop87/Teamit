@@ -199,6 +199,7 @@
     const TTS = { eleven_flash_v2_5: 'Flash v2.5 · la más rápida (recomendada para conversar)', eleven_turbo_v2_5: 'Turbo v2.5 · rápida', eleven_multilingual_v2: 'Multilingual v2 · más natural, más lenta' };
     const ttsModelSel = ui.select((v.tts_models || Object.keys(TTS)).map((m) => [m, TTS[m] || m]), v.tts_model);
     const speedIn = ui.input({ type: 'range', min: '0.7', max: '1.2', step: '0.05', value: v.tts_speed });
+    speedIn.value = String(v.tts_speed); // después de min y max: si no, el navegador lo recorta al mínimo
     speedIn.classList.remove('input');
     speedIn.style.cssText = 'flex:1;min-width:140px;accent-color:var(--ac)';
     const speedOut = h('span', { class: 'muted small', style: 'min-width:44px;text-align:right;font-variant-numeric:tabular-nums' });
