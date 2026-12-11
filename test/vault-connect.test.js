@@ -37,7 +37,7 @@ const ALL_SCOPES = [...new Set(connectProvider('microsoft').presets.flatMap((p) 
 function fakeMicrosoft() {
   const calls = [];
   const st = { apps: [], sps: [], grants: [], n: 0 };
-  const mode = { boot: [], app: [], grantDenied: false, appNotYet: 0, spReplica: 0, graphFail: null };
+  const mode = { boot: [], app: [], grantDenied: false, appNotYet: 0, spReplica: 0, graphFail: null, graphScopes: 'key' };
   const fetch = async (url, init = {}) => {
     const method = init.method ?? 'GET';
     const isForm = String(init.headers?.['content-type'] ?? '').includes('urlencoded');
@@ -64,7 +64,10 @@ function fakeMicrosoft() {
       const path = decodeURIComponent(url.slice(GRAPH.length));
       if (mode.graphFail && path.startsWith(mode.graphFail.path) && method === mode.graphFail.method) return reply(mode.graphFail.status, { error: { code: mode.graphFail.code, message: mode.graphFail.message } });
       if (path.startsWith('/organization')) return reply(200, { value: [{ id: TENANT, displayName: 'Contoso Ibérica' }] });
-      if (path.startsWith(`/servicePrincipals(appId='${GRAPH_APP_ID}')`)) return reply(200, { id: 'graph-sp-id', appId: GRAPH_APP_ID, oauth2PermissionScopes: ALL_SCOPES.map((v) => ({ id: `id-${v}`, value: v })) });
+      // graphScopes: 'key' (la lista llega por la clave alternativa), 'filter' (solo con $filter sin $select) o 'none' (nunca llega).
+      const graphSp = (withScopes) => ({ id: 'graph-sp-id', appId: GRAPH_APP_ID, ...(withScopes ? { oauth2PermissionScopes: ALL_SCOPES.map((v) => ({ id: `id-${v}`, value: v })) } : {}) });
+      if (path.startsWith(`/servicePrincipals(appId='${GRAPH_APP_ID}')`)) return reply(200, graphSp(mode.graphScopes === 'key'));
+      if (path.startsWith(`/servicePrincipals?$filter=appId eq '${GRAPH_APP_ID}'`)) return reply(200, { value: [graphSp(mode.graphScopes === 'filter' && !path.includes('$select'))] });
       if (path.startsWith('/applications') && method === 'GET') {
         const tag = /tags\/any\(t:t eq '([^']+)'\)/.exec(path)?.[1];
         const name = /displayName eq '((?:[^']|'')*)'/.exec(path)?.[1]?.replace(/''/g, "'");
@@ -414,4 +417,25 @@ test('API: solo un administrador puede empezar «Conectar Microsoft 365»; el re
   assert.equal((await root('POST', '/api/vault/connect', { provider: 'microsoft', presets: ['x'] })).status, 400);
   assert.equal((await root('DELETE', `/api/vault/connect/${v.data.id}`)).status, 200);
   assert.equal((await root('GET', `/api/vault/connect/${v.data.id}`)).status, 404);
+});
+
+test('inquilino que no devuelve la lista de permisos de Graph: se pide con $filter y, si tampoco llega, se da por nombre', async () => {
+  // 1) Llega con $filter sin $select: mismos ids que por la clave alternativa.
+  const a = setup();
+  a.ms.mode.graphScopes = 'filter';
+  const { after: midA } = await bootstrap(a);
+  assert.equal(midA.step, 'connect', midA.error?.message);
+  const want = connectScopes(connectProvider('microsoft'), ['directory', 'mail'], false);
+  const createdA = a.ms.calls.find((c) => c.method === 'POST' && c.url === `${GRAPH}/applications`).body;
+  assert.deepEqual(createdA.requiredResourceAccess[0].resourceAccess, want.map((s) => ({ id: `id-${s}`, type: 'Scope' })));
+
+  // 2) No llega nunca: no se corta el alta; la aplicación va sin ids y el consentimiento lleva todos los permisos por nombre.
+  const b = setup();
+  b.ms.mode.graphScopes = 'none';
+  const { after: midB } = await bootstrap(b);
+  assert.equal(midB.step, 'connect', midB.error?.message);
+  assert.ok(!/no ofrece/.test(JSON.stringify(midB)), 'ya no dice que Graph no ofrece User.Read');
+  const createdB = b.ms.calls.find((c) => c.method === 'POST' && c.url === `${GRAPH}/applications`).body;
+  assert.deepEqual(createdB.requiredResourceAccess, [{ resourceAppId: GRAPH_APP_ID, resourceAccess: [] }]);
+  assert.equal(b.ms.st.grants[0].scope, want.join(' '));
 });
