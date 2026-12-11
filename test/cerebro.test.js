@@ -219,7 +219,7 @@ test('MCP: initialize, lista de herramientas y una edición de ida y vuelta (ver
   assert.equal((await mcp(t, { jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
   const list = await mcp(t, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
   const names = list.data.result.tools.map((x) => x.name);
-  assert.deepEqual(names.sort(), ['activar_version', 'asignar_habilidad', 'crear_habilidad', 'editar_ajustes_agente', 'editar_habilidad', 'editar_instrucciones_agente', 'editar_prompt', 'guardar_borrador', 'listar_agentes', 'listar_casos', 'listar_habilidades', 'listar_prompts', 'probar_prompt', 'quitar_habilidad', 'restaurar_prompt', 'ver_agente', 'ver_habilidad', 'ver_historial', 'ver_mapa_agente', 'ver_metricas', 'ver_prompt', 'ver_prompt_completo'].sort());
+  assert.deepEqual(names.sort(), ['activar_version', 'asignar_habilidad', 'crear_habilidad', 'editar_ajustes_agente', 'editar_habilidad', 'editar_instrucciones_agente', 'editar_prompt', 'guardar_borrador', 'listar_agentes', 'listar_casos', 'listar_habilidades', 'listar_prompts', 'probar_prompt', 'quitar_habilidad', 'restaurar_prompt', 'ver_agente', 'ver_catalogo', 'ver_habilidad', 'ver_historial', 'ver_mapa_agente', 'ver_metricas', 'ver_prompt', 'ver_prompt_completo'].sort());
   for (const tool of list.data.result.tools.filter((x) => /^(editar|restaurar|asignar|quitar)/.test(x.name))) assert.match(tool.description, /al momento|AL MOMENTO/i, tool.name);
 
   const v = await call(t, 'ver_prompt', { id: 'paneles.componentes' });
