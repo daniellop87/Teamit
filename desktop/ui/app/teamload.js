@@ -180,7 +180,9 @@
     const box = h('div', { class: 'pn-box tl-widget', role: 'region', 'aria-label': 'Equipo ahora' }, ui.loading('Mirando la carga del equipo…'));
     if (cache) paintWidget(box, cache);
     const load = (o) => get(o).then((d) => { if (box.isConnected || !box.parentNode) paintWidget(box, d); if (d.refreshing) follow((x) => paintWidget(box, x)); }).catch((e) => { if (!cache) box.replaceChildren(ui.notice(e.message, 'warn')); });
-    load({ open: true });
+    // Solo al abrir Hoy (no cuando Hoy se vuelve a dibujar cada minuto con el bloque ya en pantalla): si no, cada
+    // pantalla abierta forzaría una lectura de Gestión cada 5 min además de las del servidor.
+    load({ open: !document.querySelector('.tl-widget') });
     const timer = setInterval(() => {
       if (!box.isConnected) { clearInterval(timer); return; }
       if (document.hidden) return;

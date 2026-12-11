@@ -107,7 +107,7 @@
 
       async function load() {
         const [p, a, tl] = await Promise.all([api('people' + (admin ? '?all=1' : '')), api('people/assignments').catch(() => []),
-          TM.teamLoad ? TM.teamLoad.get({ open: true }).catch(() => null) : null]);
+          TM.teamLoad ? TM.teamLoad.get({ open: !teamLoad }).catch(() => null) : null]); // «al abrir», solo la primera vez
         people = p; assignments = a; teamLoad = tl;
         // Si el servidor está leyendo Gestión (lo de antes tenía más de 5 min), se vuelve a pintar cuando acabe.
         if (teamLoad && teamLoad.refreshing && !following) { following = true; TM.teamLoad.follow(() => { following = false; reload(); }); }
@@ -159,7 +159,7 @@
         const pill = (n, label, title) => h('span', { class: 'team-pill', title: title || null }, h('b', null, String(n)), label);
         const known = teamLoad && teamLoad.refreshed_at;
         sumBox.replaceChildren(pill(live.length, live.length === 1 ? 'persona' : 'personas'), pill(here, 'están hoy'), away ? pill(away, away === 1 ? 'ausente' : 'ausentes') : null,
-          known && rows.length ? pill(open, open === 1 ? 'incidencia abierta' : 'incidencias abiertas', 'Asignadas a personas del equipo, ahora en Gestión') : null,
+          known && rows.length ? pill(open, open === 1 ? 'incidencia del equipo' : 'incidencias del equipo', 'Abiertas en Gestión y asignadas a personas del equipo (sin las de nadie ni las de externos)') : null,
           known && high ? pill(high, 'con carga alta', 'Nivel Alta o Saturada') : null);
         toolsBox.replaceChildren(sumBox, h('span', { class: 'grow' }),
           ui.select(FILTERS, levelFilter, { onchange: (v) => { levelFilter = v; paintList(); } }),
