@@ -610,6 +610,9 @@ export async function runDaily(db, user, { runtime = null, env = process.env, no
           const evText = l.evidence_ids.map((id) => describe(ev.items.find((i) => i.id === id))).filter(Boolean).join('; ');
           if (l.scope === 'equipo') {
             if (!admin) { summary.dropped += 1; continue; }
+            // Ya pendiente o aplicada una igual: no se repite cada día.
+            const known = db.prepare("SELECT text FROM learning_items WHERE user_id = ? AND scope = 'equipo' AND status IN ('pending_admin', 'applied')").all(u.id);
+            if (known.some((k) => similarity(k.text, l.text) >= 0.6)) continue;
             addItem(db, u, { run_id: run, day, type: 'leccion', scope: 'equipo', origin: 'modelo', status: 'pending_admin', text: l.text, evidence: evText, confidence: l.confidence }, now);
             summary.lessons += 1;
             continue;
@@ -643,11 +646,12 @@ export async function runDaily(db, user, { runtime = null, env = process.env, no
 /** La evidencia de una lección, en castellano llano (sin ids). */
 function describe(i) {
   if (!i) return '';
+  const VERBO = { dismissed: 'descartaste', dismiss: 'descartaste', accepted: 'aceptaste', rejected: 'rechazaste', approved: 'aprobaste', undo: 'deshiciste', snooze: 'pospusiste', snoozed: 'pospusiste', open: 'abriste', opened: 'abriste', done: 'hiciste', ignored: 'dejaste sin hacer' };
   if (i.id.startsWith('a')) return `asignaste a ${i.elegido}${i.categoria ? ` «${i.categoria}»` : ''}${i.cliente ? ` de ${i.cliente}` : ''}${i.sugerido && i.tipo === 'changed' ? ` (sugerí a ${i.sugerido})` : ''}`;
-  if (i.id.startsWith('r')) return `${i.tipo === 'dismissed' ? 'descartaste' : i.tipo === 'accepted' ? 'aceptaste' : i.tipo} «${i.regla}»${i.ambito ? ` de ${i.ambito}` : ''}`;
-  if (i.id.startsWith('v')) return `aviso ${i.tipo}${i.cliente ? ` de ${i.cliente}` : ''}`;
+  if (i.id.startsWith('r')) return `${VERBO[i.tipo] ?? i.tipo} «${i.regla}»${i.ambito ? ` de ${i.ambito}` : ''}`;
+  if (i.id.startsWith('v')) return `${VERBO[i.tipo] ?? i.tipo} un aviso${i.cliente ? ` de ${i.cliente}` : ''}`;
   if (i.id.startsWith('t')) return i.tipo === 'incidencia' ? `incidencia de ${i.cliente}` : `retocaste un borrador de ${i.cliente}${i.antes_min != null && i.despues_min != null ? ` (${i.antes_min} → ${i.despues_min} min)` : ''}`;
-  if (i.id.startsWith('c')) return `acción del IT Manager ${i.tipo}${i.herramienta ? ` (${i.herramienta})` : ''}`;
+  if (i.id.startsWith('c')) return `${VERBO[i.tipo] ?? i.tipo} una acción del IT Manager${i.herramienta ? ` (${i.herramienta})` : ''}`;
   if (i.id.startsWith('p')) return `me dijiste «${clip(i.texto, 80)}»`;
   if (i.id.startsWith('u')) return `deshiciste ${i.cuantas}`;
   if (i.id.startsWith('k')) return `${i.buenos} tickets dados por buenos y ${i.devueltos} devueltos`;

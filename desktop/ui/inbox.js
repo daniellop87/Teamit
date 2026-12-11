@@ -20,7 +20,7 @@
   const VERB = {
     question: 'te pregunta', approval: 'pide permiso', change: 'quiere cambiar algo', vm: 'pide una máquina',
     proposal: 'te propuso', notice: 'ha visto algo', blocked: 'se ha atascado', review: 'ha terminado', meeting: 'te prepara una reunión', time: 'te recuerda',
-    access: 'pide una credencial', reauth: 'necesita que vuelvas a entrar', reminder: '', learned: 'ha aprendido algo', dudas: 'tiene una duda',
+    access: 'pide una credencial', reauth: 'necesita que vuelvas a entrar', reminder: '', learned: 'ha aprendido algo', dudas: 'quiere saber algo',
   };
 
   /** «en 12 min», «ahora», «hace 5 min»: para lo que tiene hora (reuniones). */

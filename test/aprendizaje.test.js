@@ -314,6 +314,14 @@ test('una propuesta nunca se aplica: solo un administrador la pasa a BORRADOR de
   assert.match(draft.text, /filtra por el cliente/);
   assert.equal(db.prepare("SELECT system_prompt FROM agents WHERE id = 'it-manager'").get().system_prompt, agentBefore, 'sigue sin aplicarse');
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM prompt_versions WHERE prompt_id = 'agent.it-manager.instructions' AND active = 1").get().n, 0);
+  // Una lección del equipo que el modelo repite otro día no se apunta dos veces.
+  const team = { lecciones: [{ texto: 'Las impresoras de Nexo las lleva Eva aunque se sugiera a Marc.', evidencia: ['c1'], confianza: 0.8, ambito: 'equipo' }] };
+  sig(u, { domain: 'chat', kind: 'rejected', rule: 'connector_call', scope: 'gestion', scope_label: 'Gestión', data: { tool: 'buscar_tickets' } }, WED + DAY - 3600e3);
+  await runDaily(db, u, { runtime: fakeModel(block(team)).rt, now: WED + DAY });
+  sig(u, { domain: 'chat', kind: 'rejected', rule: 'connector_call', scope: 'gestion', scope_label: 'Gestión', data: { tool: 'buscar_tickets' } }, WED + 2 * DAY - 3600e3);
+  await runDaily(db, u, { runtime: fakeModel(block(team)).rt, now: WED + 2 * DAY });
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM learning_items WHERE user_id = ? AND scope = 'equipo' AND type = 'leccion'").get(u.id).n, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM memory_nodes WHERE title LIKE '%impresoras de Nexo%'").get().n, 0, 'al equipo solo con el «sí» de un administrador');
 });
 
 test('aislamiento: cada persona solo ve y toca lo suyo (lo de otra es 404)', async () => {
