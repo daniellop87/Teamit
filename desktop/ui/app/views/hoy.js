@@ -32,7 +32,7 @@ TM.view('hoy', {
 
     const items = (box.items || []);
     const meetings = items.filter((i) => i.kind === 'meeting');
-    const waiting = items.filter((i) => i.kind !== 'meeting' && i.severity !== 'info');
+    const waiting = items.filter((i) => i.kind !== 'meeting' && i.severity !== 'info' && !i.quiet);
     const review = items.filter((i) => i.kind !== 'meeting' && i.severity === 'info');
 
     const waitCol = h('div', { class: 'ix ix-grid' });

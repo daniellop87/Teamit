@@ -168,7 +168,11 @@ test('reserva: si es de otra persona y hay incidencia, primero «Dar el toque»;
 test('la tarjeta (bandeja y API) trae los botones de la IA, su pregunta con respuestas y siempre atendido y descartar', async () => {
   const id = addItem();
   const user = db.prepare("SELECT * FROM users WHERE username = 'root'").get();
-  const card = buildInbox(db, user, makeAccess(db, user)).items.find((x) => x.id === id);
+  // De Daniel Díez: va en «Del equipo», con los mismos botones (el toque y asignar siguen funcionando).
+  const box = buildInbox(db, user, makeAccess(db, user));
+  assert.equal(box.items.some((x) => x.id === id), false);
+  const card = box.team.people.flatMap((p) => p.items).find((x) => x.id === id);
+  assert.equal(card.scope, 'team');
   assert.equal(card.actions_from, 'ia');
   assert.deepEqual(card.actions.map((a) => [a.id, a.label]), [
     ['toque', 'Dar el toque a Daniel Díez'], ['estado', 'Pedir el cierre'], ['remind', 'Recuérdamelo el lunes a las 9'], ['accept', 'Marcar como atendido'], ['dismiss', 'Descartar'],

@@ -16,6 +16,7 @@ import { AgentError, createAgent, validateAgent } from './agents.js';
 import { makeAccess, targetOf } from './access.js';
 import { approvalsApi } from './api_approvals.js';
 import { inboxApi } from './inbox.js';
+import { avisosApi } from './api_avisos.js';
 import { timeApi } from './api_time.js';
 import { setTimeDeps } from './timeassist.js';
 import { peopleApi } from './api_people.js';
@@ -357,7 +358,9 @@ export function createApp({
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       // Hoy pide la bandeja con ?open=1 al abrirse: los avisos pendientes se vuelven a comprobar si hace más de 10 min.
       if (parts[0] === 'inbox' && !parts[1] && req.method === 'GET' && url.searchParams.get('open') === '1') openedScreen({ db, runtime, vault, settings, env: process.env, user, caller: timeCaller });
-      if (await inboxApi({ db, req, res, user, parts, h: helpers, access, worker: jobs, vault })) return undefined;
+      if (await inboxApi({ db, req, res, url, user, parts, h: helpers, access, worker: jobs, vault })) return undefined;
+      // «Solo lo mío»: qué te interrumpe, el resumen del equipo y la oferta de silenciar una vigilancia. Solo lo tuyo.
+      if (await avisosApi({ db, req, res, user, parts, h: helpers, access, vault })) return undefined;
       // Mi tiempo: solo los datos de quien pregunta (ni siquiera un administrador ve los de otra persona).
       if (await timeApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, caller: timeCaller, clock: timeClock })) return undefined;
       // Equipo humano: mismo llamador de conectores de la cuenta que «Mi tiempo» (simulado en las pruebas).

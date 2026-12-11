@@ -170,7 +170,8 @@ before(() => {
 after(() => { delete process.env.TEAMIT_WORKDIR; rmSync(tmp, { recursive: true, force: true }); });
 
 const access = { admin: false, sql: () => ({ clause: '1 = 1', args: [] }), isManager: () => false, can: () => true };
-const inboxOf = (username) => buildInbox(db, { username, id: 'u-' + username }, access).items;
+// Lo tuyo y lo del equipo (aparte desde «Solo lo mío»): aquí se miran juntos.
+const inboxOf = (username) => { const b = buildInbox(db, { username, id: 'u-' + username }, access); return [...b.items, ...b.team.people.flatMap((p) => p.items)]; };
 
 test('API: cada aviso trae su vigilancia, su cliente, su persona y desde cuándo (lo que no se sabe no viene)', () => {
   const items = inboxOf('ana');

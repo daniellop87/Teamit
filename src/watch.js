@@ -18,6 +18,10 @@ import { savePanel } from './panel_store.js';
 import { ACTION_RULES, actionFields, resolveActions } from './watch_catalog.js';
 import { gestionTarget } from './timetrack.js';
 import { recordSignal } from './userlearn.js';
+import {
+  SCOPE_RULES, avisoSettings, backfillScopes, classify, interrupts, needsApproval, noteTeamNoise, rescope, scopeFields, scopeOf, watchInterrupts, watchKind,
+} from './avisos_scope.js';
+import { digestTick } from './team_digest.js';
 
 /**
  * Vigilancia proactiva. Cada cierto tiempo el IT Manager revisa lo que se le ha pedido (el correo, los tickets...),
@@ -172,23 +176,23 @@ export const CHECK_RULE = 'Para que Teamit vuelva a comprobar el aviso más tard
 /** Vigilancias que se ofrecen para empezar con un clic. */
 export const WATCH_TEMPLATES = [
   {
-    key: 'correo', name: 'Mi correo',
+    key: 'correo', kind: 'mine', name: 'Mi correo',
     instructions: 'Revisa mi bandeja de entrada: los correos recibidos desde la última revisión que estén sin leer o sin responder. Avísame de los que piden algo de IT, informan de un problema, o necesitan una respuesta mía. Para cada uno, investiga lo necesario (documentación, inventario, tickets relacionados) y propón qué hacer o qué responder. Ignora publicidad, boletines y notificaciones automáticas que no requieran nada.',
   },
   {
-    key: 'tickets', name: 'Mis tickets',
+    key: 'tickets', kind: 'mine', name: 'Mis tickets',
     instructions: 'Revisa mis incidencias abiertas en la herramienta de gestión. Búscalas en UNA consulta filtrada (asignadas a mí, sin resolver; mi nombre te lo da quien_soy o equivalente), no listes todo. Avísame solo de las que necesitan algo: nuevas sin respuesta, sin moverse desde hace más de 2 días laborables, con el SLA a punto de vencer o vencido, o con una respuesta del cliente pendiente. Lee el hilo solo de esas (como mucho 5) y propón el siguiente paso concreto.',
   },
   {
-    key: 'tecnicos', name: 'Tickets de mi equipo',
+    key: 'tecnicos', kind: 'team', name: 'Tickets de mi equipo',
     instructions: 'Revisa las incidencias abiertas de los técnicos de mi equipo en la herramienta de gestión (la lista de técnicos la da listar_asignables o equivalente). Busca por técnico con filtros, sin abrir una a una. Avísame, agrupado por técnico, de lo que necesita que yo intervenga: incidencias paradas más de 2 días laborables, SLA vencido o a punto, clientes esperando respuesta, técnicos con demasiada carga frente a otros, y lo mal clasificado (sin prioridad, nivel o tipo de actuación). Propón a quién reasignar o qué pedirle a cada técnico. Lee el hilo solo de los casos dudosos (como mucho 5).',
   },
   {
-    key: 'reuniones', name: 'Mis reuniones',
+    key: 'reuniones', kind: 'mine', name: 'Mis reuniones',
     instructions: 'Revisa mi calendario: las reuniones que empiezan en las próximas 12 horas. Para cada reunión con clientes, proveedores o de trabajo (no las personales ni los bloqueos de agenda), prepárame una tarjeta para entrar sabiendo de qué va: quién asiste y de qué empresa, qué tenemos abierto con ellos (incidencias, proyectos, tareas vencidas, correos sin contestar) y qué conviene llevar decidido o preguntar. Pon la hora de inicio en starts_at y el enlace de la reunión en link. Una tarjeta por reunión; si no hay nada útil que decir de una reunión, no la incluyas.',
   },
   {
-    key: 'proyectos', name: 'Proyectos y tareas',
+    key: 'proyectos', kind: 'team', name: 'Proyectos y tareas',
     instructions: 'Revisa los proyectos abiertos y sus tareas en la herramienta de gestión. Empieza por la lista de proyectos con su progreso y horas; abre el detalle solo de los que vayan mal (como mucho 5). Avísame de: tareas vencidas o que vencen esta semana sin empezar, tareas sin responsable o sin fechas, proyectos con más horas imputadas que estimadas, proyectos con la fecha de cierre cerca y poco avance, y bloqueos por dependencias. Para cada uno propón qué hacer (replanificar, reasignar, avisar al cliente).',
   },
 ];
@@ -216,6 +220,12 @@ function validate(db, body, { partial = false } = {}) {
     out.project_id = body.project_id;
   }
   if (body.enabled !== undefined) out.enabled = body.enabled ? 1 : 0;
+  // «Esta vigilancia me interrumpe»: true/false; null vuelve a lo de serie (encendido en las «Mis …»).
+  if (body.interrupts !== undefined) out.interrupts = body.interrupts === null ? null : body.interrupts ? 1 : 0;
+  if (body.kind !== undefined && body.kind !== null) {
+    if (!['mine', 'team'].includes(body.kind)) bad('kind debe ser mine o team');
+    out.kind = body.kind;
+  }
   return out;
 }
 
@@ -227,6 +237,8 @@ const own = (db, id, user) => {
 
 export const publicWatch = (db, w) => ({
   ...w, enabled: !!w.enabled,
+  // De quién es lo que vigila y si interrumpe (lo elegido o lo de serie; interrupts_set: si la persona lo ha tocado).
+  kind: watchKind(w), interrupts: watchInterrupts(w), interrupts_set: w.interrupts === 0 || w.interrupts === 1,
   running: !!db.prepare("SELECT 1 AS x FROM watch_runs WHERE watch_id = ? AND status = 'running'").get(w.id),
   new_items: Number(db.prepare("SELECT COUNT(*) AS n FROM watch_items WHERE watch_id = ? AND status = 'new'").get(w.id).n),
   month_cost_usd: Number(db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS c FROM watch_runs WHERE watch_id = ? AND started_at >= ?').get(w.id, new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime()).c),
@@ -237,8 +249,8 @@ export function createWatch(db, body, user) {
   if (Number(db.prepare('SELECT COUNT(*) AS n FROM watches WHERE created_by = ?').get(user.username).n) >= MAX_WATCHES_PER_USER) throw new WatchError(`Máximo ${MAX_WATCHES_PER_USER} vigilancias`, 409);
   const id = randomUUID();
   const now = Date.now();
-  db.prepare('INSERT INTO watches (id, name, instructions, project_id, interval_minutes, enabled, created_by, created_at, updated_at, next_run_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(id, f.name, f.instructions, f.project_id ?? null, f.interval_minutes, f.enabled ?? 1, user.username, now, now, now);
+  db.prepare('INSERT INTO watches (id, name, instructions, project_id, interval_minutes, enabled, created_by, created_at, updated_at, next_run_at, kind, interrupts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, f.name, f.instructions, f.project_id ?? null, f.interval_minutes, f.enabled ?? 1, user.username, now, now, now, f.kind ?? watchKind({ name: f.name }), f.interrupts ?? null);
   logEvent(db, { actor: `user:${user.username}`, type: 'watch_created', entity_type: 'watch', entity_id: id, project_id: f.project_id ?? null, detail: { name: f.name, every_min: f.interval_minutes } });
   return publicWatch(db, db.prepare('SELECT * FROM watches WHERE id = ?').get(id));
 }
@@ -247,8 +259,10 @@ export function updateWatch(db, id, body, user) {
   const w = own(db, id, user);
   const f = validate(db, body, { partial: true });
   const next = { ...w, ...f };
-  db.prepare('UPDATE watches SET name = ?, instructions = ?, project_id = ?, interval_minutes = ?, enabled = ?, updated_at = ?, next_run_at = ? WHERE id = ?')
-    .run(next.name, next.instructions, next.project_id, next.interval_minutes, next.enabled, Date.now(), next.enabled ? Math.min(w.next_run_at ?? Date.now(), Date.now() + next.interval_minutes * 60_000) : w.next_run_at, id);
+  db.prepare('UPDATE watches SET name = ?, instructions = ?, project_id = ?, interval_minutes = ?, enabled = ?, updated_at = ?, next_run_at = ?, kind = ?, interrupts = ? WHERE id = ?')
+    .run(next.name, next.instructions, next.project_id, next.interval_minutes, next.enabled, Date.now(), next.enabled ? Math.min(w.next_run_at ?? Date.now(), Date.now() + next.interval_minutes * 60_000) : w.next_run_at, next.kind ?? null, next.interrupts ?? null, id);
+  // Si cambia de quién es lo que vigila, sus avisos se vuelven a clasificar.
+  if (f.kind !== undefined && f.kind !== w.kind) for (const r of db.prepare('SELECT id FROM watch_items WHERE watch_id = ?').all(id)) rescope(db, r.id);
   return publicWatch(db, db.prepare('SELECT * FROM watches WHERE id = ?').get(id));
 }
 
@@ -264,6 +278,9 @@ export const listWatches = (db, user) => db.prepare('SELECT * FROM watches WHERE
 const publicItem = (i, ctx = null) => {
   const { run_tool_calls: _calls, ...rest } = i;
   const out = { ...rest, tickets: JSON.parse(i.tickets), result: JSON.parse(i.result), brief: (() => { try { return JSON.parse(i.brief ?? '{}'); } catch { return {}; } })() };
+  // «¿Es mío?» (avisos_scope.js): mine | team, con su motivo; y si es del equipo, de quién.
+  out.scope = scopeOf({ ...i, brief: out.brief });
+  if (!out.scope_why) out.scope_why = classify(out.brief, { name: i.watch_name, kind: i.watch_kind }).why;
   // La última comprobación contra su origen (watch_recheck.js): lo que cambió y si se actualizó lo que dice.
   if (i.check_changes !== undefined) {
     delete out.check_snapshot;
@@ -296,7 +313,7 @@ export function avisoContext(db, user, now = Date.now()) {
   const agents = new Map(db.prepare('SELECT id, name FROM agents').all().map((a) => [a.id, a.name]));
   return { selves, tools, agentName: (id) => agents.get(id) ?? id, now };
 }
-const ITEM_SQL = `SELECT i.*, w.name AS watch_name, r.started_at AS run_at, r.tool_calls AS run_tool_calls FROM watch_items i
+const ITEM_SQL = `SELECT i.*, w.name AS watch_name, w.kind AS watch_kind, w.interrupts AS watch_interrupts, r.started_at AS run_at, r.tool_calls AS run_tool_calls FROM watch_items i
   JOIN watches w ON w.id = i.watch_id LEFT JOIN watch_runs r ON r.id = i.run_id`;
 /** Un aviso tal como lo ve su dueño (404 si es de otra persona). */
 export function getItem(db, id, user) {
@@ -318,10 +335,17 @@ export function avisoSignal(db, user, item, kind, detail = {}) {
   b = b && typeof b === 'object' ? b : {};
   const origin = b.evidence?.kind || normOrigin(b.source) || 'aviso';
   const client = typeof b.client === 'string' ? b.client : '';
+  let scope = item.scope;
+  if (!['mine', 'team'].includes(scope)) {
+    const w = db.prepare('SELECT name, kind FROM watches WHERE id = ?').get(item.watch_id);
+    scope = classify(b, w ?? {}).scope;
+  }
   recordSignal(db, user, {
     domain: 'avisos', kind, rule: origin, scope: client, scope_label: client, subject: client, ref: item.id,
-    data: { watch_id: item.watch_id, owner: b.mine === true ? 'mine' : b.mine === false ? 'other' : '', ...detail },
+    data: { watch_id: item.watch_id, owner: b.mine === true ? 'mine' : b.mine === false ? 'other' : '', scope, ...detail },
   }, { learn: false });
+  // Descartar o posponer cosas del equipo una y otra vez: Teamit ofrece que esa vigilancia deje de interrumpir.
+  if (scope === 'team' && (kind === 'dismiss' || kind === 'snooze')) { try { noteTeamNoise(db, user, item.watch_id); } catch { /* aprender es un extra */ } }
 }
 
 export function listItems(db, user, { status = null, limit = 100 } = {}) {
@@ -330,12 +354,31 @@ export function listItems(db, user, { status = null, limit = 100 } = {}) {
      WHERE w.created_by = ? AND (? IS NULL OR i.status = ?)
      ORDER BY CASE i.status WHEN 'new' THEN 0 ELSE 1 END, CASE WHEN i.status = 'resolved' THEN -COALESCE(i.resolved_at, 0) ELSE 0 END, CASE i.severity WHEN 'urgent' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, i.created_at DESC LIMIT ?`,
   ).all(user.username, status, status, Math.min(Math.max(Number(limit) || 100, 1), 300));
+  // Los que aún no tienen «¿es mío?» se clasifican ahora (la misma regla que al arrancar).
+  for (const r of rows) if (r.scope == null) { r.scope = rescope(db, r.id); r.scope_why = classify(JSON.parse(r.brief || '{}'), { name: r.watch_name, kind: r.watch_kind }).why; }
   const ctx = avisoContext(db, user);
   return rows.map((r) => publicItem(r, ctx));
 }
 
-// Lo pospuesto no cuenta como pendiente hasta que vuelve.
-export const countNew = (db, user, now = Date.now()) => Number(db.prepare("SELECT COUNT(*) AS n FROM watch_items i JOIN watches w ON w.id = i.watch_id WHERE w.created_by = ? AND i.status = 'new' AND (i.snoozed_until IS NULL OR i.snoozed_until <= ?)").get(user.username, now).n);
+/**
+ * ¿Interrumpe este aviso a esta persona? (avisos_scope.js). Recibe la fila con brief (texto u objeto), scope, title y los
+ * datos de su vigilancia (watch_name, watch_kind, watch_interrupts).
+ */
+export function itemInterrupts(i, level) {
+  let b = i.brief;
+  if (typeof b === 'string') { try { b = JSON.parse(b); } catch { b = {}; } }
+  const watch = { name: i.watch_name, kind: i.watch_kind, interrupts: i.watch_interrupts };
+  return interrupts({ scope: scopeOf({ ...i, brief: b, watch_kind: i.watch_kind }), approval: needsApproval(b, i.title), watch, level });
+}
+
+// Lo que te espera de las vigilancias: solo lo que te interrumpe (lo tuyo, según «Qué me interrumpe»). Lo pospuesto no
+// cuenta como pendiente hasta que vuelve.
+export function countNew(db, user, now = Date.now()) {
+  const level = avisoSettings(db, user).level;
+  return db.prepare(`SELECT i.id, i.title, i.brief, i.scope, w.name AS watch_name, w.kind AS watch_kind, w.interrupts AS watch_interrupts
+    FROM watch_items i JOIN watches w ON w.id = i.watch_id WHERE w.created_by = ? AND i.status = 'new' AND (i.snoozed_until IS NULL OR i.snoozed_until <= ?)`)
+    .all(user.username, now).filter((i) => itemInterrupts(i, level)).length;
+}
 
 /** Recordatorios de las últimas 24 h que siguen sin decidir: la pantalla los enseña una vez (toast y notificación). */
 export const recentReminders = (db, user, now = Date.now()) => db.prepare(
@@ -417,12 +460,13 @@ export function buildWatchPrompt({ db, watch, native = null, known = [], now = D
     '',
     `Entrega: un bloque \`\`\`avisos con un array JSON (máximo ${MAX_ITEMS_PER_RUN} avisos, los más importantes primero; [] si no hay nada). Formato exacto:`,
     '```avisos',
-    '[{"source_key": "<identificador estable del origen: el id del correo o del ticket>", "severity": "info|normal|urgent", "title": "<qué pasa, en pocas palabras (máximo 70 caracteres)>", "who": "<quién lo pide o de dónde viene: persona y empresa, p. ej. Inés Fernández · DAKS>", "ask": "<qué te piden o qué necesitas decidir, en una frase corta que empiece por verbo>", "action": "<qué propone hacer el equipo, en una frase corta que empiece por verbo>", "source": "outlook|teams|calendario|sharepoint|gestion|cmdb|otro (de dónde viene)", "link": "<enlace web https para abrir el origen: la incidencia, el correo, el proyecto…; vacío si no lo tienes>", "missing": ["<dato que falta para decidir y a quién pedirlo; solo si lo has buscado y no está>"], "summary": "<qué ocurre, quién lo pide y desde cuándo>", "research": "<qué has comprobado y qué has encontrado, con datos concretos>", "proposal": "<la solución que propones, paso a paso>", "tldr": "<una frase: qué pasa y por qué importa>", "facts": [{"label": "Caducan", "value": "12/12", "kind": "deadline"}], "due": "AAAA-MM-DD o vacío", "decide": "<la decisión que se pide, en pregunta>", "owner": "<responsable o asignado en su sistema; omítelo si no lo sabes>", "mine": <true si es suyo, false si es de otra persona; omítelo si no lo sabes>, "owner_kind": "user|other|none", "reason": "<por qué avisas: la regla o el hecho que lo dispara>", "evidence": {"kind": "correo|mensaje|incidencia|reunion|tarea|proyecto|documento|otro", "from": "<quién lo envió o abrió>", "at": "AAAA-MM-DD", "excerpt": "<fragmento literal>", "ref": "<id o número>", "link": "<https…>"}, "client": "<empresa cliente>", "since": "AAAA-MM-DD", "tickets": [{"title": "...", "description": "<todo el contexto: el agente no ve esta revisión>", "assignee_id": "<id del equipo>", "priority": "low|medium|high|urgent"}], "acciones": [{"tipo": "toque", "params": {"texto": "..."}, "porque": "..."}], "preguntas": [{"texto": "¿...?", "respuestas": [{"texto": "...", "tipo": "...", "params": {}}]}]}]',
+    '[{"source_key": "<identificador estable del origen: el id del correo o del ticket>", "severity": "info|normal|urgent", "title": "<qué pasa, en pocas palabras (máximo 70 caracteres)>", "who": "<quién lo pide o de dónde viene: persona y empresa, p. ej. Inés Fernández · DAKS>", "ask": "<qué te piden o qué necesitas decidir, en una frase corta que empiece por verbo>", "action": "<qué propone hacer el equipo, en una frase corta que empiece por verbo>", "source": "outlook|teams|calendario|sharepoint|gestion|cmdb|otro (de dónde viene)", "link": "<enlace web https para abrir el origen: la incidencia, el correo, el proyecto…; vacío si no lo tienes>", "missing": ["<dato que falta para decidir y a quién pedirlo; solo si lo has buscado y no está>"], "summary": "<qué ocurre, quién lo pide y desde cuándo>", "research": "<qué has comprobado y qué has encontrado, con datos concretos>", "proposal": "<la solución que propones, paso a paso>", "tldr": "<una frase: qué pasa y por qué importa>", "facts": [{"label": "Caducan", "value": "12/12", "kind": "deadline"}], "due": "AAAA-MM-DD o vacío", "decide": "<la decisión que se pide, en pregunta>", "owner": "<responsable o asignado en su sistema; omítelo si no lo sabes>", "mine": <true si es suyo, false si es de otra persona; omítelo si no lo sabes>, "owner_kind": "user|other|none", "to_me": <true|false en correos y mensajes>, "needs_me": <true si solo lo puede decidir la persona>, "approval": <true si necesita su aprobación>, "about_team": <true si es del equipo entero>, "reason": "<por qué avisas: la regla o el hecho que lo dispara>", "evidence": {"kind": "correo|mensaje|incidencia|reunion|tarea|proyecto|documento|otro", "from": "<quién lo envió o abrió>", "at": "AAAA-MM-DD", "excerpt": "<fragmento literal>", "ref": "<id o número>", "link": "<https…>"}, "client": "<empresa cliente>", "since": "AAAA-MM-DD", "tickets": [{"title": "...", "description": "<todo el contexto: el agente no ve esta revisión>", "assignee_id": "<id del equipo>", "priority": "low|medium|high|urgent"}], "acciones": [{"tipo": "toque", "params": {"texto": "..."}, "porque": "..."}], "preguntas": [{"texto": "¿...?", "respuestas": [{"texto": "...", "tipo": "...", "params": {}}]}]}]',
     '```',
     'Para que se decida de un vistazo, cada aviso lleva además:',
     ...GLANCE_RULES.map((l) => `- ${l}`),
-    'Y, para que la persona distinga lo suyo de lo de otros:',
+    'Y, para que la persona distinga lo suyo de lo de otros (solo lo suyo la interrumpe; lo del equipo queda en segundo plano):',
     ...OWNER_RULES.map((l) => `- ${l}`),
+    ...SCOPE_RULES.map((l) => `- ${l}`),
     WHY_RULE,
     CHECK_RULE,
     ...selfLines(knownSelves(db, watch.created_by)),
@@ -472,7 +516,7 @@ export function parseItems(db, output) {
       brief: { who: clean(raw.who, 80), ask: clean(raw.ask, 160), action: clean(raw.action, 160), source: normOrigin(raw.source), link: cleanLink(raw.link),
         ...(startsAt(raw.starts_at) ? { starts_at: startsAt(raw.starts_at) } : {}),
         missing: (Array.isArray(raw.missing) ? raw.missing : []).map((m) => clean(m, 160)).filter(Boolean).slice(0, 3),
-        ...glanceFields(raw), ...ownerFields(raw), ...whyFields(raw), ...actionFields(raw), ...checkFields(raw, { sourceKey: key }) },
+        ...glanceFields(raw), ...ownerFields(raw), ...scopeFields(raw), ...whyFields(raw), ...actionFields(raw), ...checkFields(raw, { sourceKey: key }) },
       // El panel del aviso (panel.js): validado y recortado; se guarda aparte (tabla panels).
       panel: raw.panel ? normalizePanel(raw.panel) : null,
     });
@@ -527,13 +571,15 @@ export async function runWatch(db, runtime, vault, watchId, { env = process.env 
     });
     const redact = native?.redact ?? ((t) => t);
     const insert = db.prepare(
-      `INSERT INTO watch_items (id, watch_id, run_id, source_key, severity, title, summary, research, proposal, tickets, brief, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (watch_id, source_key) DO NOTHING`,
+      `INSERT INTO watch_items (id, watch_id, run_id, source_key, severity, title, summary, research, proposal, tickets, brief, created_at, scope, scope_why)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (watch_id, source_key) DO NOTHING`,
     );
     const selves = knownSelves(db, watch.created_by);
     for (const it of parseItems(db, redact(output))) {
       const id = randomUUID();
-      const r = insert.run(id, watchId, runId, it.source_key, it.severity, it.title, it.summary, it.research, it.proposal, JSON.stringify(it.tickets), JSON.stringify(withSelf(it.brief ?? {}, selves)), Date.now());
+      const brief = withSelf(it.brief ?? {}, selves);
+      const sc = classify(brief, watch);
+      const r = insert.run(id, watchId, runId, it.source_key, it.severity, it.title, it.summary, it.research, it.proposal, JSON.stringify(it.tickets), JSON.stringify(brief), Date.now(), sc.scope, sc.why);
       if (Number(r.changes) === 1) {
         created += 1;
         if (it.panel) savePanel(db, { kind: 'watch', refId: id, source: 'agente', panel: it.panel, createdBy: watch.created_by });
@@ -635,6 +681,8 @@ export function dismissItem(db, id, user, detail = {}) {
 /** Lanza las vigilancias que tocan, de una en una. Devuelve cuántas ha lanzado. */
 export async function watchTick(db, runtime, vault, { env = process.env, now = Date.now() } = {}) {
   try { remindDue(db, now); } catch { /* los recordatorios no paran las revisiones */ }
+  // El «Resumen del equipo» de cada persona, a su hora (los días laborables con algo nuevo).
+  try { digestTick(db, now); } catch { /* el resumen no para las revisiones */ }
   if (activeWatches.size) return 0;
   const due = db.prepare('SELECT id FROM watches WHERE enabled = 1 AND (next_run_at IS NULL OR next_run_at <= ?) ORDER BY next_run_at LIMIT 5').all(now);
   let n = 0;
@@ -657,6 +705,8 @@ export function startWatcher(db, runtime, vault, { intervalMs = 60_000, env = pr
 
 /** Al arrancar: las revisiones que quedaron a medias por un apagado se cierran como fallidas. */
 export function recoverOrphanWatchRuns(db) {
+  // Los avisos de antes de «¿es mío?» se clasifican con la misma regla.
+  try { backfillScopes(db); } catch (err) { console.error('Avisos: no se han podido clasificar', err.message); }
   db.prepare("UPDATE watch_runs SET status = 'failed', error = 'El servidor se reinició durante la revisión', finished_at = ? WHERE status = 'running'").run(Date.now());
 }
 
@@ -701,6 +751,7 @@ export async function backfillBriefs(db, runtime, user, { env = process.env, now
       ...GLANCE_RULES.map((l) => `- ${l.replace(/^"(\w+)"/, '$1')}`),
       '- owner: la persona o el técnico responsable o asignado en el sistema de origen, tal cual lo diga el texto (60 caracteres como mucho); si el texto no lo dice, no lo pongas;',
       '- mine: true si está asignado a la persona que recibe los avisos, false si está asignado a otra persona; owner_kind: "user", "other" o "none" (sin asignar). Si no se sabe, no los pongas: nunca lo adivines.',
+      '- to_me (correos y mensajes: true si va dirigido a la persona y espera su respuesta, false si va en copia o a una lista), needs_me (true si solo ella puede decidirlo), approval (true si necesita su aprobación) y about_team (true si es sobre el equipo entero, p. ej. la carga de otros): solo si el texto lo deja claro.',
       selves.length
         ? `- La persona que recibe los avisos aparece en sus sistemas como: ${selves.map((x) => `«${x}»`).join(', ')}. Si el responsable es ella, mine true; si es claramente otra persona, mine false.`
         : '- No sabes cómo se llama en sus sistemas la persona que recibe los avisos: pon mine solo si el texto lo dice claramente (p. ej. «asignada a ti», «tus incidencias», «de otro técnico»).',
@@ -733,7 +784,7 @@ export async function backfillBriefs(db, runtime, user, { env = process.env, now
       try { old = JSON.parse(item.brief || '{}') ?? {}; } catch { /* resumen roto: se rehace */ }
       // De quién es: lo que diga el modelo (o sus nombres conocidos); si no lo sabe, queda anotado que ya se miró.
       const own = withSelf(ownerFields(r), selves);
-      const mark = Object.keys(own).length ? own : { owner_kind: 'unknown' };
+      const mark = { ...(Object.keys(own).length ? own : { owner_kind: 'unknown' }), ...scopeFields(r) };
       let brief;
       if (!old || typeof old !== 'object' || !Object.keys(old).length) {
         brief = { who: clean(r.who, 80), ask: clean(r.ask, 160), action: clean(r.action, 160), source: normOrigin(r.source), link: cleanLink(r.link), ...glance, ...mark };
@@ -744,7 +795,9 @@ export async function backfillBriefs(db, runtime, user, { env = process.env, now
         if (!Object.keys(add).length) continue;
         brief = { ...old, ...add };
       }
-      n += Number(save.run(JSON.stringify(brief), r.id, item.brief).changes);
+      const saved = Number(save.run(JSON.stringify(brief), r.id, item.brief).changes);
+      if (saved) rescope(db, r.id);
+      n += saved;
     }
     db.prepare("UPDATE watch_runs SET finished_at = ? WHERE id = ?").run(Date.now(), runId);
     return n;

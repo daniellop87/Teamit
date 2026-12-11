@@ -156,8 +156,13 @@ test('la bandeja trae de quién es cada aviso, y nada cuando no se sabe', () => 
   const looked = addItem({ title: 'Mirado', brief: { ask: 'a', owner_kind: 'unknown' } });
   const plain = addItem({ title: 'Sin dato', brief: { ask: 'a' } });
   const access = { admin: true, sql: () => ({ clause: '1 = 1', args: [] }), isManager: () => true, can: () => true };
-  const { items } = buildInbox(db, ana, access);
-  const by = (id) => items.find((i) => i.id === id);
+  const { items, team } = buildInbox(db, ana, access);
+  // Lo de otra persona va aparte («Del equipo»), con su persona; lo demás, en lo tuyo.
+  const all = [...items, ...team.people.flatMap((p) => p.items)];
+  const by = (id) => all.find((i) => i.id === id);
+  assert.equal(items.some((i) => i.id === other), false);
+  assert.equal(by(other).scope, 'team');
+  assert.equal(by(other).belongs_to, 'Andrés Fierro');
   assert.deepEqual([by(other).owner, by(other).mine, by(other).owner_kind], ['Andrés Fierro', false, 'other']);
   assert.deepEqual([by(mine).owner, by(mine).mine, by(mine).owner_kind], ['Ana Ruiz', true, 'user']);
   for (const id of [looked, plain]) for (const k of ['owner', 'mine', 'owner_kind']) assert.equal(k in by(id), false, `${id} no trae ${k}`);

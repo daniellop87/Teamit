@@ -63,6 +63,9 @@ function aviso(brief, { title = 'Incidencia parada', created = Date.now(), snooz
     VALUES (?, 'wt', ?, 'normal', ?, 'Resumen', ?, ?, ?)`).run(id, `k-${n}`, title, JSON.stringify(brief), created, snoozes);
   return id;
 }
+// Pendientes de root (sean suyos o del equipo: los de estas pruebas son de Daniel Díez, del equipo).
+const pendingOf = () => Number(db.prepare("SELECT COUNT(*) AS n FROM watch_items i JOIN watches w ON w.id = i.watch_id WHERE w.created_by = 'root' AND i.status = 'new'").get().n);
+const allOf = (inbox) => [...inbox.items, ...inbox.team.people.flatMap((p) => p.items)];
 const row = (id) => db.prepare('SELECT * FROM watch_items WHERE id = ?').get(id);
 const briefOf = (id) => JSON.parse(row(id).brief);
 const ticketBrief = (ref, extra = {}) => ({
@@ -112,7 +115,8 @@ test('la revisión guarda los ids del origen para volver a comprobarlo (y se ded
 test('una incidencia cerrada retira el aviso («Se ha resuelto solo»), deja la señal y ya no cuenta como pendiente', async () => {
   const id = aviso(ticketBrief(18650));
   const keep = aviso(ticketBrief(18651));
-  assert.equal(countNew(db, rootUser), 2);
+  assert.equal(pendingOf(), 2);
+  assert.equal(countNew(db, rootUser), 0, 'son de otra persona: no te esperan');
   const r = await recheckUser(db, rootUser, { tools: gestion({ 18650: ticket(18650, [6000, 'CERRADO']), 18651: ticket(18651, [2000, 'ESPERANDO CLIENTE']) }) });
   assert.equal(r.retired, 1);
   const it = row(id);
@@ -123,9 +127,9 @@ test('una incidencia cerrada retira el aviso («Se ha resuelto solo»), deja la 
   assert.equal(row(keep).status, 'new');
   assert.equal(row(keep).check_state, 'ok');
   // Los contadores y la bandeja no lo cuentan.
-  assert.equal(countNew(db, rootUser), 1);
+  assert.equal(pendingOf(), 1);
   const inbox = buildInbox(db, rootUser, makeAccess(db, { ...rootUser, role: 'admin' }));
-  assert.ok(!inbox.items.some((x) => x.id === id));
+  assert.ok(!allOf(inbox).some((x) => x.id === id));
   // La señal para aprender qué vigilancias se quedan viejas.
   const s = db.prepare("SELECT * FROM user_signals WHERE domain = 'avisos' AND kind = 'resolved_self' AND ref = ?").get(id);
   assert.ok(s);
@@ -158,7 +162,7 @@ test('si el aviso era «sin técnico» y ya lo tiene, se retira; si solo cambia,
   assert.equal(pub.updated, true);
   assert.equal(pub.check_changes.length, 2);
   const inbox = buildInbox(db, rootUser, makeAccess(db, { ...rootUser, role: 'admin' }));
-  const card = inbox.items.find((x) => x.id === cambia);
+  const card = allOf(inbox).find((x) => x.id === cambia);
   assert.equal(card.check.state, 'changed');
   assert.equal(card.updated, true);
   // Una segunda vuelta sin cambios no vuelve a apuntar cambios nuevos ni pierde lo de antes.
