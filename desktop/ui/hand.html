@@ -62,7 +62,8 @@ function schedule(item) {
   // Lo urgente se queda hasta que lo atiendas; lo demás se recoge solo y queda en la tira.
   if (item.severity === 'urgent') return null;
   const secs = item.kind === 'question' ? 16 : item.kind === 'reminder' ? 20 : 11;
-  timer = setTimeout(() => { if (!document.querySelector('.card:hover, .card:focus-within')) leave(true); else schedule(item); }, secs * 1000);
+  // Con una confirmación a medias («¿Lo envío a Gestión?») no se recoge nunca sola.
+  timer = setTimeout(() => { if (!document.querySelector('.card:hover, .card:focus-within, .it-confirm')) leave(true); else schedule(item); }, secs * 1000);
   return secs;
 }
 
@@ -80,6 +81,8 @@ function draw(animate) {
     view: () => later(item.key),
     onFocus: () => inv('hand_focus', { on: true }),
     onBlur: () => inv('hand_focus', { on: false }),
+    // Se abre «Más» o la confirmación de Gestión en la misma tarjeta: la ventana crece o encoge con ella (nada cortado).
+    onResize: () => fit(),
     onDone: () => { clearTimeout(timer); inv('hand_focus', { on: false }); setTimeout(async () => { await later(item.key); next(true); }, 1100); },
   }));
   const rest = total - items.length;

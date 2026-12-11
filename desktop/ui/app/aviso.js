@@ -72,11 +72,89 @@
     ui.menu(anchor, [{ group: 'Recuérdamelo' }, ...opts.map(([label, t]) => ({ label, icon: 'clock', hint: whenFuture(t), run: () => snooze(i, t, o) }))]);
   };
 
-  /** Las acciones de un aviso pendiente, con su nombre. o: { compact, onChange, talk }. */
+  /* ---------- acciones dinámicas (las elige el IT Manager del catálogo; ver src/watch_catalog.js) ---------- */
+  const APP_ICON = { toque: 'bell', comentar: 'chat', estado: 'flag', asignar: 'person', agente: 'check', recordatorio: 'calendar', preguntar: 'spark', abrir: 'out', posponer: 'clock', atendido: 'check', descartar: 'x' };
+  const HELP = {
+    toque: (a) => 'Deja un comentario interno en la incidencia #' + a.ref + ' de Gestión que menciona a ' + (a.owner || 'su responsable') + ' y le pregunta en qué estado está. Antes ves el texto, lo puedes cambiar y no se envía hasta tu «sí».',
+    comentar: (a) => 'Añade un comentario interno en la incidencia #' + a.ref + ' de Gestión. Ves y cambias el texto antes de enviarlo.',
+    estado: (a) => (a.tool === 'solicitar_cierre' ? 'Pide el cierre de la incidencia #' + a.ref + ' en Gestión (no la cierra: lo aprueba quien corresponda).' : 'Cambia el estado de la incidencia #' + a.ref + ' en Gestión.') + ' Ves el texto antes y no se envía hasta tu «sí».',
+    asignar: () => 'Eliges a alguien del equipo: incidencia en Gestión asignada a esa persona (con tu «sí») o un recordatorio para hablarlo. No le escribe a nadie.',
+    agente: (a) => 'Crea las tareas propuestas en Teamit para ' + ((a.params || {}).agents || []).join(', ') + ' y se ponen a trabajar.',
+    recordatorio: () => 'Te deja un recordatorio en Recordatorios y el aviso queda atendido.',
+    preguntar: () => 'Abre una conversación con el IT Manager con todo el contexto. Solo consulta y propone: no cambia nada sin tu «sí».',
+    abrir: () => 'Abre el original en su sistema.',
+    posponer: () => 'Sale de pendientes y vuelve pasado ese tiempo.',
+    atendido: () => 'Lo da por atendido sin hacer nada más. Se puede deshacer.',
+    descartar: () => 'Lo archiva sin hacer nada. Se puede deshacer.',
+  };
+  const actPost = (i, body) => api('watch/items/' + encodeURIComponent(i.id) + '/act', { method: 'POST', body });
+
+  /** «¿Lo envío a Gestión?»: el resumen del servidor con el texto editable. Nada se envía hasta «Enviar a Gestión». */
+  TM.avisoConfirm = async (i, a, o = {}) => {
+    let p;
+    try { p = await actPost(i, { key: a.key }); } catch (e) { bad(e); return; }
+    const ta = ui.textarea({ value: p.text || '', rows: 4 });
+    ta.setAttribute('maxlength', '1000');
+    ta.setAttribute('aria-label', 'Texto que se envía a Gestión');
+    const rows = [['Qué', a.label], ['Dónde', (p.target || {}).label + ((p.target || {}).owner ? ' · ' + p.target.owner : '')], ['Cómo', p.connector + ' · ' + p.tool + ' (nota interna, con tu cuenta)']];
+    const body = h('div', { class: 'col av-confirm', style: 'gap:10px' },
+      h('dl', { class: 'av-dl' }, rows.flatMap(([k, v]) => [h('dt', null, k), h('dd', { class: 'selectable' }, v)])),
+      ui.field('Texto', ta, a.type === 'toque' ? 'Siempre menciona a ' + (a.owner || 'su responsable') + ': así le llega el aviso en Gestión.' : ''),
+      p.available ? h('div', { class: 'muted small' }, 'No se puede deshacer desde Teamit.') : ui.notice(p.missing || 'Falta el conector de Gestión.', 'warn', { icon: 'flag' }),
+      (p.target || {}).link ? h('div', null, ui.btn('Abrir la incidencia', { small: true, ghost: true, icon: 'out', onclick: () => openUrl(p.target.link) })) : null);
+    const r = await TM.modal({ title: p.question || '¿Lo envío a Gestión?', sub: i.title, body, actions: p.available ? [{ label: 'Enviar a Gestión', primary: true, run: async () => {
+      if (!ta.value.trim()) throw new Error('Escribe el texto');
+      const out = await actPost(i, { key: a.key, text: ta.value, confirm: true });
+      if (out.status === 'failed') throw new Error(out.error || 'Gestión no lo ha hecho');
+      return out;
+    } }] : [] });
+    if (!r || !r.status) return;
+    TM.closeDrawer();
+    await TM.done(r.done || 'Enviado a Gestión', i.id);
+    changed(o);
+  };
+
+  /** Hace una acción del aviso (un botón o la respuesta de una pregunta). */
+  TM.avisoDo = async (i, a, o = {}) => {
+    if (a.type === 'abrir') { actPost(i, { key: a.key }).catch(() => {}); openUrl((a.params || {}).link); return; }
+    if (a.type === 'asignar') { TM.avisoAssign(i, o); return; }
+    if (a.confirm) { await TM.avisoConfirm(i, a, o); return; }
+    try {
+      const r = await actPost(i, { key: a.key });
+      if (r.go) { TM.closeDrawer(); location.hash = r.go; return; }
+      TM.closeDrawer();
+      await TM.done(r.done || 'Hecho', i.id);
+    } catch (e) { bad(e); }
+    changed(o);
+  };
+
+  /** Las preguntas del aviso: «¿Lo cierro ya?» con sus respuestas rápidas. */
+  TM.avisoQuestions = (i, o = {}) => {
+    const qs = i.status === 'new' ? (i.preguntas || []) : [];
+    if (!qs.length) return null;
+    return h('div', { class: 'col av-asks' }, qs.map((q) => h('div', { class: 'av-ask' }, icon('spark', 14), h('b', null, q.text),
+      h('span', { class: 'row wrap av-ask-a' }, q.answers.map((r) => ui.btn(r.label, { small: true, title: r.label + ' → ' + r.action.label, onclick: (e) => { if (e) e.stopPropagation(); return TM.avisoDo(i, { key: r.key, ...r.action }, o); } }))))));
+  };
+
+  /** Las acciones de un aviso pendiente, con su nombre: las tres primeras a la vista y el resto en «Más». o: { compact, onChange, talk }. */
   TM.avisoButtons = (i, o = {}) => {
     const sm = !!o.compact;
     const b = i.brief || {};
     const link = https(b.link) || https((b.evidence || {}).link);
+    const list = Array.isArray(i.acciones) ? i.acciones : [];
+    if (list.length) {
+      const stop = (fn) => (e) => { if (e) e.stopPropagation(); return fn(e); };
+      const rest = list.filter((a) => a.type !== 'descartar');
+      const shown = rest.slice(0, 3), extra = rest.slice(3);
+      const dismiss = list.find((a) => a.type === 'descartar');
+      const hasOpen = list.some((a) => a.type === 'abrir');
+      return h('div', { class: 'row wrap av-acts' },
+        shown.map((a, n) => ui.btn(a.label, { primary: n === 0, small: sm, icon: APP_ICON[a.type] || 'check', title: a.porque || (HELP[a.type] ? HELP[a.type](a) : a.label), onclick: stop(() => TM.avisoDo(i, a, o)) })),
+        extra.length ? ui.btn('Más', { small: sm, icon: 'more', title: 'Más acciones', onclick: stop((e) => ui.menu(e.currentTarget, extra.map((a) => ({ label: a.label, icon: APP_ICON[a.type] || 'check', hint: a.porque || '', run: () => TM.avisoDo(i, a, o) })))) }) : null,
+        o.talk ? ui.btn('Hablarlo', { small: sm, icon: 'chat', title: 'Hablarlo con el IT Manager', onclick: stop(() => o.talk(i)) }) : null,
+        dismiss ? ui.btn('Descartar', { small: sm, ghost: true, icon: 'x', title: 'Archivarlo sin hacer nada (se puede deshacer)', onclick: stop(() => TM.avisoDo(i, dismiss, o)) }) : null,
+        link && !hasOpen ? ui.btn(originLabel(b.source, link), { small: sm, ghost: true, icon: 'out', onclick: stop(() => openUrl(link)) }) : null);
+    }
     return h('div', { class: 'row wrap av-acts' },
       ui.btn(TM.avisoAgentLabel(i), { primary: true, small: sm, icon: 'check', title: (i.tickets || []).length ? 'Crea las tareas propuestas y un agente se pone a trabajar' : 'No hay tareas propuestas: lo da por atendido', onclick: (e) => { if (e) e.stopPropagation(); return decide(i, 'accept', o); } }),
       ui.btn('Asignar a una persona', { small: sm, icon: 'person', title: 'Dárselo a alguien del equipo: incidencia en Gestión o un recordatorio para ti', onclick: (e) => { if (e) e.stopPropagation(); TM.avisoAssign(i, o); } }),
@@ -89,6 +167,18 @@
   /** «Asignado a <persona>» con el enlace a la incidencia o al recordatorio. Null si no se asignó a una persona. */
   TM.avisoHandled = (i) => {
     const r = i.result || {};
+    const when = i.decided_at ? ' ' + TM.ago(i.decided_at) : '';
+    // Lo que se hizo en Gestión desde el aviso (dar el toque, comentar, pedir el cierre…), con el texto y su enlace.
+    if (i.status === 'accepted' && r.handled === 'gestion') {
+      if (r.pending) return ui.notice('Enviando a Gestión…', 'blue', { icon: 'clock' });
+      return ui.notice(h('div', { class: 'col', style: 'gap:4px' }, h('b', null, (r.label || 'Hecho en Gestión') + when),
+        r.text ? h('div', { class: 'muted small selectable' }, '«' + r.text + '»') : null), 'ok',
+        { icon: 'check', action: https(r.link) ? ui.btn('Abrir la incidencia', { small: true, icon: 'out', onclick: () => openUrl(r.link) }) : null });
+    }
+    if (i.status === 'accepted' && r.handled === 'reminder') {
+      return ui.notice('Te lo recuerdo ' + String(r.label || '').replace(/^Recuérdamelo /, '') + when, 'ok',
+        { icon: 'check', action: r.reminder_id ? ui.btn('Ver el recordatorio', { small: true, onclick: () => { TM.closeDrawer(); TM.go('recordatorios', r.reminder_id); } }) : null });
+    }
     if (i.status !== 'accepted' || r.handled !== 'person') return null;
     if (r.pending) return ui.notice('Creando la incidencia en Gestión para ' + r.person_name + '…', 'blue', { icon: 'clock' });
     const what = r.mode === 'incident' ? (r.ticket_ref ? 'incidencia #' + r.ticket_ref + ' en Gestión' : 'incidencia en Gestión') : 'recordatorio para ti';
@@ -100,6 +190,10 @@
 
   /* ---------- «Ver por qué» ---------- */
   function helpLines(i) {
+    // Con las acciones del aviso: qué hace cada una (y por qué la propone el IT Manager, si lo dijo).
+    if (Array.isArray(i.acciones) && i.acciones.length) {
+      return i.acciones.filter((a) => HELP[a.type]).map((a) => [a.label, HELP[a.type](a) + (a.porque ? ' Por qué: ' + a.porque + '.' : '')]);
+    }
     const n = (i.tickets || []).length;
     const names = agentNames(i);
     return [
@@ -149,7 +243,7 @@
         const sec = (title, node) => h('div', { class: 'av-sec' }, h('h3', null, title), node);
         const parts = [];
         if (o.top) parts.push(...[].concat(o.top(i) || []));
-        parts.push(h('div', { class: 'av-head' }, TM.avisoWhy(i), i.status === 'new' ? TM.avisoButtons(i, o) : null, TM.avisoHandled(i)));
+        parts.push(h('div', { class: 'av-head' }, TM.avisoWhy(i), TM.avisoQuestions(i, o), i.status === 'new' ? TM.avisoButtons(i, o) : null, TM.avisoHandled(i)));
         if (i.summary) parts.push(sec('Qué pasa', h('div', { class: 'selectable av-text' }, i.summary)));
         if (i.proposal) parts.push(sec('Solución que propone', ui.md(i.proposal)));
         parts.push(...TM.avisoWhyPanel(i));
