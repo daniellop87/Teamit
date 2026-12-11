@@ -48,6 +48,8 @@ import { voiceApi } from './api_voice.js';
 import { openedScreen, watchApi } from './api_watch.js';
 import { backupName, backupTo } from './backups.js';
 import { logEvent } from './events.js';
+import { cerebroApi } from './api_cerebro.js';
+import { handleCerebroMcp } from './cerebro_mcp.js';
 import { slaHours } from './runner.js';
 import { parseRules } from './egress.js';
 import { createWorker } from './queue.js';
@@ -323,6 +325,13 @@ export function createApp({
     const asksHypothesis = resource === 'projects' && sub === 'lab' && parts[3] === 'hypotheses' && parts.length === 4;
     if (!isAdmin && !asksHypothesis && ((ADMIN_RESOURCES.has(resource) && req.method !== 'GET') || sub === 'deliver')) {
       throw new HttpError(403, 'Solo los administradores pueden cambiar la configuración');
+    }
+
+    // «Cerebro» (prompts, instrucciones de los agentes y habilidades): solo administradores.
+    if (resource === 'cerebro') {
+      if (!isAdmin) throw new HttpError(403, 'Solo para administradores');
+      if (await cerebroApi({ db, runtime, req, res, user, parts, env: process.env, h: { send, readJson, HttpError } })) return undefined;
+      throw new HttpError(404, 'Ruta no encontrada');
     }
 
     // Vault de secretos: solo administradores (ni siquiera para leer los metadatos).
@@ -891,6 +900,8 @@ export function createApp({
       const url = new URL(req.url, 'http://localhost');
       // `app` permite al lanzador distinguir Teamit de otro programa que esté usando el puerto; `setup`, saber si falta crear la cuenta.
       if (url.pathname === '/api/health' && req.method === 'GET') return send(res, 200, { ok: true, app: 'teamit', version: VERSION, ...(setupNeeded(db, app) ? { setup: true } : {}) });
+      // MCP de «Cerebro» para Claude: solo desde este equipo y con su propio código (ver src/cerebro_mcp.js).
+      if (url.pathname === '/mcp/cerebro') return void (await handleCerebroMcp(db, req, res, url));
       if (url.pathname.startsWith('/api/')) {
         // Defensa extra contra CSRF (ademas de SameSite=Strict): en peticiones que cambian datos, el Origin debe ser este servidor.
         const origin = req.headers.origin;

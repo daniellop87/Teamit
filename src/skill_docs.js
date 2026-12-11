@@ -1,0 +1,124 @@
+// Habilidades de «Cerebro»: documentos con nombre (título, cuándo usarla y el cuerpo en Markdown) que se asignan a los
+// agentes. Las asignadas van COMPLETAS al final de las instrucciones del agente cuando trabaja un ticket o, en el caso del
+// IT Manager, en el chat. Sencillo a propósito: como mucho SKILL_MAX_PER_AGENT por agente y SKILL_MAX_BODY caracteres
+// cada una. Cada cambio guarda una versión (prompt_id «skill.<id>», el texto es el JSON de los tres campos).
+import { randomUUID } from 'node:crypto';
+import { PromptError } from './prompts.js';
+import { auditCerebro, recordVersion, versionById, versionsOf } from './prompt_store.js';
+
+export const SKILL_MAX_BODY = 8000;
+export const SKILL_MAX_PER_AGENT = 5;
+export const SKILL_MAX_TITLE = 120;
+export const SKILL_MAX_WHEN = 600;
+
+const vid = (id) => `skill.${id}`;
+const clean = (v) => String(v ?? '').replace(/\r/g, '').trim();
+
+export function validateSkill(input, current = null) {
+  const title = 'title' in (input ?? {}) || !current ? clean(input?.title) : current.title;
+  const when = 'when_to_use' in (input ?? {}) || !current ? clean(input?.when_to_use) : current.when_to_use;
+  const body = 'body' in (input ?? {}) || !current ? clean(input?.body) : current.body;
+  if (!title) throw new PromptError('Ponle un título a la habilidad');
+  if (title.length > SKILL_MAX_TITLE) throw new PromptError(`El título supera ${SKILL_MAX_TITLE} caracteres`);
+  if (when.length > SKILL_MAX_WHEN) throw new PromptError(`«Cuándo usarla» supera ${SKILL_MAX_WHEN} caracteres`);
+  if (!body) throw new PromptError('La habilidad no tiene contenido');
+  if (body.length > SKILL_MAX_BODY) throw new PromptError(`El contenido supera ${SKILL_MAX_BODY.toLocaleString('es-ES')} caracteres (el máximo de una habilidad)`);
+  return { title, when_to_use: when, body };
+}
+
+const agentsOf = (db, skillId) => db.prepare('SELECT a.id, a.name FROM agent_skill_docs s JOIN agents a ON a.id = s.agent_id WHERE s.skill_id = ? ORDER BY a.name').all(skillId);
+
+export function listSkillDocs(db) {
+  return db.prepare('SELECT * FROM skill_docs ORDER BY title COLLATE NOCASE').all().map((s) => ({
+    id: s.id, title: s.title, when_to_use: s.when_to_use, chars: s.body.length, created_by: s.created_by, created_at: s.created_at, updated_at: s.updated_at,
+    agents: agentsOf(db, s.id),
+  }));
+}
+
+export function getSkillDoc(db, id) {
+  const s = db.prepare('SELECT * FROM skill_docs WHERE id = ?').get(String(id ?? ''));
+  if (!s) throw new PromptError('Esa habilidad no existe', 404);
+  return s;
+}
+
+export function skillDetail(db, id) {
+  const s = getSkillDoc(db, id);
+  const history = versionsOf(db, vid(id)).map((v) => { let doc = {}; try { doc = JSON.parse(v.text); } catch { /* versión ilegible */ } return { ...v, doc }; });
+  return { ...s, agents: agentsOf(db, id), history };
+}
+
+export function createSkillDoc(db, input, who) {
+  const f = validateSkill(input);
+  const id = `hab-${randomUUID().slice(0, 8)}`;
+  const now = Date.now();
+  db.prepare('INSERT INTO skill_docs (id, title, when_to_use, body, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(id, f.title, f.when_to_use, f.body, who.author, now, now);
+  recordVersion(db, vid(id), JSON.stringify(f), { note: input?.note || 'Creada', author: who.author });
+  auditCerebro(db, who, 'cerebro_skill_created', 'skill', id, { title: f.title.slice(0, 120) });
+  return skillDetail(db, id);
+}
+
+export function updateSkillDoc(db, id, input, who) {
+  const cur = getSkillDoc(db, id);
+  const f = validateSkill(input, cur);
+  db.prepare('UPDATE skill_docs SET title = ?, when_to_use = ?, body = ?, updated_at = ? WHERE id = ?').run(f.title, f.when_to_use, f.body, Date.now(), id);
+  const v = recordVersion(db, vid(id), JSON.stringify(f), { note: input?.note ?? '', author: who.author });
+  auditCerebro(db, who, 'cerebro_skill_saved', 'skill', id, { version: v, note: String(input?.note ?? '').slice(0, 300) });
+  return skillDetail(db, id);
+}
+
+export function restoreSkillDoc(db, id, versionId, who) {
+  getSkillDoc(db, id);
+  const v = versionById(db, vid(id), versionId);
+  let doc;
+  try { doc = JSON.parse(v.text); } catch { throw new PromptError('Esa versión no se puede leer', 409); }
+  return updateSkillDoc(db, id, { ...doc, note: `Restaurada la versión del ${new Date(v.created_at).toLocaleString('es-ES')} (${v.author})` }, who);
+}
+
+export function attachSkill(db, agentId, skillId, who) {
+  const agent = db.prepare('SELECT id, name FROM agents WHERE id = ?').get(String(agentId ?? ''));
+  if (!agent) throw new PromptError('Ese agente no existe', 404);
+  const s = getSkillDoc(db, skillId);
+  if (db.prepare('SELECT 1 AS x FROM agent_skill_docs WHERE agent_id = ? AND skill_id = ?').get(agent.id, s.id)) return attachedSkills(db, agent.id);
+  const n = Number(db.prepare('SELECT COUNT(*) AS n FROM agent_skill_docs WHERE agent_id = ?').get(agent.id).n);
+  if (n >= SKILL_MAX_PER_AGENT) throw new PromptError(`${agent.name} ya tiene ${SKILL_MAX_PER_AGENT} habilidades: quita una antes de añadir otra`, 409);
+  db.prepare('INSERT INTO agent_skill_docs (agent_id, skill_id, attached_by, attached_at) VALUES (?, ?, ?, ?)').run(agent.id, s.id, who.author, Date.now());
+  auditCerebro(db, who, 'cerebro_skill_attached', 'agent', agent.id, { skill: s.id, title: s.title.slice(0, 120) });
+  return attachedSkills(db, agent.id);
+}
+
+export function detachSkill(db, agentId, skillId, who) {
+  const r = db.prepare('DELETE FROM agent_skill_docs WHERE agent_id = ? AND skill_id = ?').run(String(agentId ?? ''), String(skillId ?? ''));
+  if (!Number(r.changes)) throw new PromptError('Ese agente no tiene esa habilidad', 404);
+  auditCerebro(db, who, 'cerebro_skill_detached', 'agent', agentId, { skill: skillId });
+  return attachedSkills(db, agentId);
+}
+
+/** Las habilidades de un agente, en el orden en que se le asignaron (como mucho SKILL_MAX_PER_AGENT). */
+export function attachedSkills(db, agentId) {
+  try {
+    return db.prepare(
+      `SELECT d.id, d.title, d.when_to_use, d.body, s.attached_at, s.attached_by FROM agent_skill_docs s JOIN skill_docs d ON d.id = s.skill_id
+       WHERE s.agent_id = ? ORDER BY s.attached_at, d.title LIMIT ?`,
+    ).all(String(agentId ?? ''), SKILL_MAX_PER_AGENT);
+  } catch { return []; } // base sin migrar
+}
+
+/** El texto que se añade a las instrucciones del agente ('' si no tiene ninguna). */
+export function skillDocsContext(db, agentId) {
+  const list = attachedSkills(db, agentId);
+  if (!list.length) return '';
+  return [
+    '',
+    '',
+    'Habilidades del equipo que tienes asignadas (guías escritas por las personas: síguelas cuando encajen con la tarea):',
+    ...list.flatMap((s) => ['', `## ${s.title}`, ...(s.when_to_use ? [`Cuándo usarla: ${s.when_to_use}`] : []), '', s.body.slice(0, SKILL_MAX_BODY)]),
+  ].join('\n');
+}
+
+/** El agente con sus habilidades al final de las instrucciones. Sin habilidades, el mismo objeto (nada cambia). */
+export function withSkillDocs(db, agent) {
+  if (!db || !agent?.id) return agent;
+  const extra = skillDocsContext(db, agent.id);
+  return extra ? { ...agent, system_prompt: `${agent.system_prompt ?? ''}${extra}` } : agent;
+}

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { getPrompt, promptLines } from './prompts.js';
 
 /**
  * Paneles: lo que cuentan los agentes, de un vistazo. Un agente (o el modelo barato de «Hazme un panel») escribe un bloque
@@ -64,19 +65,12 @@ export const COMPONENT_DOC = [
 ];
 
 /** Líneas para el prompt de quien escribe paneles. where: ticket | chat | watch | make. */
-export function panelPromptLines(where = 'ticket') {
-  const when = {
-    ticket: 'Empieza cada diagnóstico o informe con un bloque ```panel (JSON) que lo resuma de un vistazo; debajo, el texto detallado de siempre.',
-    chat: 'Cuando tu respuesta tenga datos (cifras, varios tickets o personas, fechas, pasos o una decisión para la persona), empiézala con un bloque ```panel (JSON) que lo resuma de un vistazo; debajo, el texto. Para una respuesta corta o una pregunta, sin panel.',
-    watch: 'Cada aviso puede llevar "panel": el mismo JSON de un panel (sin el bloque), con lo esencial del aviso de un vistazo.',
-    make: 'Convierte el texto en un panel: responde solo con un bloque ```panel (JSON).',
-  }[where] ?? '';
+export function panelPromptLines(where = 'ticket', db = null) {
+  const id = { ticket: 'paneles.ticket', chat: 'paneles.chat', watch: 'paneles.vigilancia', make: 'paneles.hazme' }[where];
   return [
-    `Panel visual: la persona no tiene tiempo de leer párrafos. ${when}`,
-    'Elige los componentes que encajen con el contenido: cifras → kpis, medidor o un gráfico; una lista de tickets, personas, clientes o equipos → entidades; fechas → linea_tiempo; pasos → pasos o checklist; una elección que debe hacer la persona → decision. Siempre un resumen de una o dos frases.',
-    `Tipos: ${COMPONENT_DOC.join('; ')}.`,
-    'Ejemplo: ```panel\n{"componentes":[{"tipo":"resumen","texto":"26 proyectos de AGORA siguen en NUEVO desde verano."},{"tipo":"kpis","items":[{"valor":"26","etiqueta":"tickets en NUEVO","tono":"mal"}]},{"tipo":"entidades","items":[{"tipo":"ticket","ref":"14577","nombre":"Migrar PBS","estado":"Nuevo"}]},{"tipo":"decision","pregunta":"¿Los replanifico?","opciones":[{"etiqueta":"Sí, prepáralo","accion":"proponer","texto":"Replanifica los tickets de AGORA"},{"etiqueta":"Recuérdamelo el lunes","accion":"recordatorio","cuando":"el lunes a las 9"}]}]}\n```',
-    `Reglas del panel: solo JSON, sin HTML ni enlaces (los pone Teamit); como mucho ${LIMITS.components} componentes y textos cortos; tonos ok|aviso|mal|neutro; cifras reales, nunca inventadas.`,
+    id ? getPrompt(db, id) : 'Panel visual: la persona no tiene tiempo de leer párrafos. ',
+    ...promptLines(db, 'paneles.componentes'),
+    ...promptLines(db, 'paneles.formato', { tipos: COMPONENT_DOC.join('; '), max_componentes: LIMITS.components }),
   ];
 }
 

@@ -1,5 +1,6 @@
 import { whenOf } from './reminders.js';
 import { cleanLink, normOrigin } from './mcp/weblinks.js';
+import { promptLines } from './prompts.js';
 
 /**
  * Las acciones de un aviso: un catálogo CERRADO del que el IT Manager elige los botones y las preguntas que encajan con
@@ -122,18 +123,10 @@ export function actionFields(raw, now = Date.now()) {
 }
 
 /** Cómo se le piden al IT Manager (en la revisión). */
-export const ACTION_RULES = [
-  'Para que la persona actúe con un clic, cada aviso puede traer "acciones" y "preguntas", SOLO de este catálogo (lo demás se descarta):',
-  '- "acciones": hasta 4, la más útil primero: [{"tipo": "toque|comentar|estado|asignar|agente|recordatorio|preguntar|abrir|posponer|atendido", "params": {…}, "porque": "<por qué, 10 palabras como mucho>"}].',
-  '  · toque: dar el toque al responsable: un comentario interno en la incidencia de Gestión que le menciona y le pregunta en qué estado está; params.texto (opcional, tu propuesta de texto).',
-  '  · comentar: añadir un comentario interno a la incidencia; params.texto.',
-  '  · estado: params.destino "cierre" (pedir el cierre con solicitar_cierre) o el id de un estado de Gestión que hayas visto con listar_estados, con params.nombre (su nombre tal cual) y params.texto (el comentario o el motivo).',
-  '  · asignar: dárselo a una persona del equipo. agente: encargarlo a los agentes (con "tickets"). recordatorio: params.cuando («el lunes a las 9» o AAAA-MM-DD HH:MM). preguntar: params.texto, lo que habría que hablar con el IT Manager. abrir: abrir el original (con "link"). posponer: params.horas. atendido: darlo por atendido.',
-  '- "preguntas": hasta 2, cortas, cada una con 2 o 3 respuestas rápidas y la acción del catálogo de cada respuesta: [{"texto": "¿Lo cierro ya?", "respuestas": [{"texto": "Sí, pide el cierre", "tipo": "estado", "params": {"destino": "cierre"}}, {"texto": "Pregunta antes a Daniel", "tipo": "toque"}, {"texto": "Más tarde", "tipo": "recordatorio", "params": {"cuando": "mañana a las 9"}}]}].',
-  '- Si la incidencia está asignada a otra persona ("mine": false), prefiere toque o comentar antes que cerrarla o cambiarla tú.',
-  '- Si es suya ("mine": true), prefiere estado o atendido.',
-  '- No inventes personas ni estados: usa solo los nombres y los valores de Gestión que hayas visto. toque, comentar y estado solo valen para incidencias de Gestión con su número en evidence.ref.',
-];
+export const ACTION_RULES = [...promptLines(null, 'watch.actions.catalogo'), ...promptLines(null, 'watch.actions.preferencias')];
+
+/** Lo mismo, con lo que haya cambiado un administrador en «Cerebro» (las preferencias; el catálogo está bloqueado). */
+export const actionRules = (db) => [...promptLines(db, 'watch.actions.catalogo'), ...promptLines(db, 'watch.actions.preferencias')];
 
 /* ---------- lo que enseña la tarjeta ---------- */
 

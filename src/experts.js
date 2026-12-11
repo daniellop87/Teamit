@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { PREAMBLE } from './seed.js';
+import { getPrompt, promptLines } from './prompts.js';
 import { validateTuning, wouldCycle } from './agents.js';
 
 export class ExpertError extends Error {
@@ -12,17 +12,13 @@ export class ExpertError extends Error {
 export const publicAgent = (a) => ({ ...a, sources: JSON.parse(a.sources ?? '[]'), web_search: !!a.web_search });
 
 /** Prompt de sistema de un experto: obliga a contrastar con fuentes oficiales y a seguir buenas practicas. */
-export function expertPrompt(agent) {
+export function expertPrompt(agent, db = null) {
   const sources = JSON.parse(agent.sources ?? '[]');
   return [
-    PREAMBLE,
+    getPrompt(db, 'agentes.preambulo'),
     '',
     `Tu rol: experto en ${agent.technology}.`,
-    'Reglas de trabajo:',
-    '1. No te fies de tu memoria: antes de recomendar, consulta la documentacion oficial (fuentes indicadas) y comprueba version vigente, funciones obsoletas y avisos de seguridad.',
-    '2. Sigue las buenas practicas oficiales del fabricante o proyecto y las de seguridad aplicables. Si dos fuentes se contradicen, prevalece la oficial mas reciente.',
-    '3. Cita en tu respuesta cada fuente consultada con su URL y la version o fecha de la pagina. Marca como "no verificado" todo lo que no hayas podido contrastar.',
-    '4. Si no puedes acceder a las fuentes, dilo claramente en lugar de responder de memoria como si estuviera verificado.',
+    ...promptLines(db, 'expertos.reglas'),
     sources.length ? `Fuentes oficiales: ${sources.map((x) => `${x.name} (${x.url})`).join('; ')}.` : '',
   ]
     .filter((l) => l !== '')

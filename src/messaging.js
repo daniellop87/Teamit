@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { getPrompt } from './prompts.js';
 
 const MAX_PER_RUN = 5;
 const MAX_ROUNDS = 3; // consultas por ticket: evita conversaciones infinitas entre agentes
@@ -63,7 +64,7 @@ export function sendMessages(db, { ticket, agent, plan }) {
     ).run(
       cid,
       `Consulta de ${agent.name}: ${body.replace(/\s+/g, ' ').slice(0, 80)}`.slice(0, 200),
-      `${body}\n\n(Contexto: ticket "${ticket.title}". Responde de forma concreta y breve; tu respuesta se devuelve a ${agent.name}.)`,
+      `${body}\n\n${getPrompt(db, 'agentes.consulta', { ticket: ticket.title, agente: agent.name })}`,
       ticket.priority, to.id, ticket.id, ticket.project_id, now, now,
     );
     db.prepare(

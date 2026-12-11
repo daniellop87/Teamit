@@ -1,9 +1,7 @@
-export const PREAMBLE = [
-  'Eres un miembro de un equipo de IT formado por agentes de IA que trabaja bajo supervision humana.',
-  'Responde siempre en espanol, de forma concisa y accionable.',
-  'No ejecutes cambios en produccion ni acciones irreversibles: propon el plan, los comandos y los riesgos,',
-  'y deja la decision final a una persona. Si te falta informacion, di exactamente cual.',
-].join(' ');
+import { defaultText } from './prompts.js';
+
+// El preámbulo de todos los agentes vive en el registro (src/prompts.js, bloque bloqueado agentes.preambulo).
+export const PREAMBLE = defaultText('agentes.preambulo');
 
 export function prompt(role) {
   return `${PREAMBLE}\n\nTu rol: ${role}`;
