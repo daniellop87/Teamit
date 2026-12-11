@@ -6,7 +6,9 @@ import { parseBlock } from './protocol.js';
 import { extractPanel, panelPromptLines } from './panel.js';
 import { savePanel, storedPanels } from './panel_store.js';
 import { callAgent } from './agentcall.js';
-import { withSkillDocs } from './skill_docs.js';
+import { hasOnDemand, withSkillDocs } from './skill_docs.js';
+import { skillsForRun, withSkills } from './skill_tool.js';
+import { callOptions, getSettings, restrictCatalog, restrictMcp } from './agent_settings.js';
 import { createReview, runReview } from './review/engine.js';
 import { assertCallable, checkArgs, createMcpPool, credentialsNewer, grantAccess, isNative, isPinned, listMcp, mcpCatalog, mcpOf, noteToolHealth, toolsOf } from './mcp/registry.js';
 import { availableConnectors } from './connectors.js';
@@ -757,6 +759,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
   };
   let pool = null;
   let native = null;
+  let skills = null;
   try {
     // Apuntar tiempo («apunta 45 min al 18615…») o confirmarlo («sí»): lo prepara «Mi tiempo» y se propone «Imputar»; nada se
     // imputa sin el clic o el «sí» de la persona. Lo demás sigue al IT Manager.
@@ -772,9 +775,15 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
     }
     const row = db.prepare('SELECT * FROM agents WHERE id = ? AND retired_at IS NULL').get(MANAGER_ID);
     if (!row) throw new Error('No hay IT Manager en el equipo');
-    // Con las habilidades que tenga asignadas en «Cerebro» al final de sus instrucciones.
-    const manager = withSkillDocs(db, row);
-    const model = conv.model || env.TEAMIT_CHAT_MODEL || null;
+    // Ajustes del chat en «Cerebro» (modelo, esfuerzo, herramientas, tope). El modelo elegido en la conversación manda.
+    const chatSettings = getSettings(db, 'chat');
+    const chatCall = callOptions(chatSettings, { model: env.TEAMIT_CHAT_MODEL || null, maxUsd: Number(env.TEAMIT_CHAT_CALL_MAX_USD ?? 3), env });
+    const model = conv.model || chatCall.model || null;
+    // Habilidades de «Cerebro»: con conectores nativos, el índice y leer_habilidad; si no, solo las «siempre», completas.
+    if (runtime.nativeMcp?.() && hasOnDemand(db, MANAGER_ID)) {
+      try { skills = skillsForRun(db, row, { runKind: 'chat', runId: turnId }); } catch { skills = null; }
+    }
+    const manager = withSkillDocs(db, row, { tools: !!skills });
     // Lo que de la conversación ve el modelo: el resumen de lo antiguo y los mensajes recientes tal cual. El último
     // mensaje de la persona ya está guardado: el historial es lo anterior.
     const context = () => {
@@ -790,10 +799,10 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
       conv = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(conversationId);
       show({ activity: 'Pensando…' });
     }
-    const catalog = mcpCatalog(db, projectId);
+    const catalog = restrictCatalog(mcpCatalog(db, projectId), chatSettings);
     // Con Claude Code de verdad, el IT Manager usa los conectores directamente (incluidos los de la cuenta de Claude Code).
     // Con otros runtimes (demostración, pruebas) se mantiene el protocolo de consultas que ejecuta Teamit.
-    const openNative = (only = null) => nativeMcp({ db, vault, projectId, runId: `chat-${turnId}`, write: !proposeOnly, only });
+    const openNative = async (only = null) => withSkills(restrictMcp(await nativeMcp({ db, vault, projectId, runId: `chat-${turnId}`, write: !proposeOnly, only }), chatSettings), skills, { own: false });
     native = runtime.nativeMcp?.() ? await openNative() : null;
     // Herramientas que se le enseñan: todas si caben (con Claude Code se difieren sus definiciones); si no, solo las de
     // los conectores que encajan con el mensaje y la conversación, y siempre Gestión.
@@ -835,9 +844,10 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
           text: prompt,
           runId: `chat-${conversationId}-${Date.now()}`,
           // Solo con pago por uso (con suscripción no hay topes en dólares). Es un freno de emergencia, no un presupuesto.
-          maxUsd: Number(env.TEAMIT_CHAT_CALL_MAX_USD ?? 3),
+          maxUsd: chatCall.maxUsd,
           model,
           mcp: native,
+          settings: chatSettings,
           onStream,
           signal,
           record: (u) => {
@@ -923,6 +933,8 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
   } finally {
     await pool?.closeAll();
     native?.cleanup();
+    try { skills?.ingest(db); } catch { /* las lecturas son un extra */ }
+    skills?.cleanup();
   }
 }
 

@@ -9,6 +9,11 @@ import { nativeMcp, nativePromptLines } from './mcp/native.js';
 import { pickConnectors, rankConnectors, toolBudget, toolSearchOn } from './toolbudget.js';
 import { cleanLink, normOrigin, webLinkLines } from './mcp/weblinks.js';
 import { fixedModelOf } from './router.js';
+import { promptScope } from './prompts.js';
+import { hasOnDemand, withSkillDocs } from './skill_docs.js';
+import { skillVersionsUsed, skillsForRun, withSkills } from './skill_tool.js';
+import { callOptions, getSettings, restrictMcp } from './agent_settings.js';
+import { captureRun, versionTag } from './cerebro_versions.js';
 import { learnToolUse, workRules, saveLearned, taskMemoryLines, toolMemoryLines } from './toolmemory.js';
 import { recordUndo } from './undo.js';
 import { agentReminders } from './reminders.js';
@@ -514,8 +519,11 @@ export async function runWatch(db, runtime, vault, watchId, { env = process.env 
   const watch = db.prepare('SELECT * FROM watches WHERE id = ?').get(watchId);
   if (!watch) throw new WatchError('Vigilancia no encontrada', 404);
   if (activeWatches.has(watchId) || db.prepare("SELECT 1 AS x FROM watch_runs WHERE watch_id = ? AND status = 'running'").get(watchId)) throw new WatchError('Ya se está revisando', 409);
-  const manager = db.prepare('SELECT * FROM agents WHERE id = ? AND retired_at IS NULL').get(MANAGER_ID);
-  if (!manager) throw new WatchError('No hay IT Manager en el equipo', 409);
+  const managerRow = db.prepare('SELECT * FROM agents WHERE id = ? AND retired_at IS NULL').get(MANAGER_ID);
+  if (!managerRow) throw new WatchError('No hay IT Manager en el equipo', 409);
+  let manager = managerRow;
+  // Ajustes de las vigilancias en «Cerebro» (modelo, esfuerzo, herramientas, tope): sin ajustes, lo de siempre.
+  const settings = getSettings(db, 'vigilancias');
 
   const runId = randomUUID();
   const startedAt = Date.now();
@@ -523,6 +531,11 @@ export async function runWatch(db, runtime, vault, watchId, { env = process.env 
   db.prepare("INSERT INTO watch_runs (id, watch_id, agent_id, status, started_at) VALUES (?, ?, ?, 'running', ?)").run(runId, watchId, manager.id, startedAt);
   const projectId = watch.project_id ?? 'general';
   let native = null;
+  let skills = null;
+  let skillReads = [];
+  let ingested = false;
+  let promptCalls = [];
+  let tag = null;
   let status = 'ok', error = '', created = 0, toolCalls = [];
   try {
     // Solo consulta (write: false), esté como esté el interruptor de escritura.
@@ -534,34 +547,50 @@ export async function runWatch(db, runtime, vault, watchId, { env = process.env 
         native.cleanup();
         native = await nativeMcp({ db, vault, projectId, runId: `watch-${runId}`, write: false, only });
       }
+      native = restrictMcp(native, settings);
       if (!native) throw new Error('No hay ningún sistema conectado que se pueda consultar. Conecta el correo o la herramienta de tickets en Integraciones y marca qué herramientas puede usar.');
+      // Habilidades de «Cerebro» bajo demanda: leer_habilidad junto a los conectores.
+      if (runtime.nativeMcp() && hasOnDemand(db, MANAGER_ID)) {
+        try { skills = skillsForRun(db, managerRow, { runKind: 'watch', runId }); if (skills) native = withSkills(native, skills); } catch { skills = null; }
+      }
     }
+    manager = withSkillDocs(db, managerRow, { tools: !!skills });
     const known = db.prepare('SELECT source_key FROM watch_items WHERE watch_id = ? ORDER BY created_at DESC LIMIT 150').all(watchId).map((r) => r.source_key);
+    const scope = promptScope();
+    const text = scope.run(() => buildWatchPrompt({ db, watch, native, known }));
+    promptCalls = scope.calls.slice();
+    // Las revisiones son de buscar y resumir: Sonnet las hace bien y mucho más rápido que el modelo grande. Si el IT
+    // Manager tiene un modelo fijado, manda ese. Si en «Cerebro» se fijó otro para las vigilancias, ese.
+    const call = callOptions(settings, { model: env.TEAMIT_WATCH_MODEL ?? (fixedModelOf(managerRow, env)?.own ? null : 'sonnet'), maxUsd: Number(env.TEAMIT_WATCH_CALL_MAX_USD ?? 1), env });
+    let rawOutput = '';
     const output = await callAgent({
       db, runtime, env, agent: manager, projectId: watch.project_id,
-      text: buildWatchPrompt({ db, watch, native, known }),
+      text,
       runId: `watch-${runId}`,
-      maxUsd: Number(env.TEAMIT_WATCH_CALL_MAX_USD ?? 1),
-      // Las revisiones son de buscar y resumir: Sonnet las hace bien y mucho más rápido que el modelo grande. Si el IT
-      // Manager tiene un modelo fijado, manda ese.
-      model: env.TEAMIT_WATCH_MODEL ?? (fixedModelOf(manager, env)?.own ? null : 'sonnet'),
+      maxUsd: call.maxUsd,
+      model: call.model,
       mcp: native,
+      settings,
       record: (u) => {
         toolCalls = u.tool_calls;
         db.prepare('UPDATE watch_runs SET input_tokens = ?, output_tokens = ?, cost_usd = ? WHERE id = ?').run(u.input_tokens, u.output_tokens, u.cost_usd, runId);
       },
     });
     const redact = native?.redact ?? ((t) => t);
+    rawOutput = redact(output);
+    try { ingested = true; skillReads = skills?.ingest(db) ?? []; } catch { skillReads = []; }
+    tag = JSON.stringify(versionTag(db, { blocks: promptCalls.map((c) => c.id), agentId: MANAGER_ID, skills: skillVersionsUsed(db, MANAGER_ID, skillReads), settingsVersion: settings.version }));
+    captureRun(db, { runKind: 'watch', runId, agentId: MANAGER_ID, model: call.model, prompt: text, system: manager.system_prompt, calls: promptCalls, context: { watch_id: watchId, known: known.length }, toolCalls, output: rawOutput }, env);
     const insert = db.prepare(
-      `INSERT INTO watch_items (id, watch_id, run_id, source_key, severity, title, summary, research, proposal, tickets, brief, created_at, scope, scope_why)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (watch_id, source_key) DO NOTHING`,
+      `INSERT INTO watch_items (id, watch_id, run_id, source_key, severity, title, summary, research, proposal, tickets, brief, created_at, scope, scope_why, versions)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (watch_id, source_key) DO NOTHING`,
     );
     const selves = knownSelves(db, watch.created_by);
     for (const it of parseItems(db, redact(output))) {
       const id = randomUUID();
       const brief = withSelf(it.brief ?? {}, selves);
       const sc = classify(brief, watch);
-      const r = insert.run(id, watchId, runId, it.source_key, it.severity, it.title, it.summary, it.research, it.proposal, JSON.stringify(it.tickets), JSON.stringify(brief), Date.now(), sc.scope, sc.why);
+      const r = insert.run(id, watchId, runId, it.source_key, it.severity, it.title, it.summary, it.research, it.proposal, JSON.stringify(it.tickets), JSON.stringify(brief), Date.now(), sc.scope, sc.why, tag);
       if (Number(r.changes) === 1) {
         created += 1;
         if (it.panel) savePanel(db, { kind: 'watch', refId: id, source: 'agente', panel: it.panel, createdBy: watch.created_by });
@@ -578,6 +607,7 @@ export async function runWatch(db, runtime, vault, watchId, { env = process.env 
     status = 'failed';
     error = (native?.redact ?? ((t) => t))(String(err.message)).slice(0, 400);
   } finally {
+    if (skills && !ingested) { try { skillReads = skills.ingest(db); } catch { /* las lecturas son un extra */ } }
     native?.cleanup();
     activeWatches.delete(watchId);
   }
@@ -585,8 +615,8 @@ export async function runWatch(db, runtime, vault, watchId, { env = process.env 
   const now = Date.now();
   // Si falla, no se reintenta enseguida: como poco un cuarto de hora (para no gastar en bucle).
   const wait = Math.max(watch.interval_minutes, status === 'failed' ? 15 : 0) * 60_000;
-  db.prepare('UPDATE watch_runs SET status = ?, items_new = ?, tool_calls = ?, error = ?, finished_at = ? WHERE id = ?')
-    .run(status, created, JSON.stringify(toolCalls.slice(0, 100).map((c) => ({ connector: c.connector_name, tool: c.tool, status: c.status, arguments: c.arguments }))), error, now, runId);
+  db.prepare('UPDATE watch_runs SET status = ?, items_new = ?, tool_calls = ?, error = ?, finished_at = ?, versions = ? WHERE id = ?')
+    .run(status, created, JSON.stringify(toolCalls.slice(0, 100).map((c) => ({ connector: c.connector_name, tool: c.tool, status: c.status, arguments: c.arguments }))), error, now, tag ?? '{}', runId);
   db.prepare('UPDATE watches SET last_run_at = ?, next_run_at = ?, last_status = ?, last_error = ? WHERE id = ?')
     .run(status === 'ok' ? startedAt : watch.last_run_at, now + wait, status, error, watchId);
   if (status === 'failed') logEvent(db, { actor: 'system', type: 'watch_failed', entity_type: 'watch', entity_id: watchId, project_id: watch.project_id, detail: { reason: error.slice(0, 200) }, dedupeMs: 3_600_000 });

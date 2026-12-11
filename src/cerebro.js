@@ -10,12 +10,15 @@ import { AUDIT_TEAM } from './audit.js';
 import { REVIEW_TEAM } from './review/engine.js';
 import { DEFAULT_TEAM, PREAMBLE } from './seed.js';
 import { MAX_PROMPT_CHARS, PromptError, getPrompt, promptEntry, varsIn } from './prompts.js';
-import { auditCerebro, recordVersion, versionById, versionsOf } from './prompt_store.js';
+import { activeVersionId, auditCerebro, draftOf, recordVersion, versionById, versionsOf } from './prompt_store.js';
 import { SKILL_MAX_PER_AGENT, attachedSkills } from './skill_docs.js';
+import { IMPROVE_DEFAULT, getImproveSettings } from './agent_settings.js';
+import { modelFor } from './router.js';
 
 
-const HEAD = `${PREAMBLE}\n\n`;
-const vid = (id) => `agent.${id}.instructions`;
+export const HEAD = `${PREAMBLE}\n\n`;
+export const instructionsId = (id) => `agent.${id}.instructions`;
+const vid = instructionsId;
 
 /** El texto de fábrica de un agente del equipo base, de auditoría o de evaluación ('Tu rol: …'), o null. */
 export function factoryInstructions(id) {
@@ -23,20 +26,27 @@ export function factoryInstructions(id) {
   return a ? `Tu rol: ${a.role}` : null;
 }
 
-function agentRow(db, id) {
+export function agentRow(db, id) {
   const a = db.prepare("SELECT * FROM agents WHERE id = ? AND retired_at IS NULL AND kind != 'sub'").get(String(id ?? ''));
   if (!a) throw new PromptError('Ese agente no existe', 404);
   return a;
 }
 
 /** Si se puede editar aquí y, si no, por qué. */
-function editability(a) {
+export function editability(a) {
   if (a.kind === 'expert') return { editable: false, why: 'Las instrucciones de un experto se generan de su ficha (tecnología y fuentes): cámbialas en Equipo.' };
   if (!String(a.system_prompt ?? '').startsWith(HEAD)) return { editable: false, why: 'Este agente no lleva el preámbulo común (instrucciones antiguas o hechas a mano): edítalo en Equipo.' };
   return { editable: true, why: null };
 }
 
-const ownPart = (a) => String(a.system_prompt ?? '').slice(HEAD.length);
+export const ownPart = (a) => String(a.system_prompt ?? '').slice(HEAD.length);
+
+/** Cuántas veces ha leído un agente una habilidad (con leer_habilidad), en total. */
+export function skillReadCount(db, skillId, agentId = null) {
+  try {
+    return Number(db.prepare(`SELECT COUNT(*) AS n FROM skill_reads WHERE skill_id = ? AND found = 1${agentId ? ' AND agent_id = ?' : ''}`).get(...[skillId, ...(agentId ? [agentId] : [])]).n);
+  } catch { return 0; }
+}
 
 export function listAgents(db) {
   const rows = db.prepare("SELECT id, name, title, department, kind, system_prompt FROM agents WHERE retired_at IS NULL AND kind != 'sub' ORDER BY department, name").all();
@@ -63,11 +73,12 @@ export function agentDetail(db, id) {
     preamble: PREAMBLE, preamble_lock_reason: promptEntry('agentes.preambulo').lock_reason,
     instructions: current, default: factory, customized: e.editable && factory != null && current !== factory,
     previous: history.length > 1 ? history[1].text : (factory ?? current),
-    history, skills: attachedSkills(db, a.id).map(({ body, ...s }) => ({ ...s, chars: body.length })), max_skills: SKILL_MAX_PER_AGENT,
+    history, draft: e.editable ? draftOf(db, vid(a.id)) : null, active_version: activeVersionId(db, vid(a.id)),
+    skills: attachedSkills(db, a.id).map(({ body, ...s }) => ({ ...s, chars: body.length, reads: skillReadCount(db, s.id, a.id) })), max_skills: SKILL_MAX_PER_AGENT,
   };
 }
 
-function validateInstructions(text) {
+export function validateInstructions(text) {
   if (typeof text !== 'string' || !text.trim()) throw new PromptError('Las instrucciones no pueden quedar vacías');
   if (text.length > MAX_PROMPT_CHARS) throw new PromptError(`Las instrucciones superan ${MAX_PROMPT_CHARS.toLocaleString('es-ES')} caracteres`);
   if (varsIn(text).length) throw new PromptError('Las instrucciones de un agente no llevan variables {{…}}: escribe el texto tal cual');
@@ -113,7 +124,8 @@ export function restoreAgentInstructions(db, id, who, { versionId = null } = {})
 
 /* ---------------------------------------------------------------- «Mejorar con Claude» */
 
-export const IMPROVE_MAX_USD = 0.05;
+/** Tope de siempre de «Mejorar con Claude» (es un ajuste: ver getImproveSettings en src/agent_settings.js). */
+export const IMPROVE_MAX_USD = IMPROVE_DEFAULT.max_usd;
 
 function parseProposal(out) {
   const m = /```propuesta[ \t]*\r?\n([\s\S]*?)```/i.exec(String(out ?? ''));
@@ -126,7 +138,7 @@ function parseProposal(out) {
 }
 
 /**
- * Pide a un modelo barato (haiku, como mucho IMPROVE_MAX_USD) una versión mejorada. NUNCA guarda nada: devuelve la
+ * Pide a un modelo (el del ajuste: sonnet y como mucho 0,20 USD de serie) una versión mejorada. NUNCA guarda nada: devuelve la
  * propuesta para que la persona la vea como diff y decida. kind: 'prompt' | 'agent' | 'skill'.
  */
 export async function improveText(db, runtime, { kind = 'prompt', id = '', text, goal = '' }, { env = process.env } = {}) {
@@ -140,6 +152,7 @@ export async function improveText(db, runtime, { kind = 'prompt', id = '', text,
     vars = [...e.vars];
   }
   const agent = db.prepare("SELECT * FROM agents WHERE id = 'it-manager'").get() ?? { id: 'it-manager', name: 'IT Manager', system_prompt: '' };
+  const improve = getImproveSettings(db);
   const tag = `bloque-${randomUUID().slice(0, 8)}`;
   const prompt = [
     getPrompt(db, 'cerebro.mejorar'),
@@ -151,8 +164,8 @@ export async function improveText(db, runtime, { kind = 'prompt', id = '', text,
     getPrompt(db, 'cerebro.mejorar.formato'),
   ].filter(Boolean).join('\n');
   const out = await callAgent({
-    db, runtime, agent, text: prompt, runId: `cerebro-${randomUUID()}`, maxUsd: IMPROVE_MAX_USD,
-    model: env.TEAMIT_CEREBRO_MODEL ?? 'haiku', env,
+    db, runtime, agent, text: prompt, runId: `cerebro-${randomUUID()}`, maxUsd: improve.max_usd,
+    model: modelFor(improve.model, env), env,
   });
   const p = parseProposal(out);
   if (!p) throw new PromptError('El modelo no devolvió una propuesta que se pueda usar. Prueba otra vez o cambia lo que pides.', 502);
