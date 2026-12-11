@@ -6,6 +6,7 @@ import { toolDate } from './reminder_dates.js';
 import { isClosed, jsonOf, normTicket, toolReader } from './reminder_detect.js';
 import { MANAGER_ID, WatchError, DECIDE_MAX, TLDR_MAX, avisoContext, avisoSignal, getItem, ownItem, short } from './watch.js';
 import { checkFields } from './watch_why.js';
+import { rescope } from './avisos_scope.js';
 
 /**
  * Avisos vivos: los avisos pendientes (nuevos o pospuestos) se vuelven a comprobar contra su origen y se actualizan o se
@@ -241,6 +242,8 @@ function markChecked(db, id, { state, note = '', changes = null, snapshot = null
       ${changes ? ', check_changes = ?' : ''}${snapshot ? ', check_snapshot = ?' : ''}${brief ? ', brief = ?, refreshed_at = ?' : ''}
     WHERE id = ? AND status = 'new'`)
     .run(now, state, clip(note, 300), ...(changes ? [JSON.stringify(changes)] : []), ...(snapshot ? [JSON.stringify(snapshot)] : []), ...(brief ? [JSON.stringify(brief), now] : []), id);
+  // Si cambió el responsable (p. ej. ahora es tuyo), cambia «¿es mío?».
+  if (brief) rescope(db, id);
 }
 
 /** Retira un aviso solo (status 'resolved'): sale de lo pendiente, se cuenta como señal y se puede deshacer. */
