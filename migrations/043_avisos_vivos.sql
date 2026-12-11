@@ -59,5 +59,7 @@ CREATE TABLE watch_recheck_state (
   last_error   TEXT    NOT NULL DEFAULT '',
   ai_day       TEXT    NOT NULL DEFAULT '',
   ai_items     INTEGER NOT NULL DEFAULT 0,
-  ai_usd       REAL    NOT NULL DEFAULT 0
+  ai_usd       REAL    NOT NULL DEFAULT 0,
+  read_day     TEXT    NOT NULL DEFAULT '',
+  day_reads    INTEGER NOT NULL DEFAULT 0
 );

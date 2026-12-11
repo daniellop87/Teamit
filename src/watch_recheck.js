@@ -32,6 +32,11 @@ import { checkFields } from './watch_why.js';
 export const RECHECK_EVERY_MS = 30 * 60_000;
 export const OPEN_THROTTLE_MS = 10 * 60_000;
 export const MAX_READS = 40;
+// Leer Gestión por un conector de la cuenta de Claude cuesta una llamada pequeña al modelo por lectura: en las vueltas
+// automáticas cada aviso se vuelve a leer como mucho cada 2 horas, y nunca más de 150 lecturas al día por persona.
+// «Comprobar ahora» sobre un aviso concreto no espera las 2 horas, pero sí cuenta para el tope del día.
+export const ITEM_MIN_AGE_MS = 2 * 3_600_000;
+export const READS_PER_DAY = 150;
 export const AI_BATCH = 10;
 export const AI_PER_DAY = 30;
 export const AI_USD_PER_DAY = 0.10;
@@ -270,13 +275,13 @@ export const recheckRunning = (username) => inFlight.has(username);
 
 function stateOf(db, username) {
   return db.prepare('SELECT * FROM watch_recheck_state WHERE username = ?').get(username)
-    ?? { username, last_run_at: null, last_reads: 0, last_error: '', ai_day: '', ai_items: 0, ai_usd: 0 };
+    ?? { username, last_run_at: null, last_reads: 0, last_error: '', ai_day: '', ai_items: 0, ai_usd: 0, read_day: '', day_reads: 0 };
 }
 function saveState(db, s) {
-  db.prepare(`INSERT INTO watch_recheck_state (username, last_run_at, last_reads, last_error, ai_day, ai_items, ai_usd) VALUES (?, ?, ?, ?, ?, ?, ?)
+  db.prepare(`INSERT INTO watch_recheck_state (username, last_run_at, last_reads, last_error, ai_day, ai_items, ai_usd, read_day, day_reads) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (username) DO UPDATE SET last_run_at = excluded.last_run_at, last_reads = excluded.last_reads, last_error = excluded.last_error,
-      ai_day = excluded.ai_day, ai_items = excluded.ai_items, ai_usd = excluded.ai_usd`)
-    .run(s.username, s.last_run_at, s.last_reads, clip(s.last_error, 300), s.ai_day, s.ai_items, s.ai_usd);
+      ai_day = excluded.ai_day, ai_items = excluded.ai_items, ai_usd = excluded.ai_usd, read_day = excluded.read_day, day_reads = excluded.day_reads`)
+    .run(s.username, s.last_run_at, s.last_reads, clip(s.last_error, 300), s.ai_day, s.ai_items, s.ai_usd, s.read_day ?? '', s.day_reads ?? 0);
 }
 /** Para la pantalla: cuándo fue la última vuelta y si hay una en marcha. */
 export function recheckStatus(db, user) {
@@ -359,7 +364,12 @@ export async function recheckUser(db, user, { ids = null, tools = null, runtime 
   try {
     let items = db.prepare(`${PENDING_SQL} ORDER BY COALESCE(i.checked_at, 0), i.created_at`).all(user.username);
     if (ids) { const want = new Set(ids); items = items.filter((i) => want.has(i.id)); }
-    const io = counted(tools, Math.max(0, Number(maxReads) || 0));
+    // En las vueltas automáticas, lo mirado hace menos de 2 horas espera (cada lectura de Gestión puede costar una llamada).
+    else items = items.filter((i) => i.checked_at == null || i.checked_at <= now - ITEM_MIN_AGE_MS);
+    const today = dayKey(now);
+    if (state.read_day !== today) { state.read_day = today; state.day_reads = 0; }
+    const room = Math.max(0, READS_PER_DAY - (Number(state.day_reads) || 0));
+    const io = counted(tools, Math.min(room, Math.max(0, Number(maxReads) || 0)));
     const ctx = avisoContext(db, user, now);
     const changedIds = new Set();
     for (const item of items) {
@@ -374,6 +384,7 @@ export async function recheckUser(db, user, { ids = null, tools = null, runtime 
       else if (r.state === 'changed' && r.changes) { out.changed += 1; changedIds.add(item.id); } else if (r.state === 'error' && !r.none) out.errors += 1;
     }
     out.reads = io.reads;
+    state.day_reads = (Number(state.day_reads) || 0) + io.reads;
     // Segunda etapa: ¿sigue teniendo sentido? (solo los que siguen pendientes).
     if (runtime) {
       try { Object.assign(out, await reevaluate(db, runtime, user, { ids, changedIds, state, env, now })); } catch (e) { state.last_error = clip(e.message, 300); }

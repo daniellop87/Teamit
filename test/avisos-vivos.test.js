@@ -12,7 +12,7 @@ import { createUser } from '../src/auth.js';
 import { countNew, getItem, parseItems } from '../src/watch.js';
 import { checkFields } from '../src/watch_why.js';
 import {
-  AI_PER_DAY, MAX_READS, checkTarget, evalCandidates, parseVerdicts, recheckOnOpen, recheckUser, restoreItem,
+  AI_PER_DAY, ITEM_MIN_AGE_MS, MAX_READS, READS_PER_DAY, checkTarget, evalCandidates, parseVerdicts, recheckOnOpen, recheckUser, restoreItem,
 } from '../src/watch_recheck.js';
 import { buildInbox } from '../src/inbox.js';
 import { makeAccess } from '../src/access.js';
@@ -420,4 +420,31 @@ test('IA: no revalúa lo que la comprobación ya retiró; sí lo que cambió o s
   assert.ok(sent.includes(`"id":"${pospuesto}"`));
   assert.ok(!sent.includes(`"id":"${nuevo}"`));
   assert.deepEqual(evalCandidates(db, rootUser).map((i) => i.id), []);
+});
+
+test('vueltas automáticas: cada aviso como mucho cada 2 horas y un tope de lecturas al día; «Comprobar ahora» no espera', async () => {
+  const id = aviso(ticketBrief(500));
+  const tickets = { 500: ticket(500, [2000, 'ESPERANDO CLIENTE']) };
+  const t0 = new Date(2030, 0, 15, 8, 0).getTime(); // a media mañana: todo cae en el mismo día
+  const a = gestion(tickets);
+  await recheckUser(db, rootUser, { tools: a, now: t0 });
+  assert.equal(a.calls.length, 1);
+  // Media hora después, en automático: no se vuelve a leer.
+  const b = gestion(tickets);
+  await recheckUser(db, rootUser, { tools: b, now: t0 + 30 * 60_000 });
+  assert.equal(b.calls.length, 0);
+  // Pedido a mano para ese aviso: sí.
+  const c = gestion(tickets);
+  await recheckUser(db, rootUser, { tools: c, ids: [id], now: t0 + 31 * 60_000 });
+  assert.equal(c.calls.length, 1);
+  // Pasadas las 2 horas, en automático otra vez sí.
+  const d = gestion(tickets);
+  await recheckUser(db, rootUser, { tools: d, now: t0 + ITEM_MIN_AGE_MS + 60 * 60_000 });
+  assert.equal(d.calls.length, 1);
+  // Tope del día: con el día ya gastado no se lee nada.
+  db.prepare('UPDATE watch_recheck_state SET day_reads = ? WHERE username = ?').run(READS_PER_DAY, rootUser.username);
+  const e = gestion(tickets);
+  await recheckUser(db, rootUser, { tools: e, ids: [id], now: t0 + ITEM_MIN_AGE_MS + 61 * 60_000 });
+  assert.equal(e.calls.length, 0);
+  assert.equal(row(id).status, 'new');
 });
