@@ -259,7 +259,7 @@ window.voiceListen = async (auto = false) => {
   $('q').focus();
 };
 $('mic').onclick = () => window.voiceListen();
-V.engine().then((e) => { $('mic').title = (e === 'elevenlabs' ? 'Hablar con ElevenLabs y tu micrófono elegido' : 'Hablar con el dictado de Windows') + ' (Ctrl+Alt+Espacio; vuelve a pulsar para terminar)'; });
+V.engine().then((e) => { $('mic').title = (e === 'teamit' ? 'Hablar con tu micrófono elegido (lo pasa a texto ' + (V.sttLabel(V.lastConfig()) || 'Teamit') + ')' : 'Hablar con el dictado de Windows') + ' (Ctrl+Alt+Espacio; vuelve a pulsar para terminar)'; });
 
 function setBusy(on) {
   // Mientras responde se puede seguir escribiendo (va a la cola); solo el micrófono espera.
@@ -566,7 +566,7 @@ $('full').onclick = () => inv('open_teamit', { path: '/#/inicio' });
 // Lo llama la app cada vez que aparece la barra.
 window.hudOpen = async () => {
   $('q').focus(); $('q').select();
-  V.config(true).then(() => V.engine()).then((e) => { $('mic').title = (e === 'elevenlabs' ? 'Hablar con ElevenLabs y tu micrófono elegido' : 'Hablar con el dictado de Windows') + ' (Ctrl+Alt+Espacio; vuelve a pulsar para terminar)'; });
+  V.config(true).then(() => V.engine()).then((e) => { $('mic').title = (e === 'teamit' ? 'Hablar con tu micrófono elegido (lo pasa a texto ' + (V.sttLabel(V.lastConfig()) || 'Teamit') + ')' : 'Hablar con el dictado de Windows') + ' (Ctrl+Alt+Espacio; vuelve a pulsar para terminar)'; });
   try {
     const c = (await inv('hud_context')) || {};
     if ((c.clip || '') !== clip) { clip = c.clip || ''; useClip = false; }

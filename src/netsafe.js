@@ -25,3 +25,17 @@ export function assertSafeUrl(value) {
 
 /** Un secreto solo viaja por HTTPS (o por loopback, para pruebas locales). */
 export const canSendSecret = (u) => u.protocol === 'https:' || isLoopback(u.hostname);
+
+/**
+ * Servidores con los que habla la voz de Teamit (src/api_voice.js), siempre por HTTPS y con claves de uso interno:
+ * ElevenLabs (transcribir y hablar) y Groq (transcribir). No se añaden a la red de los agentes aislados (sandbox.js):
+ * esas claves nunca llegan a un agente.
+ */
+export const VOICE_HOSTS = Object.freeze(['api.elevenlabs.io', 'api.groq.com']);
+
+/** Si una URL es un destino permitido de la voz: HTTPS y uno de VOICE_HOSTS. */
+export function isVoiceUrl(value) {
+  let u;
+  try { u = new URL(value); } catch { return false; }
+  return u.protocol === 'https:' && !u.username && !u.password && VOICE_HOSTS.includes(u.hostname.toLowerCase());
+}

@@ -323,8 +323,9 @@ const list = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} y ${xs.at(-
 /**
  * Lo que hace el chat antes de pasarle el mensaje al IT Manager: si es un «sí» a una propuesta de imputar, la imputa; si pide
  * apuntar tiempo, prepara los borradores y propone «Imputar». Devuelve { body, actions } o null si no es cosa de tiempo.
+ * confirm = false («Modo conversación»): el «sí» no imputa nada; se pide confirmarlo en pantalla.
  */
-export async function chatTimeTurn({ db, runtime, env = process.env, vault = null, conv, text }) {
+export async function chatTimeTurn({ db, runtime, env = process.env, vault = null, conv, text, confirm = true }) {
   const user = db.prepare('SELECT id, username, role FROM users WHERE username = ?').get(conv.created_by);
   if (!user) return null;
   const now = timeNow();
@@ -333,6 +334,8 @@ export async function chatTimeTurn({ db, runtime, env = process.env, vault = nul
     const last = db.prepare("SELECT id FROM chat_messages WHERE conversation_id = ? AND role = 'assistant' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(conv.id);
     const action = last && db.prepare("SELECT * FROM chat_actions WHERE message_id = ? AND kind = 'time_impute' AND status = 'proposed'").get(last.id);
     if (!action) return null;
+    // En «Modo conversación» un «sí» dicho en voz alta no imputa: la confirmación es siempre en pantalla, con el clic.
+    if (!confirm) return { body: 'Necesito que lo confirmes en pantalla: pulsa «Imputar» en la propuesta.', actions: [] };
     try {
       const r = await applyTimeAction(db, action, user, { runtime, env, vault });
       return { body: r.text, actions: [] };

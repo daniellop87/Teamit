@@ -149,6 +149,26 @@
 .conv .cv-count.over { color: var(--bad); }
 .conv .cv-hint { max-width: 860px; margin: 8px auto 0; text-align: center; color: var(--tx4); font-size: 11.5px; }
 
+/* «Modo conversación»: estado (Escuchando / Pensando / Hablando / En pausa) y controles, encima del cuadro de escribir */
+.conv .cv-conv.on { background: var(--ac); color: #fff; }
+.conv .cv-voicebar { max-width: 860px; margin: 0 auto 8px; display: flex; align-items: center; gap: 12px; padding: 7px 8px 7px 14px; border-radius: 14px; border: 1px solid var(--line2); background: var(--s1); min-width: 0; }
+.conv .cv-voicebar[hidden] { display: none; }
+.conv .cv-vb-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--tx4); }
+.conv .cv-voicebar[data-phase="listening"] .cv-vb-dot { background: var(--ok); animation: cvpulse 1.4s ease-in-out infinite; }
+.conv .cv-voicebar[data-phase="thinking"] .cv-vb-dot { background: var(--blue); animation: cvpulse .9s ease-in-out infinite; }
+.conv .cv-voicebar[data-phase="speaking"] .cv-vb-dot { background: var(--ac); }
+.conv .cv-voicebar[data-phase="starting"] .cv-vb-dot { background: var(--tx3); }
+@keyframes cvpulse { 0%, 100% { opacity: 1 } 50% { opacity: .35 } }
+.conv .cv-vb-text { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; }
+.conv .cv-vb-label { flex: none; color: var(--tx); font: 600 13px var(--font); }
+.conv .cv-vb-note { min-width: 0; color: var(--tx3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.conv .cv-voicebar .voice-level { flex: none; }
+.conv .cv-vb-tools { flex: none; display: flex; align-items: center; gap: 4px; }
+.conv .cv-vb-btn { height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: 9px; border: 1px solid transparent; background: transparent; color: var(--tx2); font: 600 12px var(--font); cursor: pointer; }
+.conv .cv-vb-btn:hover { background: var(--s2); border-color: var(--line2); color: var(--tx); }
+.conv .cv-vb-btn:disabled { opacity: .45; cursor: default; background: transparent; border-color: transparent; }
+@media (max-width: 1100px) { .conv .cv-vb-btn > span:last-child { display: none; } .conv .cv-vb-btn { padding: 0 8px; } .conv .cv-voicebar .voice-level { width: 64px !important; } }
+
 /* en directo: parar, lo interrumpido y la cola */
 .conv .cv-stop { height: 34px; display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; border-radius: 11px; border: 1px solid var(--line2); background: var(--s2); color: var(--tx); font: 600 12.5px var(--font); cursor: pointer; transition: background .15s, border-color .15s; }
 .conv .cv-stop:hover { background: var(--s3); border-color: var(--line3); }

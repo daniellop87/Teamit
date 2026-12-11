@@ -15,6 +15,7 @@ export const SERVICES = [
   { id: 'bookstack', label: 'BookStack', words: ['bookstack', 'docs'] },
   { id: 'plenit', label: 'Plenit', words: ['plenit'] },
   { id: 'elevenlabs', label: 'ElevenLabs', words: ['elevenlabs'] },
+  { id: 'groq', label: 'Groq', words: ['groq'] },
   { id: 'proxmox', label: 'Proxmox', words: ['proxmox', 'pve'] },
   { id: 'ninjaone', label: 'NinjaOne', words: ['ninja', 'ninjaone', 'ninjarmm'] },
   { id: 'cloudflare', label: 'Cloudflare', words: ['cloudflare'] },

@@ -68,6 +68,8 @@ export const CONDITIONAL_BLOCKS = {
   'aprendizaje.semana.formato': 'Consolidación semanal del aprendizaje: los viernes, después del diario.',
   'aprendizaje.duda.chat': 'Solo al empezar una conversación con una duda pendiente que tenga que ver con lo que pregunta.',
   'aprendizaje.duda.chat.formato': 'Solo al empezar una conversación con una duda pendiente que tenga que ver con lo que pregunta.',
+  'chat.voz': 'Solo cuando la persona habla con el IT Manager en «Modo conversación».',
+  'chat.voz.seguridad': 'Solo cuando la persona habla con el IT Manager en «Modo conversación».',
 };
 
 /* ================================================================ en el proceso aparte */

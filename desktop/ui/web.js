@@ -190,7 +190,7 @@
   // Sin dictado de Windows, el botón de hablar solo aparece si la voz puede ir por ElevenLabs desde este navegador.
   whenReady.then(async () => {
     root.classList.add('no-voice');
-    try { if (window.TeamitVoice && (await window.TeamitVoice.engine()) === 'elevenlabs') root.classList.remove('no-voice'); } catch { /* sin voz */ }
+    try { if (window.TeamitVoice && (await window.TeamitVoice.engine()) === 'teamit') root.classList.remove('no-voice'); } catch { /* sin voz */ }
   });
 
   // En pantallas estrechas el lateral se abre con un botón y se cierra al elegir.
