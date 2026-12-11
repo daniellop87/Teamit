@@ -94,6 +94,10 @@ const unique = (list) => [...new Set(list)];
 export function microsoftDriver({ fetch, env = process.env, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const graphBase = () => `${msGraph(env)}/v1.0`;
 
+  // Tope de lo que se lee de una respuesta. La entidad de servicio de Microsoft Graph con todos sus permisos delegados
+  // ocupa bastante más de medio megabyte: con un tope pequeño el JSON llegaba cortado y parecía vacío.
+  const MAX_BODY = 20_000_000;
+
   async function graph(token, method, path, body) {
     let res;
     try {
@@ -102,15 +106,19 @@ export function microsoftDriver({ fetch, env = process.env, sleep = (ms) => new 
         headers: { authorization: `Bearer ${token}`, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
         redirect: 'error',
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(30_000),
       });
     } catch (e) {
       throw new GraphError(`No se ha podido hablar con Microsoft Graph (${e.name === 'TimeoutError' ? 'tiempo agotado' : 'error de red'}). Prueba otra vez.`, { code: 'network' });
     }
-    const text = (await res.text()).slice(0, 500_000);
+    const text = await res.text();
+    if (text.length > MAX_BODY) throw new GraphError('Microsoft Graph ha devuelto una respuesta demasiado grande. Prueba otra vez o usa «Opciones avanzadas».', { code: 'too_big', status: res.status });
     let data = {};
-    try { data = text ? JSON.parse(text) : {}; } catch { /* no es JSON */ }
+    let parsed = !text;
+    try { if (text) { data = JSON.parse(text); parsed = true; } } catch { /* no es JSON */ }
     if (!res.ok) throw graphError(res.status, data);
+    // Una respuesta correcta que no se puede leer no es «vacía»: se dice tal cual (antes se tomaba por {} y despistaba).
+    if (!parsed) throw new GraphError('Microsoft Graph ha devuelto una respuesta que no se puede leer. Prueba otra vez.', { code: 'bad_json', status: res.status });
     return data;
   }
 
