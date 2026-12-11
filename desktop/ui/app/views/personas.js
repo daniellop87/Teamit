@@ -1,4 +1,5 @@
-// Personas: el equipo humano. Quién sabe de qué, su nivel, su carga en Gestión y si está hoy; y a quién dar cada incidencia,
+// Personas: el equipo humano. Quién sabe de qué, su nivel, su carga ahora en Gestión (incidencias, proyectos, tareas y velas,
+// de app/teamload.js) y si está hoy; y a quién dar cada incidencia,
 // proyecto o tarea. «Equipo» son los agentes de IA; esto son las personas reales, con su propia ficha y sus propios permisos.
 // #/personas/<id> abre una ficha; #/personas/sugerencias abre las sugerencias. TM.suggestPeople({ kind, ref, title }) lo usan
 // otras pantallas (Bandeja, Tablero) para el botón «Sugerir a quién».
@@ -21,8 +22,6 @@
     return h('span', { class: 'pp-today ' + (t.state || ''), title: t.label || '' }, h('span', { class: 'pp-dot' }),
       t.state === 'available' ? 'Hoy está' : t.state === 'absent' ? 'Ausente' : 'Hoy no trabaja');
   };
-  const loadTag = (p) => h('span', { class: 'pp-load', title: p.insights ? 'Incidencias abiertas en Gestión (' + TM.ago(p.insights.refreshed_at) + ')' : 'Aún no se ha leído su carga en Gestión' },
-    icon('board', 13), p.insights ? (p.insights.open || 0) + (p.insights.open === 1 ? ' abierta' : ' abiertas') : 'Carga sin leer');
   const skillChip = (s) => h('span', { class: 'pp-skill' + (s.source === 'gestion' ? ' g' : ''), title: s.source === 'gestion' ? 'Sugerida por Gestión' : '' }, s.name, h('span', { class: 'lv' }, SKILL[s.level] || s.level));
   const topSkills = (p, n) => (p.skills || []).slice().sort((a, b) => Object.keys(SKILL).indexOf(b.level) - Object.keys(SKILL).indexOf(a.level)).slice(0, n);
   const bad = (e) => TM.toast(e.message, { kind: 'bad' });
@@ -101,49 +100,93 @@
     title: 'Personas', icon: 'person', group: 'Equipo y sistemas', order: 21,
     async render(root, param, ctx) {
       const admin = TM.isAdmin();
-      let people = [], assignments = [], users = null, q = '';
+      let people = [], assignments = [], users = null, q = '', teamLoad = null, sortBy = 'name', levelFilter = '', following = false;
       let tab = param === 'sugerencias' ? 'sugerencias' : 'personas';
-      let openId = null, drawerCtx = null;
+      let openId = null, drawerCtx = null, openKind = 'tickets';
       let lastQuery = { kind: 'ticket', ref: '', title: '', client: '', group: '', categories: '' }, lastResult = null;
 
       async function load() {
-        const [p, a] = await Promise.all([api('people' + (admin ? '?all=1' : '')), api('people/assignments').catch(() => [])]);
-        people = p; assignments = a;
+        const [p, a, tl] = await Promise.all([api('people' + (admin ? '?all=1' : '')), api('people/assignments').catch(() => []),
+          TM.teamLoad ? TM.teamLoad.get({ open: true }).catch(() => null) : null]);
+        people = p; assignments = a; teamLoad = tl;
+        // Si el servidor está leyendo Gestión (lo de antes tenía más de 5 min), se vuelve a pintar cuando acabe.
+        if (teamLoad && teamLoad.refreshing && !following) { following = true; TM.teamLoad.follow(() => { following = false; reload(); }); }
+      }
+      const loadOf = (id) => ((teamLoad && teamLoad.people) || []).find((x) => x.person_id === id) || null;
+      const linked = (p) => !!(p.gestion_id || p.gestion_name);
+      const UNLINKED_HINT = admin ? 'Edita su ficha y pon su técnico de Gestión, o usa «Traer de Gestión».' : 'Un administrador puede enlazarla con su técnico de Gestión.';
+      /** La fila de carga de la tarjeta: contadores (cada uno abre su lista) y el nivel. */
+      function loadRow(p) {
+        if (!p.active) return null;
+        if (!linked(p)) return h('div', { class: 'pp-loadrow' }, h('span', { class: 'pp-unlinked', title: UNLINKED_HINT }, icon('plug', 13), 'Sin vincular a Gestión'));
+        const r = loadOf(p.id);
+        if (!r || !teamLoad || !teamLoad.refreshed_at) {
+          return h('div', { class: 'pp-loadrow' }, h('span', { class: 'pp-unlinked', title: teamLoad && teamLoad.note ? teamLoad.note : '' }, icon('clock', 13),
+            teamLoad && teamLoad.refreshing ? 'Leyendo su carga en Gestión…' : teamLoad && teamLoad.available === false ? 'Sin conector de Gestión' : 'Carga sin leer todavía'));
+        }
+        return h('div', { class: 'pp-loadrow' }, TM.teamLoad.counters(r, (kind) => openPerson(p.id, kind)), TM.teamLoad.level(r));
       }
       const byId = (id) => people.find((p) => p.id === id) || null;
       const pending = () => assignments.filter((a) => a.status === 'proposed');
 
       /* ---------- lista ---------- */
       function card(p) {
-        return h('button', { class: 'pp-card' + (p.active ? '' : ' off'), type: 'button', title: 'Ver la ficha de ' + p.name, onclick: () => openPerson(p.id) },
+        return h('div', { class: 'pp-card' + (p.active ? '' : ' off'), role: 'button', tabindex: '0', title: 'Ver la ficha de ' + p.name, onclick: () => openPerson(p.id),
+          onkeydown: (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); openPerson(p.id); } } },
           h('div', { class: 'pp-top' }, av(p),
             h('div', { class: 'grow', style: 'min-width:0' }, h('div', { class: 'pp-name ellipsis' }, p.name), h('div', { class: 'pp-role ellipsis' }, p.role || (p.gestion_id ? 'Técnico de Gestión' : 'Sin cargo'))),
             levelBadge(p)),
           h('div', { class: 'pp-skills' }, topSkills(p, 3).length ? topSkills(p, 3).map(skillChip) : h('span', { class: 'muted small' }, 'Sin habilidades todavía')),
-          h('div', { class: 'pp-foot' }, todayTag(p), loadTag(p),
+          loadRow(p),
+          h('div', { class: 'pp-foot' }, todayTag(p),
             !p.agent_visible ? h('span', { class: 'pp-hid', title: 'Oculta a los agentes' }, icon('eyeoff', 14)) : null,
             !p.active ? ui.badge('Inactiva') : null));
       }
 
       const sumBox = h('div', { class: 'team-sum' });
+      const toolsBox = h('div', { class: 'pp-tools' });
       const listBox = h('div');
+      const SORTS = [['name', 'Por nombre'], ['load_desc', 'Más carga primero'], ['load_asc', 'Menos carga primero']];
+      const FILTERS = [['', 'Toda la carga'], ['saturada', 'Saturada'], ['alta', 'Alta'], ['media', 'Media'], ['baja', 'Baja'], ['unlinked', 'Sin vincular']];
       function paintList() {
         const live = people.filter((p) => p.active);
         const here = live.filter((p) => p.today && p.today.state === 'available').length;
         const away = live.filter((p) => p.today && p.today.state === 'absent').length;
-        const open = live.reduce((n, p) => n + (p.insights ? Number(p.insights.open || 0) : 0), 0);
-        const pill = (n, label) => h('span', { class: 'team-pill' }, h('b', null, String(n)), label);
+        const rows = live.map((p) => loadOf(p.id)).filter((r) => r && r.linked);
+        const open = rows.reduce((n, r) => n + (r.counts.tickets || 0), 0);
+        const high = rows.filter((r) => r.level === 'saturada' || r.level === 'alta').length;
+        const pill = (n, label, title) => h('span', { class: 'team-pill', title: title || null }, h('b', null, String(n)), label);
+        const known = teamLoad && teamLoad.refreshed_at;
         sumBox.replaceChildren(pill(live.length, live.length === 1 ? 'persona' : 'personas'), pill(here, 'están hoy'), away ? pill(away, away === 1 ? 'ausente' : 'ausentes') : null,
-          live.some((p) => p.insights) ? pill(open, 'incidencias abiertas') : null);
+          known && rows.length ? pill(open, open === 1 ? 'incidencia abierta' : 'incidencias abiertas', 'Asignadas a personas del equipo, ahora en Gestión') : null,
+          known && high ? pill(high, 'con carga alta', 'Nivel Alta o Saturada') : null);
+        toolsBox.replaceChildren(sumBox, h('span', { class: 'grow' }),
+          ui.select(FILTERS, levelFilter, { onchange: (v) => { levelFilter = v; paintList(); } }),
+          ui.select(SORTS, sortBy, { onchange: (v) => { sortBy = v; paintList(); } }),
+          TM.teamLoad ? TM.teamLoad.stamp(teamLoad, () => reload()) : null);
         const nq = q.trim().toLowerCase();
         const match = (p) => !nq || [p.name, p.role, p.level, ...(p.skills || []).map((s) => s.name), ...(p.clients || [])].some((x) => String(x || '').toLowerCase().includes(nq));
-        const shown = people.filter(match);
+        const byLevel = (p) => {
+          if (!levelFilter) return true;
+          if (levelFilter === 'unlinked') return p.active && !linked(p);
+          const r = loadOf(p.id);
+          return !!r && r.level === levelFilter;
+        };
+        const score = (p) => { const r = loadOf(p.id); return r && r.score != null ? r.score : null; };
+        let shown = people.filter(match).filter(byLevel);
+        if (sortBy !== 'name') {
+          const dir = sortBy === 'load_desc' ? -1 : 1;
+          // Sin datos (o sin vincular) siempre al final; a igual carga, por nombre.
+          shown = shown.slice().sort((a, b) => { const x = score(a), y = score(b); return (x == null) - (y == null) || (x == null ? 0 : dir * (x - y)) || a.name.localeCompare(b.name, 'es'); });
+        }
         if (!people.length) {
           listBox.replaceChildren(ui.empty('Todavía no hay nadie en el equipo humano', admin ? 'Trae a los técnicos de Gestión con un clic o añade a cada persona a mano.' : 'Un administrador puede añadir al equipo.',
             { icon: 'person', action: admin ? h('div', { class: 'row', style: 'gap:8px;justify-content:center' }, ui.btn('Traer de Gestión', { primary: true, icon: 'download', onclick: importAll }), ui.btn('Añadir persona', { icon: 'plus', onclick: () => edit(null) })) : null }));
           return;
         }
-        listBox.replaceChildren(shown.length ? h('div', { class: 'pp-grid' }, shown.map(card)) : ui.empty('Nadie coincide con «' + q.trim() + '»', 'Prueba con un nombre, una habilidad o un cliente.', { icon: 'search' }));
+        listBox.replaceChildren(shown.length ? h('div', { class: 'pp-grid' }, shown.map(card))
+          : levelFilter && !nq ? ui.empty('Nadie con ese nivel de carga', 'Prueba con otro filtro.', { icon: 'filter' })
+            : ui.empty('Nadie coincide con «' + q.trim() + '»', 'Prueba con un nombre, una habilidad o un cliente.', { icon: 'search' }));
       }
 
       /* ---------- sugerencias ---------- */
@@ -211,7 +254,8 @@
       }
 
       /* ---------- ficha ---------- */
-      function openPerson(id) {
+      function openPerson(id, kind) {
+        openKind = kind || 'tickets';
         const p = byId(id);
         if (!p) { TM.toast('No encuentro a esa persona', { kind: 'bad' }); return; }
         const acts = [];
@@ -237,9 +281,16 @@
         const a = p.availability || { days: [], absences: [] };
         const nodes = [];
         nodes.push(h('div', { class: 'pp-hero' }, av(p, 'lg'),
-          h('div', { class: 'grow', style: 'min-width:0' }, h('div', { class: 'row wrap', style: 'gap:6px' }, levelBadge(p), todayTag(p), loadTag(p),
+          h('div', { class: 'grow', style: 'min-width:0' }, h('div', { class: 'row wrap', style: 'gap:6px' }, levelBadge(p), todayTag(p), TM.teamLoad ? TM.teamLoad.level(loadOf(p.id)) : null,
             p.agent_visible ? ui.badge('Visible para los agentes', '', { title: 'Los agentes la tienen en cuenta' }) : ui.badge('Oculta a los agentes', 'warn')),
           h('div', { class: 'muted small', style: 'margin-top:6px' }, p.today ? p.today.label : ''))));
+
+        // Carga ahora en Gestión: sus incidencias, proyectos, tareas y velas (con enlace a cada una).
+        if (TM.teamLoad && p.active) {
+          const loadBox = h('div');
+          TM.teamLoad.detail(loadBox, id, openKind, { onTab: (k) => { openKind = k; } });
+          nodes.push(ui.card({ title: 'Carga ahora en Gestión', icon: 'board', right: TM.teamLoad.stamp(teamLoad, () => reload()), body: loadBox }));
+        }
 
         const user = p.user_id && users ? users.find((u) => u.id === p.user_id) : null;
         nodes.push(ui.card({ title: 'Ficha', icon: 'person', body: ui.kv([
@@ -392,7 +443,7 @@
       function paint() {
         tabsBox.replaceChildren(ui.tabs([{ id: 'personas', label: 'Personas', count: people.filter((p) => p.active).length }, { id: 'sugerencias', label: 'Sugerencias', count: pending().length || '' }], tab,
           (id) => { tab = id; history.replaceState(null, '', id === 'sugerencias' ? '#/personas/sugerencias' : '#/personas'); paint(); }));
-        if (tab === 'personas') { paintList(); body.replaceChildren(sumBox, listBox); } else { paintSug(); body.replaceChildren(sugBox); }
+        if (tab === 'personas') { paintList(); body.replaceChildren(toolsBox, listBox); } else { paintSug(); body.replaceChildren(sugBox); }
       }
 
       try { await load(); } catch (e) { root.replaceChildren(ui.head('Personas'), ui.notice(e.message, 'bad')); return; }
@@ -400,7 +451,7 @@
         h('input', { placeholder: 'Buscar persona o habilidad', 'aria-label': 'Buscar persona, habilidad o cliente', oninput: (e) => { q = e.target.value; if (tab !== 'personas') { tab = 'personas'; paint(); } else paintList(); } }));
       const tools = [search];
       if (admin) tools.push(ui.btn('Traer de Gestión', { icon: 'download', title: 'Trae los técnicos de Gestión y los enlaza con su ficha', onclick: importAll }), ui.btn('Persona', { primary: true, icon: 'plus', onclick: () => edit(null) }));
-      root.replaceChildren(ui.head('Personas', 'Tu equipo humano: qué sabe cada uno, su nivel, su carga y si está hoy. Los agentes lo tienen en cuenta para sugerir a quién dar cada cosa.', tools), tabsBox, body);
+      root.replaceChildren(ui.head('Personas', 'Tu equipo humano: qué sabe cada uno, su nivel, lo que tiene abierto en Gestión y si está hoy. Los agentes lo tienen en cuenta para sugerir a quién dar cada cosa.', tools), tabsBox, body);
       paint();
       if (param && param !== 'sugerencias') openPerson(param);
 

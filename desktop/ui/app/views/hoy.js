@@ -1,4 +1,4 @@
-// Hoy: de un vistazo, lo que te espera, lo que está en marcha, las próximas reuniones y el estado del proyecto.
+// Hoy: de un vistazo, lo que te espera, lo que está en marcha, la carga del equipo, las próximas reuniones y el estado del proyecto.
 // Es la pantalla de referencia del estilo: cabecera, una barra para pedir, dos columnas y tarjetas sobrias.
 TM.view('hoy', {
   title: 'Hoy', icon: 'home', order: 1, wide: true,
@@ -87,6 +87,8 @@ TM.view('hoy', {
         h('h1', null, hello + ', ' + (me.username || '')), h('div', { class: 'pulse-line' }, h('span', { class: 'pdot' + (c.urgent ? ' urgent' : c.waiting ? ' wait' : box.running.length ? ' busy' : '') }), pulse)),
       askBar,
       dayPanel ? h('div', { class: 'today-panel' }, TM.panel.box({ panel: dayPanel, source: 'agente', title: 'Panel del día' })) : null,
+      // Equipo ahora: la carga del equipo en Gestión (pieza propia, se refresca sola; ver app/teamload.js).
+      TM.teamLoad ? TM.teamLoad.widget() : null,
       h('div', { class: 'today' }, h('div', null, ui.section('Te espera', waiting.length ? ui.btn('Bandeja', { small: true, ghost: true, icon: 'inbox', onclick: () => TM.go('bandeja') }) : null), waitCol), h('div', null, ui.section('El equipo'), right)),
     );
     ctx.onChange(() => TM.refresh());
