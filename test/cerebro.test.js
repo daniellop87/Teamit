@@ -113,7 +113,7 @@ test('instrucciones de un agente: se editan sin tocar el preámbulo, con histori
   assert.deepEqual(ev, ['cerebro_agent_saved', 'cerebro_agent_saved']);
 });
 
-test('habilidades: crear, asignar (máximo 5), van en las instrucciones al trabajar un ticket, versiones y quitar', async () => {
+test('habilidades: crear, asignar (máximo 30), índice bajo demanda o completas «siempre», versiones y quitar', async () => {
   const big = await root.call('POST', '/api/cerebro/skills', { title: 'Grande', body: 'x'.repeat(SKILL_MAX_BODY + 1) });
   assert.equal(big.status, 400);
   const s = (await root.call('POST', '/api/cerebro/skills', { title: 'Copias Veeam', when_to_use: 'Cuando el ticket hable de copias', body: '1. Mira el último job.\n2. Revisa el repositorio.' })).data;
@@ -122,24 +122,33 @@ test('habilidades: crear, asignar (máximo 5), van en las instrucciones al traba
   assert.equal(att.status, 200);
   assert.equal(att.data.skills.length, 1);
 
-  // Llega al modelo: con el runtime falso vemos el system_prompt del agente que trabaja el ticket.
+  assert.equal(att.data.skills[0].mode, 'demanda');
+  // Bajo demanda: con herramientas, solo una línea del índice (el cuerpo lo lee con leer_habilidad); sin herramientas, nada.
   const agent = db.prepare("SELECT * FROM agents WHERE id = 'backups-monitor'").get();
-  const withDocs = withSkillDocs(db, agent);
-  assert.ok(withDocs.system_prompt.startsWith(agent.system_prompt));
-  assert.ok(withDocs.system_prompt.includes('## Copias Veeam') && withDocs.system_prompt.includes('Cuándo usarla: Cuando el ticket hable de copias'));
+  const idx = withSkillDocs(db, agent, { tools: true });
+  assert.ok(idx.system_prompt.startsWith(agent.system_prompt));
+  assert.ok(idx.system_prompt.includes('- Copias Veeam: Cuando el ticket hable de copias'));
+  assert.ok(idx.system_prompt.includes('mcp__teamit_habilidades__leer_habilidad'));
+  assert.ok(!idx.system_prompt.includes('Revisa el repositorio'), 'el cuerpo no va en las instrucciones');
+  assert.equal(withSkillDocs(db, agent).system_prompt, agent.system_prompt, 'sin herramientas, las «bajo demanda» no llegan');
   assert.equal(withSkillDocs(db, db.prepare("SELECT * FROM agents WHERE id = 'redes'").get()).system_prompt, db.prepare("SELECT system_prompt FROM agents WHERE id = 'redes'").get().system_prompt);
+  // «Siempre»: completa, también donde no hay herramientas (el runtime de pruebas no tiene conectores nativos).
+  const mode = await root.call('PUT', `/api/cerebro/agents/backups-monitor/skills/${s.id}`, { mode: 'siempre' });
+  assert.equal(mode.data.skills[0].mode, 'siempre');
   db.prepare("INSERT INTO tickets (id, title, description, status, priority, assignee_id, project_id, created_at, updated_at) VALUES ('t-sk', 'Revisar copias', 'job fallido', 'todo', 'medium', 'backups-monitor', 'general', 1, 1)").run();
   let seen = '';
   await runTicket(db, async (prompt, a) => { seen = a.system_prompt; return 'Hecho.'; }, 't-sk');
-  assert.ok(seen.includes('## Copias Veeam'), 'la habilidad va en las instrucciones del ticket');
+  assert.ok(seen.includes('## Copias Veeam') && seen.includes('Cuándo usarla: Cuando el ticket hable de copias'), 'la habilidad «siempre» va completa');
+  await root.call('PUT', `/api/cerebro/agents/backups-monitor/skills/${s.id}`, { mode: 'demanda' });
 
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 29; i++) {
     const x = (await root.call('POST', '/api/cerebro/skills', { title: `Hab ${i}`, body: 'b' })).data;
     assert.equal((await root.call('POST', '/api/cerebro/agents/backups-monitor/skills', { skill_id: x.id })).status, 200);
   }
-  const extra = (await root.call('POST', '/api/cerebro/skills', { title: 'Sexta', body: 'b' })).data;
-  const six = await root.call('POST', '/api/cerebro/agents/backups-monitor/skills', { skill_id: extra.id });
-  assert.equal(six.status, 409);
+  const extra = (await root.call('POST', '/api/cerebro/skills', { title: 'La 31', body: 'b' })).data;
+  const over = await root.call('POST', '/api/cerebro/agents/backups-monitor/skills', { skill_id: extra.id });
+  assert.equal(over.status, 409);
+  assert.equal((await root.call('POST', '/api/cerebro/skills', { title: 'Larga', body: 'x'.repeat(19_999) })).status, 201, 'hasta 20.000 caracteres');
 
   const ed = await root.call('PUT', `/api/cerebro/skills/${s.id}`, { body: 'Otra guía', note: 'simplificada' });
   assert.equal(ed.data.body, 'Otra guía');
@@ -147,12 +156,12 @@ test('habilidades: crear, asignar (máximo 5), van en las instrucciones al traba
   const rs = await root.call('POST', `/api/cerebro/skills/${s.id}/restore`, { version_id: first.id });
   assert.ok(rs.data.body.startsWith('1. Mira el último job.'));
   const del = await root.call('DELETE', `/api/cerebro/agents/backups-monitor/skills/${s.id}`);
-  assert.equal(del.data.skills.length, 4);
+  assert.equal(del.data.skills.length, 29);
   const types = new Set(cerebroEvents().map((e) => e.type));
   for (const t of ['cerebro_skill_created', 'cerebro_skill_attached', 'cerebro_skill_saved', 'cerebro_skill_detached']) assert.ok(types.has(t), t);
 });
 
-test('«Mejorar con Claude»: un modelo barato con tope, devuelve una propuesta y NUNCA la guarda', async () => {
+test('«Mejorar con Claude»: sonnet con tope de 0,20 USD (ajustable), devuelve una propuesta y NUNCA la guarda', async () => {
   const calls = [];
   const runtime = async (text, agent, opts) => {
     calls.push(opts);
@@ -163,8 +172,8 @@ test('«Mejorar con Claude»: un modelo barato con tope, devuelve una propuesta 
   assert.equal(r.saved, false);
   assert.match(r.proposal, /\{\{persona\}\}/);
   assert.deepEqual(r.problems, []);
-  assert.equal(calls[0].model, 'haiku');
-  assert.ok(calls[0].maxBudgetUsd <= 0.05);
+  assert.match(calls[0].model, /sonnet/);
+  assert.ok(calls[0].maxBudgetUsd <= 0.2);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM prompt_versions').get().n, before);
   // Si la propuesta pierde una variable, se avisa.
   const lose = async () => ({ text: '```propuesta\n{"texto": "Sin variable", "explicacion": "x"}\n```' });
@@ -210,7 +219,7 @@ test('MCP: initialize, lista de herramientas y una edición de ida y vuelta (ver
   assert.equal((await mcp(t, { jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
   const list = await mcp(t, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
   const names = list.data.result.tools.map((x) => x.name);
-  assert.deepEqual(names.sort(), ['asignar_habilidad', 'crear_habilidad', 'editar_habilidad', 'editar_instrucciones_agente', 'editar_prompt', 'listar_agentes', 'listar_habilidades', 'listar_prompts', 'probar_prompt', 'quitar_habilidad', 'restaurar_prompt', 'ver_agente', 'ver_habilidad', 'ver_historial', 'ver_prompt'].sort());
+  assert.deepEqual(names.sort(), ['activar_version', 'asignar_habilidad', 'crear_habilidad', 'editar_ajustes_agente', 'editar_habilidad', 'editar_instrucciones_agente', 'editar_prompt', 'guardar_borrador', 'listar_agentes', 'listar_casos', 'listar_habilidades', 'listar_prompts', 'probar_prompt', 'quitar_habilidad', 'restaurar_prompt', 'ver_agente', 'ver_habilidad', 'ver_historial', 'ver_mapa_agente', 'ver_metricas', 'ver_prompt', 'ver_prompt_completo'].sort());
   for (const tool of list.data.result.tools.filter((x) => /^(editar|restaurar|asignar|quitar)/.test(x.name))) assert.match(tool.description, /al momento|AL MOMENTO/i, tool.name);
 
   const v = await call(t, 'ver_prompt', { id: 'paneles.componentes' });
