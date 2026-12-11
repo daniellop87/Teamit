@@ -686,7 +686,7 @@ def('vista.compose.intro', 'Paneles', 'Vistas: quién las compone',
     'Elige pocas piezas y las que mejor cuenten lo que se pide: cifras → kpi o stats; evolución → chart.line; reparto → chart.bar o chart.donut; una lista → list o table; pasos → steps o checklist; dependencias → un diagrama. Empieza por lo más importante.'));
 def('vista.compose.formato', 'Paneles', 'Vistas: formato',
   'El bloque ```vista (JSON) que valida el servidor: solo tipos, acciones, iconos y proveedores del catálogo.',
-  L('Responde con un bloque ```vista con un objeto JSON: {"v": 1, "title": "…", "layout": "page|narrow|wide", "blocks": [{"type": "…", "props": {…}}]}.',
+  L('Responde con un bloque ```vista con un objeto JSON: {"v": 1, "title": "…", "layout": "page|narrow|wide", "blocks": [{"type": "…", "props": {…}, "actions": [{"id": "…", "label": "…", "args": {…}}], "data": {"provider": "…", "params": {…}}}]}. "actions" y "data" son opcionales; "data" trae datos vivos de Teamit a las piezas que lo admiten.',
     'Usa SOLO los tipos, props, acciones, iconos y proveedores de datos del catálogo de abajo; lo que no esté se descarta. Nunca escribas HTML, CSS, JavaScript ni enlaces a otros sitios.',
     'Las acciones que cambian algo las confirma siempre la persona con un botón en pantalla: no prometas que algo se hará solo.'),
   { locked: 'formato' });

@@ -133,7 +133,7 @@ function pushArray(blocks, title, arr) {
 /* ---------------------------------------------------------------- el chat del IT Manager */
 
 // Solo cuando ayuda ver algo: comparar, evolución, reparto, planificación, un esquema, un informe…
-const VISUAL = /\b(gr[aá]fic[oa]s?|tabla|compara(r|ci[oó]n|tiva)?|evoluci[oó]n|tendencia|reparto|distribuci[oó]n|diagrama|esquema|organigrama|topolog[ií]a|mapa|cronograma|planificaci[oó]n|gantt|calendario|informe|resumen visual|panel|dashboard|cuadro de mando|kpi|cifras|estad[ií]sticas|visual(?:mente)?|vista|ens[eé][ñn]ame|mu[eé]strame|dib[uú]ja(me)?|checklist|lista de comprobaci[oó]n|paso a paso)\b/i;
+const VISUAL = /(^|[^a-záéíóúüñ])(gr[aá]fic|tabla|comp[aá]r|evoluci[oó]n|tendencia|reparto|distribuci[oó]n|diagrama|esquema|organigrama|topolog[ií]a|mapa de|cronograma|planificaci[oó]n|gantt|calendario|informe|dashboard|cuadro de mando|kpi|cifras|estad[ií]stic|visualmente|ens[eé][ñn]a|mu[eé]stra|dib[uú]ja|checklist|lista de comprobaci|paso a paso)/i;
 export const wantsVista = (message) => VISUAL.test(String(message || ''));
 
 /** Lo que se añade al prompt del chat SOLO cuando la pregunta pide algo visual. */
