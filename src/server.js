@@ -26,6 +26,7 @@ import { remindersApi } from './api_reminders.js';
 import { userPrefsApi } from './api_userprefs.js';
 import { aprendizajeApi } from './api_aprendizaje.js';
 import { panelsApi, ticketPanels } from './api_panels.js';
+import { vistasApi } from './api_vistas.js';
 import { autonomyFields } from './autonomy.js';
 import { recordUndo, undoApi } from './undo.js';
 import { vaultApi } from './api_vault.js';
@@ -389,6 +390,8 @@ export function createApp({
       if (await aprendizajeApi({ db, req, res, user, parts, h: helpers })) return undefined;
       // Paneles: «Hazme un panel», el panel del día y las decisiones que se resuelven en el servidor.
       if (await panelsApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, access })) return undefined;
+      // Vistas: pantallas hechas con piezas del catálogo, «Mis artefactos» y sus datos (solo lo de quien pregunta).
+      if (await vistasApi({ db, runtime, req, res, user, parts, h: helpers })) return undefined;
       if (await undoApi({ db, req, res, user, parts, h: helpers, worker: jobs })) return undefined;
       if (await labApi({ db, vault, vms, labTests, worker: jobs, req, res, user, parts, h: helpers, access, ...lab })) return undefined;
       if (await vmsApi({ db, vault, vms, req, res, url, user, parts, h: helpers, access })) return undefined;

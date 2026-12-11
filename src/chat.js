@@ -30,6 +30,9 @@ import { chatPrefBlock, prefChatLines, recordSignal } from './userlearn.js';
 import { chatDudaBlock, dudaChatLines } from './aprendizaje.js';
 import { pendientesChatLines } from './pendientes.js';
 import { spokenVersion } from './voice_spoken.js';
+// Vistas (```vista): lo visual de una respuesta, con piezas del catálogo (vista_compose.js, vista_store.js).
+import { chatVista, vistaChatLinesFor } from './vista_compose.js';
+import { deleteConversationVistas, messageVistas, saveMessageVista } from './vista_store.js';
 
 export const MANAGER_ID = 'it-manager';
 export const MAX_MESSAGE = 8000;
@@ -83,7 +86,7 @@ function touchLive(id, { quiet = false } = {}) {
 }
 
 // panel: el resumen visual (panel.js) no se lee como texto; se guarda aparte y se dibuja en el mensaje.
-const BLOCK_KINDS = '(?:acciones|consultas|memoria|recordatorios|preferencias|duda|panel|voz)';
+const BLOCK_KINDS = '(?:acciones|consultas|memoria|recordatorios|preferencias|duda|panel|voz|vista)';
 const DONE_BLOCKS = new RegExp('```' + BLOCK_KINDS + '[ \\t]*\\r?\\n[\\s\\S]*?```', 'gi');
 const OPEN_BLOCK = new RegExp('```' + BLOCK_KINDS, 'i');
 
@@ -276,8 +279,10 @@ export function getConversation(db, id) {
   const rows = db.prepare('SELECT id, role, body, is_error, interrupted, spoken, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at, rowid').all(id);
   // El panel de cada respuesta (del IT Manager o de «Hazme un panel»), si lo tiene.
   const panels = storedPanels(db, 'chat', rows.filter((m) => m.role === 'assistant').map((m) => m.id));
+  const vistas = messageVistas(db, rows.filter((m) => m.role === 'assistant').map((m) => m.id), conversation.created_by);
   const messages = rows.map((m) => ({ ...m, is_error: Number(m.is_error) === 1, interrupted: Number(m.interrupted) === 1,
-    ...(panels.has(m.id) ? { panel: panels.get(m.id).panel, panel_source: panels.get(m.id).source } : {}) }));
+    ...(panels.has(m.id) ? { panel: panels.get(m.id).panel, panel_source: panels.get(m.id).source } : {}),
+    ...(vistas.has(m.id) ? { vista: vistas.get(m.id) } : {}) }));
   const actions = db.prepare('SELECT * FROM chat_actions WHERE conversation_id = ? ORDER BY created_at, rowid').all(id).map(publicAction);
   const tool_calls = db
     .prepare('SELECT id, message_id, round, connector_name, tool, arguments, status, result_preview, error, duration_ms FROM chat_tool_calls WHERE conversation_id = ? ORDER BY created_at, rowid')
@@ -331,6 +336,7 @@ export function contextReport(db, conversationId, env = process.env) {
 }
 
 export function deleteConversation(db, id) {
+  deleteConversationVistas(db, id);
   db.prepare("DELETE FROM panels WHERE kind = 'chat' AND ref_id IN (SELECT id FROM chat_messages WHERE conversation_id = ?)").run(id);
   db.prepare('DELETE FROM chat_conversations WHERE id = ?').run(id);
   changedAt.delete(id);
@@ -478,6 +484,7 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     '',
     ...workRules(db),
     ...panelPromptLines('chat', db),
+    ...vistaChatLinesFor(db, conv.created_by, message),
     ...toolMemoryLines(db, { query: message }),
     ...taskMemoryLines(db, { projectId, query: message }),
   ];
@@ -560,7 +567,7 @@ export function parseQueries(output) {
  * se descarta todo lo que no cumpla el formato, se limitan tamaños y el agente o la herramienta deben existir.
  */
 export function parseActions(db, output, catalog = [], { projectId = 'general' } = {}) {
-  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```(?:memoria|recordatorios|preferencias|duda|panel|voz)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
+  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```(?:memoria|recordatorios|preferencias|duda|panel|voz|vista)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
   const valid = new Set(db.prepare('SELECT id FROM agents WHERE retired_at IS NULL').all().map((a) => a.id));
   const actions = [];
   const seenAccess = new Set();
@@ -760,7 +767,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
   // Si el runtime no atiende a la señal, la respuesta se da por parada igualmente (lo que llegue después se descarta).
   const stopped = new Promise((_, reject) => signal.addEventListener('abort', () => reject(abortError(signal)), { once: true }));
   stopped.catch(() => {});
-  const finish = (body, isError, actions = [], { interrupted = false, panel = null, output = null } = {}) => {
+  const finish = (body, isError, actions = [], { interrupted = false, panel = null, output = null, vista = null } = {}) => {
     const now = Date.now();
     // En «Modo conversación», lo que se dice en voz alta (del bloque ```voz o resumido de lo que se ve).
     let spoken = null;
@@ -774,6 +781,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
       db.prepare('INSERT INTO chat_messages (id, conversation_id, role, body, is_error, interrupted, spoken, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
         .run(messageId, conversationId, 'assistant', body, isError ? 1 : 0, interrupted ? 1 : 0, spoken, now);
       if (panel) savePanel(db, { kind: 'chat', refId: messageId, source: 'agente', panel, createdBy: conv.created_by ?? '', now });
+      if (vista) saveMessageVista(db, { messageId, conversationId, spec: vista, now });
       const insert = db.prepare('INSERT INTO chat_actions (id, conversation_id, message_id, kind, title, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
       for (const a of actions) insert.run(randomUUID(), conversationId, messageId, a.kind, a.title, JSON.stringify(a.payload), now);
       db.prepare('UPDATE chat_tool_calls SET message_id = ? WHERE turn_id = ?').run(messageId, turnId);
@@ -909,7 +917,10 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
           try { noted.push(...chatDudaBlock(db, conv, output)); } catch { /* las dudas nunca rompen la respuesta */ }
           // El panel (```panel): validado y recortado (panel.js); se guarda con el mensaje y no sale en su texto.
           const { panel } = extractPanel(output);
-          if (!visible && !actions.length && !noted.length && !panel) throw new Error('El IT Manager devolvió una respuesta vacía');
+          // La vista (```vista): validada con el catálogo y los permisos de la persona; se guarda con el mensaje.
+          let vista = null;
+          try { vista = chatVista(db, conv.created_by, output); } catch { /* la vista nunca rompe la respuesta */ }
+          if (!visible && !actions.length && !noted.length && !panel && !vista) throw new Error('El IT Manager devolvió una respuesta vacía');
           // Los conectores se cierran antes de dar la respuesta por terminada: "libre" significa que no queda nada vivo.
           await pool?.closeAll();
           pool = null;
@@ -917,7 +928,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
           const body = [visible || (actions.length ? 'Te propongo esto:' : ''), noted.join('\n')].filter(Boolean).join('\n\n');
           // Lo último que se enseña en directo es exactamente lo que queda guardado.
           turn.text = body;
-          finish(body, false, actions, { panel, output });
+          finish(body, false, actions, { panel, output, vista });
           return;
         }
         const batch = queries.slice(0, Math.min(MAX_CALLS_PER_ROUND, MAX_CALLS_PER_TURN - calls));
