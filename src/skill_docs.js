@@ -1,13 +1,22 @@
 // Habilidades de «Cerebro»: documentos con nombre (título, cuándo usarla y el cuerpo en Markdown) que se asignan a los
-// agentes. Las asignadas van COMPLETAS al final de las instrucciones del agente cuando trabaja un ticket o, en el caso del
-// IT Manager, en el chat. Sencillo a propósito: como mucho SKILL_MAX_PER_AGENT por agente y SKILL_MAX_BODY caracteres
-// cada una. Cada cambio guarda una versión (prompt_id «skill.<id>», el texto es el JSON de los tres campos).
+// agentes. Como las Agent Skills de Claude, se cargan BAJO DEMANDA: en las instrucciones del agente solo va un índice
+// («Habilidades disponibles»: una línea por habilidad con su nombre y cuándo usarla) y el agente lee el cuerpo entero con
+// la herramienta leer_habilidad (src/mcp/skills_server.js) cuando le hace falta. Cada lectura queda apuntada (skill_reads).
+//
+// Cada asignación lleva un modo: «demanda» (lo normal) o «siempre» (va completa en las instrucciones). Donde el agente no
+// puede usar herramientas (contenedor, modo acción, runtime de pruebas), solo llegan las «siempre», completas, como antes.
+// Como mucho SKILL_MAX_PER_AGENT por agente y SKILL_MAX_BODY caracteres cada una. Cada cambio guarda una versión
+// (prompt_id «skill.<id>», el texto es el JSON de los tres campos).
 import { randomUUID } from 'node:crypto';
-import { PromptError } from './prompts.js';
-import { auditCerebro, recordVersion, versionById, versionsOf } from './prompt_store.js';
+import { PromptError, getPrompt } from './prompts.js';
+import { activeVersionId, auditCerebro, draftOf, recordVersion, versionById, versionsOf } from './prompt_store.js';
 
-export const SKILL_MAX_BODY = 8000;
-export const SKILL_MAX_PER_AGENT = 5;
+export const SKILL_MAX_BODY = 20_000;
+export const SKILL_MAX_PER_AGENT = 30;
+export const SKILL_INDEX_LINE = 200;
+export const SKILL_MODES = ['demanda', 'siempre'];
+/** Nombre con el que el agente ve la herramienta (servidor MCP propio de Teamit, ver src/mcp/skills_server.js). */
+export const SKILL_TOOL = 'mcp__teamit_habilidades__leer_habilidad';
 export const SKILL_MAX_TITLE = 120;
 export const SKILL_MAX_WHEN = 600;
 
@@ -26,7 +35,7 @@ export function validateSkill(input, current = null) {
   return { title, when_to_use: when, body };
 }
 
-const agentsOf = (db, skillId) => db.prepare('SELECT a.id, a.name FROM agent_skill_docs s JOIN agents a ON a.id = s.agent_id WHERE s.skill_id = ? ORDER BY a.name').all(skillId);
+const agentsOf = (db, skillId) => db.prepare('SELECT a.id, a.name, s.mode FROM agent_skill_docs s JOIN agents a ON a.id = s.agent_id WHERE s.skill_id = ? ORDER BY a.name').all(skillId);
 
 export function listSkillDocs(db) {
   return db.prepare('SELECT * FROM skill_docs ORDER BY title COLLATE NOCASE').all().map((s) => ({
@@ -44,7 +53,9 @@ export function getSkillDoc(db, id) {
 export function skillDetail(db, id) {
   const s = getSkillDoc(db, id);
   const history = versionsOf(db, vid(id)).map((v) => { let doc = {}; try { doc = JSON.parse(v.text); } catch { /* versión ilegible */ } return { ...v, doc }; });
-  return { ...s, agents: agentsOf(db, id), history };
+  let reads = 0;
+  try { reads = Number(db.prepare('SELECT COUNT(*) AS n FROM skill_reads WHERE skill_id = ? AND found = 1').get(s.id).n); } catch { /* sin migrar */ }
+  return { ...s, agents: agentsOf(db, id), history, draft: draftOf(db, vid(id)), active_version: activeVersionId(db, vid(id)), reads };
 }
 
 export function createSkillDoc(db, input, who) {
@@ -75,16 +86,29 @@ export function restoreSkillDoc(db, id, versionId, who) {
   return updateSkillDoc(db, id, { ...doc, note: `Restaurada la versión del ${new Date(v.created_at).toLocaleString('es-ES')} (${v.author})` }, who);
 }
 
-export function attachSkill(db, agentId, skillId, who) {
+export function attachSkill(db, agentId, skillId, who, { mode = 'demanda' } = {}) {
   const agent = db.prepare('SELECT id, name FROM agents WHERE id = ?').get(String(agentId ?? ''));
   if (!agent) throw new PromptError('Ese agente no existe', 404);
   const s = getSkillDoc(db, skillId);
+  if (!SKILL_MODES.includes(mode)) throw new PromptError('El modo es «demanda» o «siempre»');
   if (db.prepare('SELECT 1 AS x FROM agent_skill_docs WHERE agent_id = ? AND skill_id = ?').get(agent.id, s.id)) return attachedSkills(db, agent.id);
   const n = Number(db.prepare('SELECT COUNT(*) AS n FROM agent_skill_docs WHERE agent_id = ?').get(agent.id).n);
   if (n >= SKILL_MAX_PER_AGENT) throw new PromptError(`${agent.name} ya tiene ${SKILL_MAX_PER_AGENT} habilidades: quita una antes de añadir otra`, 409);
-  db.prepare('INSERT INTO agent_skill_docs (agent_id, skill_id, attached_by, attached_at) VALUES (?, ?, ?, ?)').run(agent.id, s.id, who.author, Date.now());
-  auditCerebro(db, who, 'cerebro_skill_attached', 'agent', agent.id, { skill: s.id, title: s.title.slice(0, 120) });
+  db.prepare('INSERT INTO agent_skill_docs (agent_id, skill_id, attached_by, attached_at, mode) VALUES (?, ?, ?, ?, ?)').run(agent.id, s.id, who.author, Date.now(), mode);
+  auditCerebro(db, who, 'cerebro_skill_attached', 'agent', agent.id, { skill: s.id, title: s.title.slice(0, 120), mode });
   return attachedSkills(db, agent.id);
+}
+
+/** «Bajo demanda» o «siempre» en una asignación. */
+export function setSkillMode(db, agentId, skillId, mode, who) {
+  if (!SKILL_MODES.includes(mode)) throw new PromptError('El modo es «demanda» o «siempre»');
+  const cur = db.prepare('SELECT mode FROM agent_skill_docs WHERE agent_id = ? AND skill_id = ?').get(String(agentId ?? ''), String(skillId ?? ''));
+  if (!cur) throw new PromptError('Ese agente no tiene esa habilidad', 404);
+  if (cur.mode !== mode) {
+    db.prepare('UPDATE agent_skill_docs SET mode = ? WHERE agent_id = ? AND skill_id = ?').run(mode, agentId, skillId);
+    auditCerebro(db, who, 'cerebro_skill_mode', 'agent', agentId, { skill: skillId, from: cur.mode, to: mode });
+  }
+  return attachedSkills(db, agentId);
 }
 
 export function detachSkill(db, agentId, skillId, who) {
@@ -94,31 +118,53 @@ export function detachSkill(db, agentId, skillId, who) {
   return attachedSkills(db, agentId);
 }
 
-/** Las habilidades de un agente, en el orden en que se le asignaron (como mucho SKILL_MAX_PER_AGENT). */
+/** Las habilidades de un agente, en el orden en que se le asignaron (como mucho SKILL_MAX_PER_AGENT), con su modo. */
 export function attachedSkills(db, agentId) {
   try {
     return db.prepare(
-      `SELECT d.id, d.title, d.when_to_use, d.body, s.attached_at, s.attached_by FROM agent_skill_docs s JOIN skill_docs d ON d.id = s.skill_id
+      `SELECT d.id, d.title, d.when_to_use, d.body, s.attached_at, s.attached_by, s.mode FROM agent_skill_docs s JOIN skill_docs d ON d.id = s.skill_id
        WHERE s.agent_id = ? ORDER BY s.attached_at, d.title LIMIT ?`,
     ).all(String(agentId ?? ''), SKILL_MAX_PER_AGENT);
   } catch { return []; } // base sin migrar
 }
 
-/** El texto que se añade a las instrucciones del agente ('' si no tiene ninguna). */
-export function skillDocsContext(db, agentId) {
-  const list = attachedSkills(db, agentId);
-  if (!list.length) return '';
+/** La versión activa de una habilidad (para apuntar qué versión leyó o recibió el agente). */
+export function skillVersionId(db, skillId) {
+  try { return db.prepare('SELECT id FROM prompt_versions WHERE prompt_id = ? AND active = 1 ORDER BY created_at DESC LIMIT 1').get(vid(skillId))?.id ?? null; } catch { return null; }
+}
+
+const oneLine = (t) => String(t ?? '').replace(/\s+/g, ' ').trim();
+/** La línea del índice: «- Nombre: cuándo usarla», como mucho SKILL_INDEX_LINE caracteres. */
+export function skillIndexLine(s) {
+  const line = `- ${oneLine(s.title)}${s.when_to_use ? `: ${oneLine(s.when_to_use)}` : ''}`;
+  return line.length > SKILL_INDEX_LINE ? `${line.slice(0, SKILL_INDEX_LINE - 1)}…` : line;
+}
+
+/**
+ * El texto que se añade a las instrucciones del agente ('' si no le llega ninguna).
+ *  - tools = true (puede usar leer_habilidad): las «siempre» completas y el índice de las «bajo demanda».
+ *  - tools = false: solo las «siempre», completas (lo de antes, pero solo para esas).
+ * `swap` sustituye una habilidad por otro texto (el «Ensayo» de un borrador: { id, title, when_to_use, body }); con
+ * `force`, esa habilidad va completa aunque sea «bajo demanda» (en un ensayo no hay herramientas).
+ */
+export function skillDocsContext(db, agentId, { tools = false, swap = null, force = false } = {}) {
+  const list = attachedSkills(db, agentId).map((s) => (swap && s.id === swap.id ? { ...s, ...swap, mode: force ? 'siempre' : s.mode } : s));
+  const full = list.filter((s) => s.mode === 'siempre');
+  const index = tools ? list.filter((s) => s.mode !== 'siempre') : [];
+  if (!full.length && !index.length) return '';
   return [
-    '',
-    '',
-    'Habilidades del equipo que tienes asignadas (guías escritas por las personas: síguelas cuando encajen con la tarea):',
-    ...list.flatMap((s) => ['', `## ${s.title}`, ...(s.when_to_use ? [`Cuándo usarla: ${s.when_to_use}`] : []), '', s.body.slice(0, SKILL_MAX_BODY)]),
+    ...(full.length ? ['', '', getPrompt(db, 'habilidades.siempre'),
+      ...full.flatMap((s) => ['', `## ${s.title}`, ...(s.when_to_use ? [`Cuándo usarla: ${s.when_to_use}`] : []), '', s.body.slice(0, SKILL_MAX_BODY)])] : []),
+    ...(index.length ? ['', '', getPrompt(db, 'habilidades.indice', { herramienta: SKILL_TOOL }), ...index.map(skillIndexLine)] : []),
   ].join('\n');
 }
 
-/** El agente con sus habilidades al final de las instrucciones. Sin habilidades, el mismo objeto (nada cambia). */
-export function withSkillDocs(db, agent) {
+/** El agente con sus habilidades al final de las instrucciones. Sin ninguna que le llegue, el mismo objeto (nada cambia). */
+export function withSkillDocs(db, agent, opts = {}) {
   if (!db || !agent?.id) return agent;
-  const extra = skillDocsContext(db, agent.id);
+  const extra = skillDocsContext(db, agent.id, opts);
   return extra ? { ...agent, system_prompt: `${agent.system_prompt ?? ''}${extra}` } : agent;
 }
+
+/** ¿Tiene alguna habilidad «bajo demanda»? (Entonces, si se puede, se le da leer_habilidad.) */
+export const hasOnDemand = (db, agentId) => attachedSkills(db, agentId).some((s) => s.mode !== 'siempre');

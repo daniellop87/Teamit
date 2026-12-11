@@ -25,17 +25,22 @@ export function auditCerebro(db, who, type, entityType, entityId, detail = {}) {
 
 const cleanNote = (n) => String(n ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
 
-/** Añade una versión y la deja activa (las demás de ese prompt_id dejan de estarlo). Devuelve su id. */
+/**
+ * Añade una versión y la deja activa (las demás de ese prompt_id dejan de estarlo). Devuelve su id. Recuerda cuál estaba
+ * activa antes (prev_active_id) para poder deshacer la activación. Con active = false queda en la historia sin usarse.
+ */
 export function recordVersion(db, promptId, text, { note = '', author, active = true, now = Date.now() } = {}) {
   const id = randomUUID();
   // Dos guardados en el mismo milisegundo: el orden lo da created_at, así que el nuevo siempre va después.
   const last = Number(db.prepare('SELECT MAX(created_at) AS t FROM prompt_versions WHERE prompt_id = ?').get(promptId)?.t ?? 0);
   const at = Math.max(now, last + 1);
+  const who = String(author ?? 'desconocido').slice(0, 80);
   db.exec('BEGIN');
   try {
+    const prev = active ? db.prepare('SELECT id FROM prompt_versions WHERE prompt_id = ? AND active = 1 ORDER BY created_at DESC LIMIT 1').get(promptId)?.id ?? null : null;
     if (active) db.prepare('UPDATE prompt_versions SET active = 0 WHERE prompt_id = ? AND active = 1').run(promptId);
-    db.prepare('INSERT INTO prompt_versions (id, prompt_id, text, note, author, created_at, active) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(id, promptId, text, cleanNote(note), String(author ?? 'desconocido').slice(0, 80), at, active ? 1 : 0);
+    db.prepare('INSERT INTO prompt_versions (id, prompt_id, text, note, author, created_at, active, activated_at, activated_by, prev_active_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, promptId, text, cleanNote(note), who, at, active ? 1 : 0, active ? at : null, active ? who : null, prev);
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
@@ -44,9 +49,22 @@ export function recordVersion(db, promptId, text, { note = '', author, active = 
   return id;
 }
 
+/** La historia (sin el borrador en curso, que va aparte). */
 export function versionsOf(db, promptId, limit = 100) {
-  return db.prepare('SELECT id, prompt_id, text, note, author, created_at, active FROM prompt_versions WHERE prompt_id = ? ORDER BY created_at DESC LIMIT ?')
+  return db.prepare('SELECT id, prompt_id, text, note, author, created_at, active, activated_at, activated_by, prev_active_id FROM prompt_versions WHERE prompt_id = ? AND draft = 0 ORDER BY created_at DESC LIMIT ?')
     .all(promptId, limit).map((v) => ({ ...v, active: !!v.active }));
+}
+
+/** El borrador en curso de un prompt_id (uno como mucho), o null. */
+export function draftOf(db, promptId) {
+  try {
+    return db.prepare('SELECT id, prompt_id, text, note, author, created_at FROM prompt_versions WHERE prompt_id = ? AND draft = 1 ORDER BY created_at DESC LIMIT 1').get(promptId) ?? null;
+  } catch { return null; }
+}
+
+/** El id de la versión activa (null = texto de fábrica). */
+export function activeVersionId(db, promptId) {
+  try { return db.prepare('SELECT id FROM prompt_versions WHERE prompt_id = ? AND active = 1 ORDER BY created_at DESC LIMIT 1').get(promptId)?.id ?? null; } catch { return null; }
 }
 
 export function versionById(db, promptId, versionId) {
@@ -68,7 +86,7 @@ export function listPrompts(db) {
     const last = lastChange(db, e.id);
     return {
       id: e.id, area: e.area, title: e.title, description: e.description, vars: e.vars, locked: e.locked, lock_reason: e.lock_reason,
-      customized: active != null && active !== e.text, chars: (active ?? e.text).length,
+      customized: active != null && active !== e.text, chars: (active ?? e.text).length, has_draft: !e.locked && !!draftOf(db, e.id),
       updated_at: last?.created_at ?? null, updated_by: last?.author ?? null,
     };
   }).sort((a, b) => AREAS.indexOf(a.area) - AREAS.indexOf(b.area));
@@ -84,7 +102,7 @@ export function promptDetail(db, id) {
     default: e.text, active: active ?? e.text, customized: active != null && active !== e.text,
     // La versión anterior a la activa (para el diff «contra la anterior»): la siguiente en la historia, o la de fábrica.
     previous: history.length > 1 ? history[1].text : e.text,
-    history,
+    history, draft: e.locked ? null : draftOf(db, id), active_version: activeVersionId(db, id),
   };
 }
 

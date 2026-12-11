@@ -18,6 +18,7 @@ import { recoverOrphanEntries, startTimeRetention } from './timetrack.js';
 import { startReminders } from './reminder_detect.js';
 import { recheckTools, startRecheck } from './watch_recheck.js';
 import { startUserLearning } from './userlearn.js';
+import { startLearningCycles } from './aprendizaje.js';
 import { seedToolUsage } from './toolmemory.js';
 import { fillDefaults, refreshStale } from './mcp/registry.js';
 import { actionMode } from './approvals.js';
@@ -180,6 +181,8 @@ const stopTimeRetention = startTimeRetention(db);
 // Recordatorios: avisa cuando llega la hora y, en horario de trabajo, busca lo que pide seguimiento (TEAMIT_REMINDERS_DETECT=0 lo apaga).
 const stopReminders = startReminders(db, { runtime, vault });
 const stopUserLearning = startUserLearning(db);
+// Diario de aprendizaje: cada día laborable a la hora de cada persona (y los viernes, la consolidación). Sin modelo de verdad, solo lo determinista.
+const stopLearningCycles = startLearningCycles(db, { runtime: runtimeName === 'mock' ? null : runtime });
 const stopWatcher = process.env.TEAMIT_WATCH_DISABLED === '1' ? () => {} : startWatcher(db, runtime, vault, { intervalMs: Number(process.env.TEAMIT_WATCH_TICK_MS ?? 60_000) });
 // Avisos vivos: los pendientes se vuelven a comprobar cada 30 minutos (solo leer) y, con modelo de verdad, se revalúan.
 const stopRecheck = process.env.TEAMIT_WATCH_DISABLED === '1' ? () => {} : startRecheck(db, { tools: recheckTools({ db, vault, runtime }), runtime: runtimeName === 'mock' ? null : runtime });
@@ -247,6 +250,7 @@ shutdown = async (reason, code = 0) => {
   stopTimeRetention();
   stopReminders();
   stopUserLearning();
+  stopLearningCycles();
   server.close();
   server.closeAllConnections();
   process.exit(code);

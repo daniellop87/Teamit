@@ -11,6 +11,7 @@ import { timeNudges } from './timetrack.js';
 import { vaultInboxItems } from './vault_view.js';
 import { reminderInboxItems } from './reminders.js';
 import { learnedInboxItems } from './userlearn.js';
+import { dudasInboxItems } from './aprendizaje.js';
 import { splitWho } from './watch_why.js';
 
 /**
@@ -38,7 +39,7 @@ import { splitWho } from './watch_why.js';
 
 const RECENT_MS = 14 * 86400e3;
 const RANK = { urgent: 0, normal: 1, info: 2 };
-const KIND_RANK = { digest: 5, question: 0, meeting: 0, approval: 1, change: 1, vm: 1, access: 1, reauth: 1, proposal: 2, notice: 2, blocked: 3, time: 3, review: 4, reminder: 0, learned: 5 };
+const KIND_RANK = { digest: 5, question: 0, meeting: 0, approval: 1, change: 1, vm: 1, access: 1, reauth: 1, proposal: 2, notice: 2, blocked: 3, time: 3, review: 4, reminder: 0, learned: 5, dudas: 5 };
 /** Una reunión se recuerda (la mano se levanta) desde 15 minutos antes; deja de verse media hora después de empezar. */
 export const MEETING_SOON_MS = 15 * 60_000;
 export const MEETING_GONE_MS = 30 * 60_000;
@@ -288,6 +289,8 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
   try { items.push(...reminderInboxItems(db, user, now)); } catch { /* sin recordatorios */ }
   // «He aprendido: …»: lo nuevo de «Lo que sé de ti», tranquilo y con «Deshacer». Solo lo tuyo.
   try { items.push(...learnedInboxItems(db, user, now)); } catch { /* sin preferencias */ }
+  // «Teamit tiene N dudas»: un solo elemento, tuyo, informativo y tranquilo (nunca sube). Diario de aprendizaje.
+  try { items.push(...dudasInboxItems(db, user, now)); } catch { /* sin dudas */ }
 
   // El «Resumen del equipo» de hoy, si no lo has visto: tuyo y tranquilo (cuenta, pero no sube).
   const digest = uid ? pendingDigest(db, { id: uid }) : null;

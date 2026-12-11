@@ -22,6 +22,7 @@ import { setTimeDeps } from './timeassist.js';
 import { peopleApi } from './api_people.js';
 import { remindersApi } from './api_reminders.js';
 import { userPrefsApi } from './api_userprefs.js';
+import { aprendizajeApi } from './api_aprendizaje.js';
 import { panelsApi, ticketPanels } from './api_panels.js';
 import { autonomyFields } from './autonomy.js';
 import { recordUndo, undoApi } from './undo.js';
@@ -378,6 +379,8 @@ export function createApp({
       if (await remindersApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, tools: reminderTools })) return undefined;
       // Lo que sé de ti: solo las preferencias de quien pregunta.
       if (await userPrefsApi({ db, req, res, user, parts, h: helpers })) return undefined;
+      // Diario de aprendizaje: lo que aprendió cada día, sus dudas y propuestas. Solo lo de quien pregunta.
+      if (await aprendizajeApi({ db, req, res, user, parts, h: helpers })) return undefined;
       // Paneles: «Hazme un panel», el panel del día y las decisiones que se resuelven en el servidor.
       if (await panelsApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, access })) return undefined;
       if (await undoApi({ db, req, res, user, parts, h: helpers, worker: jobs })) return undefined;

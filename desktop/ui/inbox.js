@@ -20,7 +20,7 @@
   const VERB = {
     question: 'te pregunta', approval: 'pide permiso', change: 'quiere cambiar algo', vm: 'pide una máquina',
     proposal: 'te propuso', notice: 'ha visto algo', blocked: 'se ha atascado', review: 'ha terminado', meeting: 'te prepara una reunión', time: 'te recuerda',
-    access: 'pide una credencial', reauth: 'necesita que vuelvas a entrar', reminder: '', learned: 'ha aprendido algo',
+    access: 'pide una credencial', reauth: 'necesita que vuelvas a entrar', reminder: '', learned: 'ha aprendido algo', dudas: 'quiere saber algo',
   };
 
   /** «en 12 min», «ahora», «hace 5 min»: para lo que tiene hora (reuniones). */
@@ -80,7 +80,7 @@
   const DONE = {
     answer: 'Respuesta enviada', approve: 'Aprobado', reject: 'Rechazado', apply: 'Hecho', dismiss: 'Descartado',
     redirect: 'Se lo he pasado: lo vuelve a estudiar', accept: 'Hecho', assign: 'Asignado', grant: 'Acceso concedido', snooze: 'Vuelve en 1 hora', done: 'Dado por bueno', redo: 'Vuelve a la cola', retry: 'Reintentando', open: 'Abierto', complete: 'Hecho', postpone: 'Pospuesto',
-    learned_ok: 'Entendido', learned_undo: 'Deshecho: lo olvido',
+    learned_ok: 'Entendido', learned_undo: 'Deshecho: lo olvido', duda_answer: 'Apuntado: lo tengo en cuenta',
   };
 
   /* ---------- de un vistazo ----------

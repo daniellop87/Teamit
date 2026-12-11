@@ -1,5 +1,5 @@
 import { execFile, spawn, spawnSync } from 'node:child_process';
-import { getPrompt, promptLines } from './prompts.js';
+import { getPrompt, promptLines, promptScope } from './prompts.js';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -27,7 +27,10 @@ import { learnSkills, matchSkills, skillsLine } from './skills.js';
 import { createSubagents, expireIdleSubagents } from './subagents.js';
 import { brokerEndpoint, createBroker, writeTvmShim } from './vm-broker.js';
 import { hypothesisMethod } from './lab.js';
-import { withSkillDocs } from './skill_docs.js';
+import { hasOnDemand, withSkillDocs } from './skill_docs.js';
+import { skillVersionsUsed, skillsForRun, withSkills } from './skill_tool.js';
+import { applyToPlan, getSettings, restrictMcp } from './agent_settings.js';
+import { captureRun, pruneCaptures, versionTag } from './cerebro_versions.js';
 import { agentEnv, egressAllowList, loadSandboxConfig, prependPath, runInSandbox, sandboxPreflight } from './sandbox.js';
 import { RunError } from './errors.js';
 import { nativeMcp, nativePromptLines } from './mcp/native.js';
@@ -242,6 +245,8 @@ export async function mockRuntime(prompt, agent, _ctx) {
     return JSON.stringify(out);
   }
   if (String(prompt).startsWith('[[SUMMARY]]')) return '[mock] Resumen ejecutivo simulado de la evaluacion.';
+  // Juez de un ensayo de «Cerebro»: un veredicto de ejemplo.
+  if (String(prompt).startsWith('[[JUEZ]]')) return '```veredicto\n{"mejor": "igual", "por_que": "[mock] Veredicto de demostración: sin un modelo real no se compara nada."}\n```';
   // Resumen de una conversación del chat (/compact): en demostración, el principio de lo que pidió la persona.
   if (String(prompt).startsWith('[[COMPACT]]')) {
     const asked = [...String(prompt).matchAll(/^Persona: (.{0,140})/gm)].map((m) => `- La persona pidió: ${m[1]}`);
@@ -749,7 +754,16 @@ const normUsage = (res, prompt) => {
  * subagentes, memoria, habilidades, mejoras). Deja el resultado como comentario y el ticket en "review"
  * (revision humana), "in_progress" si espera respuestas de otros agentes, o "blocked" si el agente falla.
  */
-export async function runTicket(db, runtime, ticketId, opts = {}) {
+/**
+ * Trabaja un ticket. Todo lo que hace se ejecuta dentro de un ámbito de prompts (promptScope) para saber qué bloques
+ * de «Cerebro» usó y con qué versión (métricas por versión y casos de prueba).
+ */
+export function runTicket(db, runtime, ticketId, opts = {}) {
+  const scope = promptScope();
+  return scope.run(() => runTicketIn(db, runtime, ticketId, opts, scope));
+}
+
+async function runTicketIn(db, runtime, ticketId, opts, scope) {
   const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(ticketId);
   if (!ticket) throw new RunError('Ticket no encontrado', 404);
   if (!ticket.assignee_id) throw new RunError('El ticket no tiene agente asignado', 409);
@@ -761,8 +775,8 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
   if (agent.retired_at) throw new RunError(`${agent.name} esta retirado: reasigna el ticket`, 409);
   // El prompt del experto se regenera en cada ejecucion para reflejar sus fuentes actuales.
   if (agent.kind === 'expert') agent = { ...agent, system_prompt: expertPrompt(agent, db) };
-  // Habilidades asignadas en «Cerebro» (documentos con nombre): van completas al final de sus instrucciones.
-  agent = withSkillDocs(db, agent);
+  // Ajustes del agente en «Cerebro» (modelo, esfuerzo, herramientas, tope): sin ajustes, nada cambia.
+  const settings = getSettings(db, agent.id);
   const busy = db.prepare("SELECT 1 AS x FROM runs WHERE agent_id = ? AND status = 'running'").get(agent.id);
   if (busy) throw new RunError(`${agent.name} ya esta ejecutando otro ticket`, 409);
 
@@ -789,7 +803,7 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
 
   let plan;
   try {
-    plan = route(db, { agent, ticket, projectId, hasReports: reports.length > 0, commentCount, skillLevel, isAudit: audit });
+    plan = applyToPlan(route(db, { agent, ticket, projectId, hasReports: reports.length > 0, commentCount, skillLevel, isAudit: audit }), settings);
   } catch (err) {
     if (!err.budget) throw err;
     logEvent(db, { actor: 'system', type: 'budget_blocked', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { agent: agent.id, reason: err.message }, dedupeMs: 3_600_000 });
@@ -886,6 +900,8 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
         mcp.cleanup();
         mcp = await nativeMcp({ db, vault: opts.vault ?? null, projectId, runId, agentId: agent.id, write: !proposeOnly, only });
       }
+      // Herramientas permitidas en «Cerebro»: solo quitan (los cambios se siguen proponiendo y aprobando como siempre).
+      mcp = restrictMcp(mcp, settings);
       const direct = new Set([...(mcp?.index.values() ?? [])].map((v) => `${v.connector_id}:${v.tool}`)); // con el interruptor encendido ya las usa directamente
       proposable = proposableCatalog(db, projectId).map((c) => ({ ...c, tools: c.tools.filter((t) => !direct.has(`${c.id}:${t.name}`)) })).filter((c) => c.tools.length);
     } catch (err) {
@@ -906,8 +922,16 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       }
     }
   }
+  // Habilidades de «Cerebro»: con herramientas, el índice y leer_habilidad (las «siempre», completas); sin herramientas
+  // (contenedor, modo acción, auditoría o un runtime sin conectores nativos), solo las «siempre», completas.
+  let skills = null;
+  if (!audit && mode === 'plan' && runtime.nativeMcp?.() && hasOnDemand(db, agent.id)) {
+    try { skills = skillsForRun(db, agent, { runKind: 'ticket', runId }); if (skills) mcp = withSkills(mcp, skills); } catch { skills = null; }
+  }
+  agent = withSkillDocs(db, agent, { tools: !!skills });
   const mcpLines = [...nativePromptLines(mcp, { first: mcp ? rankConnectors(db, mcp.servers, { text: query }) : null }), ...(browser?.promptLines ?? []), ...proposalPromptLines(proposable)];
   const prompt = buildPrompt({ db, ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...workRules(db), ...panelPromptLines('ticket', db), ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
+  const promptCalls = scope.calls.slice(); // los bloques con los que se ha montado este encargo
   db.prepare(
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)
      VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -959,6 +983,8 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
       : `Error del agente: ${redact(err.message)}`;
   }
   secrets?.cleanup(); // borra los ficheros temporales de credenciales
+  let skillReads = [];
+  try { skillReads = skills?.ingest(db) ?? []; } catch { skillReads = []; }
   mcp?.cleanup();
   // A partir de aqui todo es sincrono hasta guardar el resultado: la ejecucion deja de estar "viva".
   activeRuns.delete(runId);
@@ -1025,6 +1051,10 @@ export async function runTicket(db, runtime, ticketId, opts = {}) {
     logEvent(db, { actor, type: 'egress_denied', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { run: runId, hosts: usage.egress.denied.slice(0, 10).map((d) => d.host) } });
   }
   const toolCalls = usage.tool_calls ?? [];
+  try {
+    db.prepare('UPDATE runs SET versions = ? WHERE id = ?').run(JSON.stringify(versionTag(db, { blocks: promptCalls.map((c) => c.id), agentId: agent.id, skills: skillVersionsUsed(db, agent.id, skillReads), settingsVersion: settings.version })), runId);
+    captureRun(db, { runKind: 'ticket', runId, agentId: agent.id, model: plan.model ?? plan.tier, prompt, system: agent.system_prompt, calls: promptCalls, context: { ticket_id: ticketId, project_id: projectId, mode, tier: plan.tier }, toolCalls, output });
+  } catch { /* etiquetar es un extra */ }
   let web = null;
   try { web = finishBrowser(db, browser, { runId, projectId, agentId: agent.id, ticketId }); } catch { /* el registro del navegador es un extra */ }
   try { noteToolHealth(db, toolCalls); } catch { /* solo es un aviso para Integraciones */ }
@@ -1243,6 +1273,7 @@ export function startWatchdog(db, intervalMs = 60_000, opts = {}) {
 export function runMaintenance(db, now = Date.now()) {
   const memory = maintainMemory(db, now);
   const retired = expireIdleSubagents(db, now);
+  pruneCaptures(db, now);
   if (memory.decayed || retired.length) {
     logEvent(db, { actor: 'system', type: 'maintenance', detail: { ...memory, retired_subagents: retired.length } });
   }

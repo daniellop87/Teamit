@@ -6,7 +6,9 @@ import { parseBlock } from './protocol.js';
 import { extractPanel, panelPromptLines } from './panel.js';
 import { savePanel, storedPanels } from './panel_store.js';
 import { callAgent } from './agentcall.js';
-import { withSkillDocs } from './skill_docs.js';
+import { hasOnDemand, withSkillDocs } from './skill_docs.js';
+import { skillsForRun, withSkills } from './skill_tool.js';
+import { callOptions, getSettings, restrictCatalog, restrictMcp } from './agent_settings.js';
 import { createReview, runReview } from './review/engine.js';
 import { assertCallable, checkArgs, createMcpPool, credentialsNewer, grantAccess, isNative, isPinned, listMcp, mcpCatalog, mcpOf, noteToolHealth, toolsOf } from './mcp/registry.js';
 import { availableConnectors } from './connectors.js';
@@ -25,6 +27,7 @@ import { estimateTokens, isTooLong, pickConnectors, rankConnectors, toolBudget, 
 import { ContextError, KEEP_RECENT, RECENT_CHARS, RECENT_MESSAGES, clearContext, compactConversation, contextView, costView, historyLine, listMarkers, modelHistory, needsCompaction, saveContext, setModel } from './chat_context.js';
 import { chatReminder, chatReminderBlock, reminderChatLines } from './reminders.js';
 import { chatPrefBlock, prefChatLines, recordSignal } from './userlearn.js';
+import { chatDudaBlock, dudaChatLines } from './aprendizaje.js';
 
 export const MANAGER_ID = 'it-manager';
 export const MAX_MESSAGE = 8000;
@@ -78,7 +81,7 @@ function touchLive(id, { quiet = false } = {}) {
 }
 
 // panel: el resumen visual (panel.js) no se lee como texto; se guarda aparte y se dibuja en el mensaje.
-const BLOCK_KINDS = '(?:acciones|consultas|memoria|recordatorios|preferencias|panel)';
+const BLOCK_KINDS = '(?:acciones|consultas|memoria|recordatorios|preferencias|duda|panel)';
 const DONE_BLOCKS = new RegExp('```' + BLOCK_KINDS + '[ \\t]*\\r?\\n[\\s\\S]*?```', 'gi');
 const OPEN_BLOCK = new RegExp('```' + BLOCK_KINDS, 'i');
 
@@ -459,6 +462,8 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     ...reminderChatLines(db, conv.created_by),
     // Lo que sé de la persona: sus preferencias (dichas y aprendidas) y cómo guardar las nuevas (userlearn.js).
     ...prefChatLines(db, conv.created_by, { query: message }),
+    // Una duda pendiente de Teamit, solo al empezar la conversación y si tiene que ver con lo que pregunta (aprendizaje.js).
+    ...dudaChatLines(db, conv, { message, history, summary }),
     '',
     `Proyecto actual: ${project ? project.name : projectId}`,
     open.length ? 'Tickets abiertos en el proyecto (no los dupliques):' : 'No hay tickets abiertos en el proyecto.',
@@ -548,7 +553,7 @@ export function parseQueries(output) {
  * se descarta todo lo que no cumpla el formato, se limitan tamaños y el agente o la herramienta deben existir.
  */
 export function parseActions(db, output, catalog = [], { projectId = 'general' } = {}) {
-  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```(?:memoria|recordatorios|preferencias|panel)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
+  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```(?:memoria|recordatorios|preferencias|duda|panel)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
   const valid = new Set(db.prepare('SELECT id FROM agents WHERE retired_at IS NULL').all().map((a) => a.id));
   const actions = [];
   const seenAccess = new Set();
@@ -757,6 +762,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
   };
   let pool = null;
   let native = null;
+  let skills = null;
   try {
     // Apuntar tiempo («apunta 45 min al 18615…») o confirmarlo («sí»): lo prepara «Mi tiempo» y se propone «Imputar»; nada se
     // imputa sin el clic o el «sí» de la persona. Lo demás sigue al IT Manager.
@@ -772,9 +778,15 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
     }
     const row = db.prepare('SELECT * FROM agents WHERE id = ? AND retired_at IS NULL').get(MANAGER_ID);
     if (!row) throw new Error('No hay IT Manager en el equipo');
-    // Con las habilidades que tenga asignadas en «Cerebro» al final de sus instrucciones.
-    const manager = withSkillDocs(db, row);
-    const model = conv.model || env.TEAMIT_CHAT_MODEL || null;
+    // Ajustes del chat en «Cerebro» (modelo, esfuerzo, herramientas, tope). El modelo elegido en la conversación manda.
+    const chatSettings = getSettings(db, 'chat');
+    const chatCall = callOptions(chatSettings, { model: env.TEAMIT_CHAT_MODEL || null, maxUsd: Number(env.TEAMIT_CHAT_CALL_MAX_USD ?? 3), env });
+    const model = conv.model || chatCall.model || null;
+    // Habilidades de «Cerebro»: con conectores nativos, el índice y leer_habilidad; si no, solo las «siempre», completas.
+    if (runtime.nativeMcp?.() && hasOnDemand(db, MANAGER_ID)) {
+      try { skills = skillsForRun(db, row, { runKind: 'chat', runId: turnId }); } catch { skills = null; }
+    }
+    const manager = withSkillDocs(db, row, { tools: !!skills });
     // Lo que de la conversación ve el modelo: el resumen de lo antiguo y los mensajes recientes tal cual. El último
     // mensaje de la persona ya está guardado: el historial es lo anterior.
     const context = () => {
@@ -790,10 +802,10 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
       conv = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(conversationId);
       show({ activity: 'Pensando…' });
     }
-    const catalog = mcpCatalog(db, projectId);
+    const catalog = restrictCatalog(mcpCatalog(db, projectId), chatSettings);
     // Con Claude Code de verdad, el IT Manager usa los conectores directamente (incluidos los de la cuenta de Claude Code).
     // Con otros runtimes (demostración, pruebas) se mantiene el protocolo de consultas que ejecuta Teamit.
-    const openNative = (only = null) => nativeMcp({ db, vault, projectId, runId: `chat-${turnId}`, write: !proposeOnly, only });
+    const openNative = async (only = null) => withSkills(restrictMcp(await nativeMcp({ db, vault, projectId, runId: `chat-${turnId}`, write: !proposeOnly, only }), chatSettings), skills, { own: false });
     native = runtime.nativeMcp?.() ? await openNative() : null;
     // Herramientas que se le enseñan: todas si caben (con Claude Code se difieren sus definiciones); si no, solo las de
     // los conectores que encajan con el mensaje y la conversación, y siempre Gestión.
@@ -835,9 +847,10 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
           text: prompt,
           runId: `chat-${conversationId}-${Date.now()}`,
           // Solo con pago por uso (con suscripción no hay topes en dólares). Es un freno de emergencia, no un presupuesto.
-          maxUsd: Number(env.TEAMIT_CHAT_CALL_MAX_USD ?? 3),
+          maxUsd: chatCall.maxUsd,
           model,
           mcp: native,
+          settings: chatSettings,
           onStream,
           signal,
           record: (u) => {
@@ -869,6 +882,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
           try { noted = chatReminderBlock(db, conv, output); } catch { /* los recordatorios nunca rompen la respuesta */ }
           // Lo que dice que prefiere, para siempre: a «Lo que sé de ti» (solo suyo), con una línea corta en la respuesta.
           try { noted.push(...chatPrefBlock(db, conv, output)); } catch { /* las preferencias nunca rompen la respuesta */ }
+          try { noted.push(...chatDudaBlock(db, conv, output)); } catch { /* las dudas nunca rompen la respuesta */ }
           // El panel (```panel): validado y recortado (panel.js); se guarda con el mensaje y no sale en su texto.
           const { panel } = extractPanel(output);
           if (!visible && !actions.length && !noted.length && !panel) throw new Error('El IT Manager devolvió una respuesta vacía');
@@ -923,6 +937,8 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
   } finally {
     await pool?.closeAll();
     native?.cleanup();
+    try { skills?.ingest(db); } catch { /* las lecturas son un extra */ }
+    skills?.cleanup();
   }
 }
 

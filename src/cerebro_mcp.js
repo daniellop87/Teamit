@@ -14,6 +14,11 @@ import {
   attachSkill, createSkillDoc, detachSkill, listSkillDocs, skillDetail, updateSkillDoc,
 } from './skill_docs.js';
 import { agentDetail, checkMcpToken, listAgents, saveAgentInstructions } from './cerebro.js';
+import { activateVersion, saveDraft } from './cerebro_drafts.js';
+import { saveSettings, settingsDetail } from './agent_settings.js';
+import { listCases, versionMetrics } from './cerebro_evals.js';
+import { agentMap, fullPrompt } from './cerebro_map.js';
+import { mapExtras } from './api_cerebro.js';
 
 const VERSION = appVersion();
 
@@ -44,22 +49,76 @@ export const CEREBRO_TOOLS = [
   { name: 'listar_habilidades', description: 'Lista las habilidades (guías en Markdown que se añaden a las instrucciones de los agentes que las tienen asignadas). Solo lectura.', inputSchema: obj({}) },
   { name: 'ver_habilidad', description: 'Una habilidad completa (título, cuándo usarla, contenido), sus agentes y su historia. Solo lectura.',
     inputSchema: obj({ id: str('Id de la habilidad') }, ['id']) },
-  { name: 'crear_habilidad', description: `Crea una habilidad (contenido en Markdown, máximo 8.000 caracteres). No se asigna a nadie hasta usar asignar_habilidad. Antes de crearla, enseña el texto y espera el «sí».`,
+  { name: 'crear_habilidad', description: `Crea una habilidad (contenido en Markdown, máximo 20.000 caracteres). No se asigna a nadie hasta usar asignar_habilidad. Antes de crearla, enseña el texto y espera el «sí».`,
     inputSchema: obj({ titulo: str('Título corto'), cuando_usarla: str('En qué situaciones debe seguirla el agente'), contenido: str('La guía, en Markdown'), nota: str('Opcional: nota para la historia') }, ['titulo', 'contenido']) },
   { name: 'editar_habilidad', description: `Cambia una habilidad (solo los campos que pases). Si está asignada, ${LIVE}`,
     inputSchema: obj({ id: str('Id de la habilidad'), titulo: str('Opcional'), cuando_usarla: str('Opcional'), contenido: str('Opcional: el contenido completo nuevo'), nota: str('Por qué se cambia') }, ['id', 'nota']) },
-  { name: 'asignar_habilidad', description: `Asigna una habilidad a un agente (como mucho 5 por agente): desde ese momento va en sus instrucciones. ${LIVE}`,
-    inputSchema: obj({ agente: str('Id del agente'), habilidad: str('Id de la habilidad') }, ['agente', 'habilidad']) },
+  { name: 'asignar_habilidad', description: `Asigna una habilidad a un agente (como mucho 30 por agente). «demanda» (lo normal): en sus instrucciones va solo una línea con el nombre y cuándo usarla, y el agente la lee entera con leer_habilidad cuando le hace falta; «siempre»: va completa. ${LIVE}`,
+    inputSchema: obj({ agente: str('Id del agente'), habilidad: str('Id de la habilidad'), modo: { type: 'string', enum: ['demanda', 'siempre'], description: 'Opcional: demanda (por defecto) o siempre' } }, ['agente', 'habilidad']) },
   { name: 'quitar_habilidad', description: `Quita una habilidad a un agente. ${LIVE}`,
     inputSchema: obj({ agente: str('Id del agente'), habilidad: str('Id de la habilidad') }, ['agente', 'habilidad']) },
+  { name: 'ver_mapa_agente', description: 'Qué le afecta a un agente (o a cualquier cosa que use un modelo: chat, vigilancias, paneles, recordatorios…): los bloques que recibe (editables o bloqueados), sus instrucciones, sus habilidades (bajo demanda o siempre, con cuántas veces las ha leído), sus herramientas, sus ajustes y qué flujos lo usan. Sin id, la lista de entradas del mapa. Solo lectura.',
+    inputSchema: obj({ id: str('Opcional: id de la entrada del mapa (p. ej. agente:it-manager, chat, vigilancias)') }) },
+  { name: 'ver_prompt_completo', description: 'El encargo completo que recibe una entrada del mapa, montado con datos de ejemplo, con los tramos de cada bloque señalados. Solo lectura; no llama a ningún modelo.',
+    inputSchema: obj({ id: str('Id de la entrada del mapa (de ver_mapa_agente)') }, ['id']) },
+  { name: 'guardar_borrador', description: 'Guarda un BORRADOR de un bloque, de las instrucciones de un agente o de una habilidad. No cambia nada de lo que usa Teamit hasta que se active (activar_version). Devuelve el diff con lo activo.',
+    inputSchema: obj({ tipo: { type: 'string', enum: ['prompt', 'agent', 'skill'], description: 'prompt (bloque), agent (instrucciones de un agente) o skill (habilidad)' }, id: str('Id del bloque, del agente o de la habilidad'),
+      texto: str('El texto completo (para una habilidad, un JSON {"title","when_to_use","body"} o solo el contenido)'), nota: str('Por qué se cambia') }, ['tipo', 'id', 'texto', 'nota']) },
+  { name: 'activar_version', description: `Activa una versión (el borrador o una de la historia) de un bloque, de las instrucciones de un agente o de una habilidad: pasa a usarse al momento en todo Teamit. ANTES de llamar, enseña a la persona el diff con lo activo (guardar_borrador lo devuelve) y, si hay, las métricas o el ensayo, y espera su «sí» explícito. Queda auditado y se puede deshacer desde Administración > Cerebro.`,
+    inputSchema: obj({ tipo: { type: 'string', enum: ['prompt', 'agent', 'skill'] }, id: str('Id del bloque, del agente o de la habilidad'), version_id: str('Id de la versión (la del borrador o una de ver_historial)'), nota: str('Opcional: nota') }, ['tipo', 'id', 'version_id']) },
+  { name: 'editar_ajustes_agente', description: `Cambia los ajustes de un agente (id de un agente de tickets, «chat» o «vigilancias»): modelo (default, haiku, sonnet, opus), esfuerzo (default, low, medium, high; solo sonnet y opus), herramientas permitidas (lista de «conector:herramienta»; solo restringe, los cambios siguen necesitando aprobación; null = todas) y tope en USD por tarea (dentro del tope global). Los campos que no pases quedan como están. ANTES de llamar, enseña a la persona qué cambia (antes y después) y espera su «sí» explícito. ${LIVE}`,
+    inputSchema: obj({ id: str('Id del agente, «chat» o «vigilancias»'), modelo: { type: 'string', enum: ['default', 'haiku', 'sonnet', 'opus'] }, esfuerzo: { type: 'string', enum: ['default', 'low', 'medium', 'high'] },
+      herramientas: { type: ['array', 'null'], items: { type: 'string' }, description: 'Lista de «conector:herramienta» o null para todas' }, tope_usd: { type: ['number', 'null'], description: 'Tope por tarea en USD o null para el global' }, nota: str('Por qué se cambia') }, ['id', 'nota']) },
+  { name: 'listar_casos', description: 'Los casos de prueba guardados (y los que Teamit propone a partir de avisos aceptados, descartados o deshechos), con los bloques que los formaron. Los ensayos se lanzan desde la pantalla (cuestan dinero). Solo lectura.',
+    inputSchema: obj({ estado: { type: 'string', enum: ['active', 'suggested'], description: 'Opcional' } }) },
+  { name: 'ver_metricas', description: 'Qué pasó con cada versión de un bloque, de las instrucciones de un agente, de una habilidad o de unos ajustes: avisos creados, aceptados, descartados, pospuestos, resueltos solos, retirados por la IA y deshechos, y resultados de tickets; cada cifra con su N y sus fechas, y el antes y después del último cambio. Solo lectura.',
+    inputSchema: obj({ tipo: { type: 'string', enum: ['prompt', 'agent', 'skill', 'settings'] }, id: str('Id del bloque, agente, habilidad o destino de ajustes') }, ['tipo', 'id']) },
   { name: 'ver_historial', description: 'La historia de versiones de un bloque (id), de las instrucciones de un agente (agent.<id>.instructions) o de una habilidad (skill.<id>), o los últimos cambios de todo si no pasas id. Solo lectura.',
     inputSchema: obj({ id: str('Opcional: id del bloque, agent.<id>.instructions o skill.<id>') }) },
 ];
 
 const clip = (s, n) => (String(s ?? '').length > n ? `${String(s).slice(0, n)}…` : String(s ?? ''));
 
-function callTool(db, name, a, who) {
+async function callTool(db, name, a, who) {
   switch (name) {
+    case 'ver_mapa_agente': {
+      const map = await agentMap(db, mapExtras(db));
+      if (!a.id) return map.entries.map((e) => ({ id: e.id, nombre: e.name, grupo: e.group, bloques: e.blocks.length }));
+      const e = map.entries.find((x) => x.id === a.id);
+      if (!e) throw Object.assign(new Error('Esa entrada del mapa no existe'), { status: 404 });
+      return {
+        id: e.id, nombre: e.name, grupo: e.group, flujos: e.flows,
+        bloques: e.blocks.map((b) => ({ id: b.id, titulo: b.title, bloqueado: b.locked, motivo_bloqueo: b.lock_reason || undefined, lo_usan: (map.used_by[b.id] ?? []).map((x) => x.id) })),
+        instrucciones: e.instructions, habilidades: e.skills, herramientas: e.tools, ajustes: e.settings,
+      };
+    }
+    case 'ver_prompt_completo': {
+      const f = await fullPrompt(db, a.id);
+      if (!f) throw Object.assign(new Error('Esa entrada del mapa no existe'), { status: 404 });
+      return { id: f.id, instrucciones: clip(f.system, 30_000), encargo: clip(f.prompt, 60_000), tramos: f.prompt_segments.map((x) => ({ bloque: x.id, desde: x.start, hasta: x.end, bloqueado: x.locked })) };
+    }
+    case 'guardar_borrador': {
+      const r = saveDraft(db, a.tipo, a.id, a.texto, who, { note: a.nota });
+      return { borrador: r.draft?.id, activo: false, diff: r.diff, siguiente: 'Enséñale el diff a la persona. Para que se use, activar_version con este version_id (tras su «sí»).' };
+    }
+    case 'activar_version': {
+      const r = activateVersion(db, a.tipo, a.id, a.version_id, who, { note: a.nota ?? '' });
+      return { activada: r.activated, anterior: r.previous ?? 'de fábrica', diff: r.diff, deshacer: 'Administración > Cerebro > «Deshacer activación»' };
+    }
+    case 'editar_ajustes_agente': {
+      const cur = settingsDetail(db, a.id).settings;
+      const next = { ...cur };
+      if (a.modelo !== undefined) next.model = a.modelo;
+      if (a.esfuerzo !== undefined) next.effort = a.esfuerzo;
+      if (a.herramientas !== undefined) next.tools = a.herramientas;
+      if (a.tope_usd !== undefined) next.max_usd = a.tope_usd;
+      const r = saveSettings(db, a.id, next, who, { note: a.nota });
+      return { guardado: true, antes: cur, ahora: r.settings, diff: r.diff };
+    }
+    case 'listar_casos':
+      return listCases(db, { status: a.estado ?? null }).map((c) => ({ id: c.id, tipo: c.kind, titulo: c.title, estado: c.status, agente: c.agent_id, bloques: c.blocks, herramientas_guardadas: c.tools, datos_completos: c.tools_complete, reconstruido: c.rebuilt, esperado: c.expected }));
+    case 'ver_metricas':
+      return versionMetrics(db, a.tipo, a.id);
     case 'listar_prompts': {
       const q = String(a.buscar ?? '').toLowerCase();
       return listPrompts(db)
@@ -126,7 +185,7 @@ function callTool(db, name, a, who) {
       return { guardado: true, id: s.id, diff: diffText(`${before.title}\n${before.when_to_use}\n\n${before.body}`, `${s.title}\n${s.when_to_use}\n\n${s.body}`) };
     }
     case 'asignar_habilidad':
-      return { asignada: true, habilidades_del_agente: attachSkill(db, a.agente, a.habilidad, who).map((s) => ({ id: s.id, titulo: s.title })) };
+      return { asignada: true, habilidades_del_agente: attachSkill(db, a.agente, a.habilidad, who, { mode: a.modo ?? 'demanda' }).map((s) => ({ id: s.id, titulo: s.title, modo: s.mode })) };
     case 'quitar_habilidad':
       return { quitada: true, habilidades_del_agente: detachSkill(db, a.agente, a.habilidad, who).map((s) => ({ id: s.id, titulo: s.title })) };
     case 'ver_historial': {
@@ -198,18 +257,18 @@ export async function handleCerebroMcp(db, req, res, url) {
   const who = { author: MCP_AUTHOR, user: admin.username, via: 'mcp' };
   const one = (r) => handleRpc(db, r, who);
   if (Array.isArray(msg)) {
-    const out = msg.map(one).filter(Boolean);
+    const out = (await Promise.all(msg.map(one))).filter(Boolean);
     if (!out.length) { res.writeHead(202); res.end(); return true; }
     writeJson(res, 200, out);
     return true;
   }
-  const out = one(msg);
+  const out = await one(msg);
   if (!out) { res.writeHead(202); res.end(); return true; }
   writeJson(res, 200, out);
   return true;
 }
 
-function handleRpc(db, r, who) {
+async function handleRpc(db, r, who) {
   if (!r || r.jsonrpc !== '2.0' || typeof r.method !== 'string') return rpcError(r?.id, -32600, 'Petición no válida');
   const isNotification = r.id === undefined || r.id === null;
   if (isNotification) return null; // notifications/initialized y compañía: no llevan respuesta
@@ -221,7 +280,7 @@ function handleRpc(db, r, who) {
         protocolVersion: PROTOCOLS.includes(want) ? want : PROTOCOLS[0],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: 'teamit-cerebro', title: 'Teamit · Cerebro', version: VERSION },
-        instructions: 'Cerebro de Teamit: los textos que reciben sus agentes de IA. Lee con listar_*/ver_*/probar_prompt. Cualquier cambio (editar_*, restaurar_*, crear_*, asignar_*, quitar_*) se aplica al momento: enseña siempre el diff y espera el «sí» de la persona antes de llamar. Los bloques bloqueados son barreras de seguridad y formatos que valida el servidor: no se pueden cambiar.',
+        instructions: 'Cerebro de Teamit: los textos que reciben sus agentes de IA. Lee con listar_*/ver_*/probar_prompt (y ver_mapa_agente para saber qué le afecta a cada agente). Lo más seguro es guardar_borrador y que la persona lo ensaye y lo active en la pantalla. Cualquier cambio directo (editar_*, restaurar_*, crear_*, asignar_*, quitar_*, activar_version, editar_ajustes_agente) se aplica al momento: enseña siempre el diff y espera el «sí» de la persona antes de llamar. Los bloques bloqueados son barreras de seguridad y formatos que valida el servidor: no se pueden cambiar.',
       });
     }
     case 'ping': return ok({});
@@ -231,7 +290,7 @@ function handleRpc(db, r, who) {
       const args = r.params?.arguments ?? {};
       if (!CEREBRO_TOOLS.some((t) => t.name === name)) return rpcError(r.id, -32602, `Herramienta desconocida: ${name}`);
       try {
-        const result = callTool(db, name, args, who);
+        const result = await callTool(db, name, args, who);
         return ok({ content: [{ type: 'text', text: JSON.stringify(result, null, 1) }], structuredContent: Array.isArray(result) ? { items: result } : result, isError: false });
       } catch (err) {
         // Errores de uso (bloqueado, variables, no existe…): se devuelven a Claude como resultado con isError, como pide MCP.
