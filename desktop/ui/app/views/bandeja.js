@@ -318,7 +318,8 @@ TM.view('bandeja', {
       } else {
         node = h('div', { class: 'card item-card' + (it.severity === 'urgent' ? ' inbox-v-urgent' : '') + (it.kind === 'reminder' ? ' inbox-v-reminder' : '') }, view);
       }
-      return node;
+      // El cliente y la persona de la tarjeta filtran la bandeja al pulsarlos.
+      return V.decorate(node, it);
     }
     function itemCard(it, o = {}) {
       const sig = JSON.stringify(it) + (o.noTask ? '|g' : '');
@@ -365,6 +366,14 @@ TM.view('bandeja', {
       return out;
     }
     const cardList = (items) => h('div', { class: 'ix ix-grid' }, cardNodes(items));
+
+    /* ---------- ver como lista o tarjetas, agrupar y filtrar (bandeja_lista.js) ---------- */
+    const V = TM.bandejaLista({
+      itemCard: (it) => itemCard(it), cardList, openAviso, watchItem, snoozeMenu, snoozeOptions: () => snoozeOptions(), extraFor,
+      cardsView: (items) => (tab === 'todo' ? todoView(items) : [cardList(items)]),
+      reload: (ms) => reload(ms), repaint: () => paint(),
+    });
+    const NOUN = { avisos: ['aviso', 'avisos'], recordatorios: ['recordatorio', 'recordatorios'], preguntas: ['pregunta', 'preguntas'], reuniones: ['reunión', 'reuniones'], decisiones: ['decisión', 'decisiones'] };
 
     /* ---------- pintar ---------- */
     const headBox = h('div');
@@ -421,11 +430,18 @@ TM.view('bandeja', {
             { icon: 'users', action: ui.btn('Ver todas', { small: true, onclick: () => { own = 'todas'; try { localStorage.setItem(OWN_KEY, own); } catch { /* da igual */ } paint(); } }) }) }));
         }
       }
-      if (tab === 'avisos') return body.replaceChildren(...avisosView(items));
-      if (tab === 'todo') return body.replaceChildren(...todoView(items));
       const t = TABS.find((x) => x.id === tab);
-      const list = items.filter(t.test);
-      body.replaceChildren(list.length ? cardList(list) : ui.card({ body: ui.empty(EMPTY[tab][0], EMPTY[tab][1], { icon: 'check' }) }));
+      const list = t && t.test ? items.filter(t.test) : items;
+      const o = { noun: NOUN[tab] || ['pendiente', 'pendientes'] };
+      if (tab === 'avisos') Object.assign(o, { before: banners(), after: avisosFolds(), empty: avisosEmpty() });
+      else if (tab === 'todo') o.empty = todoEmpty();
+      else o.empty = ui.card({ body: ui.empty(EMPTY[tab][0], EMPTY[tab][1], { icon: 'check' }) });
+      body.replaceChildren(...V.render(list, o));
+    }
+    function todoEmpty() {
+      const w = S.watch;
+      return ui.card({ body: ui.empty('Nada te espera', 'Cuando el equipo necesite algo de ti, aparecerá aquí y te levantará la mano.', { icon: 'check',
+        action: w && !w.watches.length && w.can_manage ? ui.btn('Elegir qué vigilar', { primary: true, icon: 'eye', onclick: () => setTab('vigilancias') }) : null }) });
     }
     function todoView(items) {
       const urgent = items.filter((i) => i.severity === 'urgent');
@@ -440,11 +456,7 @@ TM.view('bandeja', {
         ['avisos', 'Avisos', rest.filter((i) => i.kind === 'notice')],
         ['revisar', 'Para revisar', rest.filter((i) => i.kind === 'review' || i.kind === 'blocked' || i.kind === 'learned')],
       ].filter((g) => g[2].length);
-      if (!groups.length) {
-        const w = S.watch;
-        return [ui.card({ body: ui.empty('Nada te espera', 'Cuando el equipo necesite algo de ti, aparecerá aquí y te levantará la mano.', { icon: 'check',
-          action: w && !w.watches.length && w.can_manage ? ui.btn('Elegir qué vigilar', { primary: true, icon: 'eye', onclick: () => setTab('vigilancias') }) : null }) })];
-      }
+      if (!groups.length) return [todoEmpty()];
       // Una rejilla para todos los grupos: los grupos pequeños comparten fila (gN = cuántas columnas ocupa como mucho).
       return [h('div', { class: 'ix-todo' }, groups.map(([id, title, list]) => h('div', { class: 'inbox-v-group g' + Math.min(list.length, 4) },
         ui.section(title + ' · ' + list.length, ui.btn('Solo esto', { small: true, ghost: true, onclick: () => setTab(id) })), cardList(list))))];
@@ -458,17 +470,17 @@ TM.view('bandeja', {
       if (d.can_manage && !d.demo && !d.connectors) out.push(ui.notice('Para vigilar tu correo o tus tickets, primero conecta esos sistemas y marca qué herramientas son de consulta.', 'warn', { icon: 'plug', action: ui.btn('Integraciones', { small: true, onclick: () => TM.go('integraciones') }) }));
       return out;
     }
-    function avisosView(items) {
+    function avisosEmpty() {
       const d = S.watch;
-      const notices = items.filter((i) => i.kind === 'notice');
-      const out = [...banners()];
-      if (notices.length) out.push(cardList(notices));
-      else {
-        const sub = !d ? 'Cuando el equipo detecte algo, aparecerá aquí.'
-          : d.watches.length ? (d.watches.some((w) => w.running) ? 'El IT Manager está revisando ahora mismo…' : 'Nada pendiente. Cuando el equipo detecte algo, aparecerá aquí.')
-            : d.can_manage ? 'Todavía no vigilo nada. Elige qué quieres que revise por ti.' : 'Todavía no hay vigilancias. Un administrador puede crearlas.';
-        out.push(ui.card({ body: ui.empty('Sin avisos', sub, { icon: 'eye', action: d && !d.watches.length && d.can_manage ? ui.btn('Elegir qué vigilar', { primary: true, onclick: () => setTab('vigilancias') }) : null }) }));
-      }
+      const sub = !d ? 'Cuando el equipo detecte algo, aparecerá aquí.'
+        : d.watches.length ? (d.watches.some((w) => w.running) ? 'El IT Manager está revisando ahora mismo…' : 'Nada pendiente. Cuando el equipo detecte algo, aparecerá aquí.')
+          : d.can_manage ? 'Todavía no vigilo nada. Elige qué quieres que revise por ti.' : 'Todavía no hay vigilancias. Un administrador puede crearlas.';
+      return ui.card({ body: ui.empty('Sin avisos', sub, { icon: 'eye', action: d && !d.watches.length && d.can_manage ? ui.btn('Elegir qué vigilar', { primary: true, onclick: () => setTab('vigilancias') }) : null }) });
+    }
+    // Debajo de los avisos: lo pospuesto y lo ya decidido, plegados.
+    function avisosFolds() {
+      const d = S.watch;
+      const out = [];
       if (!d) return out;
       const snoozed = d.items.filter(isSnoozed).sort((a, b) => a.snoozed_until - b.snoozed_until);
       if (snoozed.length) {
