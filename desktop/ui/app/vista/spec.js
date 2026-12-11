@@ -371,6 +371,25 @@
     return out.length ? out : undefined;
   }
 
+  /**
+   * Vuelve a comprobar los argumentos de una acción justo antes de lanzarla (ya resueltas las referencias a campos y
+   * filas, que pueden traer cualquier cosa que haya escrito la persona). { ok, args, issues }.
+   */
+  V.checkArgs = function (def, raw, ctx) {
+    const issues = [];
+    const st = { issues, ctx: ctx || {}, nodes: 0, depth: 0 };
+    const args = {};
+    for (const k of Object.keys(raw || {})) {
+      if (!Object.prototype.hasOwnProperty.call(def.args, k)) continue;
+      const c = cleanValue(def.args[k], raw[k], st, k);
+      if (c !== undefined && c !== '') args[k] = c;
+    }
+    for (const r of def.req) if (args[r] === undefined) issues.push('falta «' + r + '»');
+    return { ok: !def.req.some((r) => args[r] === undefined), args, issues };
+  };
+  /** Limpia un valor suelto con un esquema de prop (lo usan los proveedores de datos). */
+  V.cleanProp = function (spec, v, ctx) { const st = { issues: [], ctx: ctx || {}, nodes: 0, depth: 0 }; return cleanValue(spec, v, st, 'valor'); };
+
   /* ---------------------------------------------------------------- proveedores de datos (los registra el servidor) */
 
   function cleanData(d, st, where) {
