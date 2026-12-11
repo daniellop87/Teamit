@@ -6,6 +6,7 @@ import { parseBlock } from './protocol.js';
 import { extractPanel, panelPromptLines } from './panel.js';
 import { savePanel, storedPanels } from './panel_store.js';
 import { callAgent } from './agentcall.js';
+import { withSkillDocs } from './skill_docs.js';
 import { createReview, runReview } from './review/engine.js';
 import { assertCallable, checkArgs, createMcpPool, credentialsNewer, grantAccess, isNative, isPinned, listMcp, mcpCatalog, mcpOf, noteToolHealth, toolsOf } from './mcp/registry.js';
 import { availableConnectors } from './connectors.js';
@@ -769,8 +770,10 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
         return;
       }
     }
-    const manager = db.prepare('SELECT * FROM agents WHERE id = ? AND retired_at IS NULL').get(MANAGER_ID);
-    if (!manager) throw new Error('No hay IT Manager en el equipo');
+    const row = db.prepare('SELECT * FROM agents WHERE id = ? AND retired_at IS NULL').get(MANAGER_ID);
+    if (!row) throw new Error('No hay IT Manager en el equipo');
+    // Con las habilidades que tenga asignadas en «Cerebro» al final de sus instrucciones.
+    const manager = withSkillDocs(db, row);
     const model = conv.model || env.TEAMIT_CHAT_MODEL || null;
     // Lo que de la conversación ve el modelo: el resumen de lo antiguo y los mensajes recientes tal cual. El último
     // mensaje de la persona ya está guardado: el historial es lo anterior.
