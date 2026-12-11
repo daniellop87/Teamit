@@ -263,7 +263,7 @@ TM.view('bandeja', {
       if (b.missing.length) out.push(ui.notice('Falta para decidir: ' + b.missing.join(' · '), 'warn', { icon: 'flag' }));
       const res = i.result || {};
       const n = (res.ticket_ids || []).length;
-      if (i.status === 'accepted' && res.handled !== 'person') {
+      if (i.status === 'accepted' && !['person', 'gestion', 'reminder'].includes(res.handled)) {
         out.push(ui.notice(n ? 'Encargado a los agentes (' + n + (n === 1 ? ' tarea)' : ' tareas)') : 'Atendido', 'ok', { icon: 'check', action: n ? ui.btn('Ver en el tablero', { small: true, onclick: () => { TM.closeDrawer(); TM.go('tablero', n === 1 ? res.ticket_ids[0] : null); } }) : null }));
         if ((res.waiting || []).length) out.push(ui.notice('Alguna tarea no ha podido empezar: ' + (res.waiting[0].reason || 'sin motivo'), 'warn'));
       } else if (i.status === 'dismissed') {

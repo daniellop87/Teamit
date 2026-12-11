@@ -54,6 +54,8 @@
   async function act(item, action, text) {
     // Abrir algo de fuera (el enlace de la reunión): lo abre Windows, no Teamit.
     // Una pantalla de Teamit (#/tiempo…): se abre la aplicación en ella.
+    // Lo que se abre y conviene apuntar (qué eligió en un aviso): se avisa al servidor sin esperar.
+    if (action.track) api(action.track.path, { method: 'POST', body: action.track.body }).catch(() => {});
     if (action.method === 'OPEN' && /^#\//.test(action.path)) { await inv('open_teamit', { path: action.path }); return; }
     if (action.method === 'OPEN') { await inv('open_url', { url: action.path }); return; }
     // Ir a una pantalla de Teamit (p. ej. crear la credencial que pide un agente): dentro de la app, o abriendo Teamit.
@@ -66,8 +68,13 @@
     }
     const body = action.reply ? { answer: text } : action.redirect ? { text } : action.body;
     const path = action.path.startsWith('/api/') ? action.path : '/api/' + action.path.replace(/^\//, '');
-    await api(path, { method: action.method, body });
+    const r = await api(path, { method: action.method, body });
     setTimeout(() => inv('refresh_inbox'), 1400);
+    // Una acción que abre una pantalla de Teamit al terminar (p. ej. la conversación de «Pregúntale al Manager»).
+    if (r && typeof r.go === 'string' && /^#\//.test(r.go)) {
+      if (inApp()) location.hash = r.go; else await inv('open_teamit', { path: '/' + r.go });
+    }
+    return r;
   }
 
   const DONE = {
@@ -295,6 +302,9 @@
     mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
     alert: '<path d="M12 7v6M12 17h.01"/>',
     info: '<path d="M12 11v6M12 7h.01"/>',
+    at: '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>',
+    help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 0c0 1.7-2.5 2-2.5 4M12 17h.01"/>',
+    more: '<circle cx="5" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="19" cy="12" r="1.4" fill="currentColor"/>',
   };
   // En la tarjeta compacta, cada acción secundaria es un icono (con su nombre al pasar el ratón y para el lector de pantalla).
   const ACT_ICON = { assign: 'person', why: 'eye', grant: 'check', create: 'key', pick: 'eye', login: 'out', redirect: 'chat', snooze: 'clock', dismiss: 'x', reject: 'x', redo: 'undo', retry: 'undo', open: 'out', done: 'check', apply: 'check', approve: 'check', accept: 'check', complete: 'check', postpone: 'clock', prepare: 'chat' };
@@ -483,10 +493,11 @@
         box.replaceChildren(done);
         box.classList.add('is-done');
       } else {
-        box.querySelectorAll('.opts, .reply, .it-foot, .redir, .it-choices, .err').forEach((n) => n.remove());
+        box.querySelectorAll('.opts, .reply, .it-foot, .redir, .it-choices, .it-ask, .it-more, .it-confirm, .err').forEach((n) => n.remove());
         done = el('<div class="done"><span class="ok">' + svg('check', 12) + '</span><span class="grow">' + esc(label) + '</span></div>');
         box.append(done);
       }
+      resized();
       opts.onDone && opts.onDone(label);
       if (action.method === 'OPEN') return;
       // Un toque y se deshace, mientras nada haya avanzado.
@@ -503,9 +514,15 @@
     const run = async (action, textValue, btn) => {
       if (btn) btn.disabled = true;
       err.hidden = true;
-      try { await act(item, action, textValue); if (action.method === 'GO') { if (btn) btn.disabled = false; return; } finish(DONE[action.id] || 'Hecho', action); }
-      catch (e) { err.textContent = e.message; err.hidden = false; if (btn) btn.disabled = false; }
+      try {
+        const r = await act(item, action, textValue);
+        if (action.method === 'GO' || (r && r.status === 'noted')) { if (btn) btn.disabled = false; return; }
+        if (r && r.status === 'failed') throw new Error(r.error || 'No se ha podido hacer');
+        finish((r && r.done) || DONE[action.id] || 'Hecho', action);
+      } catch (e) { err.textContent = e.message; err.hidden = false; if (btn) btn.disabled = false; resized(); }
     };
+    // La ventana flotante se ajusta a lo que ocupa la tarjeta: cuando cambia (se abre «Más», la confirmación…), se avisa.
+    function resized() { if (opts.onResize) setTimeout(() => opts.onResize(), 0); }
 
     const reply = (item.actions || []).find((a) => a.reply);
     let optsRow = null;
@@ -573,7 +590,10 @@
       foot.after(row);
       const first = row.querySelector('button'); if (first) setTimeout(() => first.focus(), 0);
     };
-    if (g.decide && !hasRedirect) {
+    // Las preguntas del aviso (las elige el IT Manager): una línea con respuestas rápidas, cada una con su acción. Sustituyen
+    // a la línea de la decisión.
+    const questions = notice && Array.isArray(item.questions) ? item.questions.slice(0, 2) : [];
+    if (g.decide && !hasRedirect && !questions.length) {
       const d = el('<div class="it-decide">' + svg('arrow', 12) + '<span></span></div>');
       d.lastChild.textContent = g.decide;
       d.title = g.decide;
@@ -592,8 +612,110 @@
       b.lastChild.textContent = label; b.title = label; b.setAttribute('aria-label', label); b.onclick = onclick;
       return b;
     };
+    /* ---------- avisos: botones dinámicos, «Más», preguntas y la confirmación de lo que escribe en Gestión ---------- */
+    // «¿Lo envío a Gestión?» en la misma tarjeta: el servidor da el resumen (herramienta, incidencia, texto exacto); el texto
+    // se puede cambiar y no se envía nada hasta pulsar «Enviar a Gestión».
+    let moreRow = null;
+    const openConfirm = async (a, btn) => {
+      foot.hidden = true;
+      err.hidden = true;
+      box.querySelectorAll('.it-confirm').forEach((n) => n.remove());
+      // Mientras se confirma, solo se ve la confirmación (la tarjeta flotante no crece de más).
+      const asks = [...box.querySelectorAll('.it-ask')];
+      asks.forEach((n) => { n.hidden = true; });
+      if (moreRow) { moreRow.hidden = true; }
+      const cf = el('<div class="it-confirm" role="group"><div class="it-cf-q"></div><div class="it-cf-to"></div><textarea rows="3" maxlength="1000"></textarea><div class="it-cf-note"></div><div class="redir-foot"><span class="redir-err" hidden></span><span class="grow"></span></div></div>');
+      cf.setAttribute('aria-label', a.label);
+      const q = cf.querySelector('.it-cf-q'), to = cf.querySelector('.it-cf-to'), ta = cf.querySelector('textarea'), note = cf.querySelector('.it-cf-note'), cerr = cf.querySelector('.redir-err'), cfoot = cf.querySelector('.redir-foot');
+      q.textContent = 'Preparando…';
+      ta.hidden = true;
+      const close = () => { cf.remove(); foot.hidden = false; asks.forEach((n) => { n.hidden = false; }); opts.onBlur && opts.onBlur(); resized(); if (btn) btn.focus(); };
+      const cancel = el('<button type="button" class="btn ghost">Cancelar</button>');
+      const send = el('<button type="button" class="btn primary">Enviar a Gestión</button>');
+      send.disabled = true;
+      cancel.onclick = (e) => { e.stopPropagation(); close(); };
+      cfoot.append(cancel, send);
+      cf.addEventListener('click', (e) => e.stopPropagation());
+      ta.addEventListener('focus', () => opts.onFocus && opts.onFocus());
+      ta.addEventListener('mousedown', () => opts.onFocus && opts.onFocus());
+      ta.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send.click(); } });
+      foot.after(cf);
+      resized();
+      const path = a.path.startsWith('/api/') ? a.path : '/api/' + a.path.replace(/^\//, '');
+      let p;
+      try { p = await api(path, { method: 'POST', body: a.body }); } catch (e) { q.textContent = a.label; cerr.textContent = e.message; cerr.hidden = false; resized(); return; }
+      q.textContent = p.question || '¿Lo envío a Gestión?';
+      to.textContent = a.label + ' · ' + (p.target && p.target.label ? p.target.label : '') + (p.target && p.target.owner && a.type !== 'toque' ? ' · de ' + p.target.owner : '');
+      ta.hidden = false;
+      ta.value = p.text || '';
+      ta.setAttribute('aria-label', 'Texto que se envía a Gestión');
+      note.textContent = p.available
+        ? 'Nota interna con tu cuenta (' + p.connector + ' · ' + p.tool + '). No se puede deshacer desde Teamit.'
+        : (p.missing || 'Falta el conector de Gestión.');
+      note.classList.toggle('bad', !p.available);
+      send.disabled = !p.available;
+      send.onclick = async (e) => {
+        if (e) e.stopPropagation();
+        if (!ta.value.trim()) { ta.focus(); return; }
+        send.disabled = true; cancel.disabled = true; cerr.hidden = true;
+        try {
+          const r = await api(path, { method: 'POST', body: { ...(a.body || {}), text: ta.value, confirm: true } });
+          if (r.status === 'failed') throw new Error(r.error || 'Gestión no lo ha hecho');
+          setTimeout(() => inv('refresh_inbox'), 1400);
+          opts.onBlur && opts.onBlur();
+          finish(r.done || 'Enviado a Gestión', a);
+        } catch (e2) { cerr.textContent = e2.message; cerr.hidden = false; send.disabled = false; cancel.disabled = false; resized(); }
+      };
+      resized();
+      if (p.available) setTimeout(() => ta.focus(), 0);
+    };
+    const doAct = (a, btn) => (a.confirm ? openConfirm(a, btn) : run(a, null, btn));
+    const actLabel = (a) => (a.porque ? a.label + ' · ' + a.porque : a.label);
+    if (questions.length) {
+      for (const qn of questions) {
+        const row = el('<div class="it-ask">' + svg('help', 13) + '<span class="it-ask-q"></span><span class="it-ask-a"></span></div>');
+        row.querySelector('.it-ask-q').textContent = qn.text;
+        for (const ans of qn.answers || []) {
+          const b = el('<button type="button" class="opt"></button>');
+          b.textContent = ans.label;
+          b.title = ans.label + ' → ' + ans.action.label;
+          b.onclick = (e) => { e.stopPropagation(); doAct(ans.action, b); };
+          row.querySelector('.it-ask-a').append(b);
+        }
+        box.append(row);
+      }
+    }
+    if (notice && (item.actions || []).some((a) => a.type)) {
+      // Los que eligió la IA (o los de reserva), en orden: el primero es el principal; se ven 3 y el resto en «Más».
+      // «Descartar» y «Ver por qué» siempre a la vista.
+      const list = item.actions.filter((a) => !a.reply);
+      const rest = list.filter((a) => a.id !== 'dismiss');
+      const shown = rest.slice(0, 3), extra = rest.slice(3);
+      shown.forEach((a, n) => {
+        if (n === 0 && a.primary) {
+          const b = el('<button class="btn primary" type="button"></button>');
+          b.textContent = a.label; b.title = actLabel(a); b.setAttribute('aria-label', a.label);
+          b.onclick = () => doAct(a, b);
+          acts.append(b);
+        } else { const b = labelBtn(a.icon || ACT_ICON[a.id] || 'arrow', a.label, () => doAct(a, b), 'soft'); b.title = actLabel(a); acts.append(b); }
+      });
+      if (extra.length) {
+        const more = el('<div class="it-more" role="group" hidden></div>');
+        more.setAttribute('aria-label', 'Más acciones');
+        for (const a of extra) { const b = labelBtn(a.icon || ACT_ICON[a.id] || 'arrow', a.label, () => doAct(a, b), 'soft'); b.title = actLabel(a); more.append(b); }
+        const mb = labelBtn('more', 'Más', () => {
+          more.hidden = !more.hidden;
+          mb.setAttribute('aria-expanded', String(!more.hidden));
+          resized();
+        }, 'soft');
+        mb.setAttribute('aria-expanded', 'false');
+        acts.append(mb);
+        moreRow = more;
+      }
+      for (const a of list.filter((x) => x.id === 'dismiss')) { const b = labelBtn('x', a.label, () => run(a, null, b), 'ghost'); acts.append(b); }
+    }
     let first = true;
-    for (const a of item.actions || []) {
+    for (const a of notice && (item.actions || []).some((x) => x.type) ? [] : item.actions || []) {
       if (a.reply) continue;
       const main = a.primary && first;
       if (a.primary) first = false;
@@ -626,6 +748,7 @@
     else if (compact && opts.open) acts.append(iconBtn('eye', 'Ver el detalle', () => opts.open()));
     if (acts.childNodes.length) foot.append(acts);
     if (foot.childNodes.length) box.append(foot);
+    if (moreRow) box.append(moreRow);
     box.append(err);
     return box;
   }

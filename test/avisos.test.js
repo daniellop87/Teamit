@@ -133,8 +133,9 @@ test('el aviso trae su «por qué» en la lista, en el detalle y en la bandeja (
   const box = buildInbox(db, user, makeAccess(db, user));
   const card = box.items.find((x) => x.id === id);
   assert.equal(card.why, it.why);
+  // Sin acciones de la IA, las de reserva: abrir el original, asignar, posponer, atendido y descartar.
   assert.deepEqual(card.actions.map((a) => [a.id, a.label]), [
-    ['accept', 'Marcar como atendido'], ['assign', 'Asignar a una persona'], ['snooze', 'Posponer 1 h'], ['dismiss', 'Descartar'],
+    ['open', 'Abrir el correo'], ['assign', 'Asignar a una persona'], ['snooze', 'Posponer 1 h'], ['accept', 'Marcar como atendido'], ['dismiss', 'Descartar'],
   ]);
   assert.equal(card.actions[1].path, `#/bandeja/aviso/${id}/asignar`);
   // Con tareas para un solo agente, el botón dice a cuál.

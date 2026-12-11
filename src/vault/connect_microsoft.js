@@ -83,6 +83,8 @@ export function consentLinks({ tenantId, appId, env = process.env }) {
 }
 
 const odataString = (s) => `'${String(s).replace(/'/g, "''")}'`;
+/** Permisos de inicio de sesión (OpenID): no hace falta que Graph los liste para pedirlos. */
+const OIDC_SCOPES = new Set(['openid', 'profile', 'offline_access', 'email']);
 const unique = (list) => [...new Set(list)];
 
 /**
@@ -123,6 +125,34 @@ export function microsoftDriver({ fetch, env = process.env, sleep = (ms) => new 
     }
   }
 
+  /**
+   * La entidad de servicio de Microsoft Graph y sus permisos delegados (valor → id). Se prueba primero la clave
+   * alternativa y, si no trae la lista, con $filter (con y sin $select): algunos inquilinos no la devuelven de una forma.
+   */
+  async function graphScopes(token) {
+    const filter = encodeURIComponent(`appId eq ${odataString(GRAPH_APP_ID)}`);
+    const tries = [
+      `/servicePrincipals(appId='${GRAPH_APP_ID}')?$select=id,appId,oauth2PermissionScopes`,
+      `/servicePrincipals?$filter=${filter}&$select=id,appId,oauth2PermissionScopes`,
+      `/servicePrincipals?$filter=${filter}`,
+    ];
+    let graphSp = null;
+    for (const path of tries) {
+      let data;
+      try { data = await graph(token, 'GET', path); } catch (e) {
+        if (e instanceof GraphError && (e.status === 400 || e.status === 404)) continue;
+        throw e;
+      }
+      const one = Array.isArray(data?.value) ? data.value[0] : data;
+      if (!one?.id) continue;
+      graphSp ??= one;
+      const list = (one.oauth2PermissionScopes ?? []).filter((s) => s?.value && s?.id);
+      if (list.length) return { graphSp: one, byValue: new Map(list.map((s) => [s.value, s.id])) };
+    }
+    if (!graphSp) throw new GraphError('No se encuentra Microsoft Graph en esta organización. Prueba otra vez o usa «Opciones avanzadas».', { code: 'no_graph_sp' });
+    return { graphSp, byValue: new Map() };
+  }
+
   return {
     id: 'microsoft',
 
@@ -137,10 +167,12 @@ export function microsoftDriver({ fetch, env = process.env, sleep = (ms) => new 
       const displayName = `Teamit – ${orgName}`.slice(0, 120);
 
       // Los ids de los permisos delegados salen de la propia Graph del inquilino: no se escriben a mano.
-      const graphSp = await graph(token, 'GET', `/servicePrincipals(appId='${GRAPH_APP_ID}')?$select=id,appId,oauth2PermissionScopes`);
-      const byValue = new Map((graphSp.oauth2PermissionScopes ?? []).map((s) => [s.value, s.id]));
-      const missing = scopes.filter((s) => !byValue.has(s));
-      if (missing.length) throw new GraphError(`Microsoft Graph no ofrece en este inquilino el permiso ${missing.join(', ')}.`, { code: 'unknown_scope' });
+      // Hay inquilinos en los que Graph devuelve la entidad sin la lista de permisos: entonces se pide de otra forma y,
+      // si sigue vacía, la aplicación se crea con los ids que se conozcan y el consentimiento (que va por nombre) da todos.
+      const { graphSp, byValue } = await graphScopes(token);
+      const wanted = scopes.filter((s) => byValue.has(s));
+      const unresolved = scopes.filter((s) => !byValue.has(s) && !OIDC_SCOPES.has(s));
+      if (byValue.size && unresolved.length) throw new GraphError(`Microsoft Graph no ofrece en este inquilino el permiso ${unresolved.join(', ')}.`, { code: 'unknown_scope' });
 
       const select = '$select=id,appId,displayName,signInAudience,tags,requiredResourceAccess,publicClient';
       let found = (await graph(token, 'GET', `/applications?$filter=${encodeURIComponent(`tags/any(t:t eq '${TEAMIT_TAG}')`)}&${select}`)).value ?? [];
@@ -153,8 +185,8 @@ export function microsoftDriver({ fetch, env = process.env, sleep = (ms) => new 
       const signInAudience = audience === 'multi' ? 'AzureADMultipleOrgs' : 'AzureADMyOrg';
       const others = (app?.requiredResourceAccess ?? []).filter((r) => r.resourceAppId !== GRAPH_APP_ID);
       const prevGraph = (app?.requiredResourceAccess ?? []).find((r) => r.resourceAppId === GRAPH_APP_ID)?.resourceAccess ?? [];
-      const wanted = scopes.map((s) => ({ id: byValue.get(s), type: 'Scope' }));
-      const merged = [...prevGraph, ...wanted.filter((w) => !prevGraph.some((p) => p.id === w.id && p.type === w.type))];
+      const access = wanted.map((s) => ({ id: byValue.get(s), type: 'Scope' }));
+      const merged = [...prevGraph, ...access.filter((w) => !prevGraph.some((p) => p.id === w.id && p.type === w.type))];
       const requiredResourceAccess = [...others, { resourceAppId: GRAPH_APP_ID, resourceAccess: merged }];
       const redirectUris = unique([...(app?.publicClient?.redirectUris ?? []), NATIVE_REDIRECT]);
 
@@ -177,6 +209,8 @@ export function microsoftDriver({ fetch, env = process.env, sleep = (ms) => new 
       return {
         tenant_id: tenantId, org: orgName, app_name: app.displayName ?? displayName, app_id: app.appId, app_object_id: app.id,
         sp_id: sp.id, graph_sp_id: graphSp.id, audience, reused,
+        // Permisos que Graph no listó (inquilinos que no devuelven la lista): van solo por consentimiento, por nombre.
+        ...(byValue.size ? {} : { scopes_by_name_only: scopes.filter((s) => !OIDC_SCOPES.has(s)) }),
       };
     },
 
