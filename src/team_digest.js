@@ -18,10 +18,11 @@ const shortDate = (t) => { const d = new Date(t); return `${d.getDate()}/${d.get
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const titles = (list, n) => list.slice(0, n).map((i) => `«${i.title.length > 60 ? i.title.slice(0, 59) + '…' : i.title}»`).join(', ') + (list.length > n ? ` y ${list.length - n} más` : '');
 
-/** La persona de un aviso del equipo: su responsable; si no lo tiene, «Sin asignar» o «Todo el equipo». */
+/** La persona de un aviso del equipo: su responsable; si no lo tiene, «En copia» (correos), «Sin asignar» o «Todo el equipo». */
 export function personOf(brief) {
   const b = brief && typeof brief === 'object' ? brief : {};
   if (typeof b.owner === 'string' && b.owner.trim()) return b.owner.trim().slice(0, 60);
+  if (b.to_me === false) return 'En copia';
   return b.owner_kind === 'none' ? 'Sin asignar' : 'Todo el equipo';
 }
 

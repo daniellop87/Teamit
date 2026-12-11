@@ -49,5 +49,5 @@ export function handPlan(db, user, items, now = Date.now()) {
     i.pop = up.has(i.key);
     i.pierce = pierces(i, now);
   }
-  return { pop: [...up], waiting: fresh.length - pop.length, next_at: pop.length ? now + POPUP_GAP_MS : s.last_popup_at ? s.last_popup_at + POPUP_GAP_MS : null };
+  return { pop: [...up], waiting: first ? 0 : fresh.length - pop.length, next_at: pop.length ? now + POPUP_GAP_MS : s.last_popup_at ? s.last_popup_at + POPUP_GAP_MS : null };
 }
