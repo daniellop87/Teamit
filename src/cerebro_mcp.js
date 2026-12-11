@@ -207,7 +207,7 @@ async function callTool(db, name, a, who) {
         return { tipo: c.type, familia: c.family, titulo: c.title, descripcion: c.desc, props: c.props, obligatorias: c.req || [], ejemplos: c.examples || [], datos: c.bind ? 'admite data: { provider, params }' : 'no' };
       }
       const comps = Object.values(V.COMPONENTS).filter((c) => !a.familia || c.family === a.familia).map((c) => ({ tipo: c.type, familia: c.family, titulo: c.title, descripcion: c.desc }));
-      const acciones = Object.entries(V.ACTIONS).map(([id, d]) => ({ id, titulo: d.title, escribe: !!d.writes, confirma: !!d.confirm, permiso: d.permission }));
+      const acciones = Object.entries(V.ACTIONS).map(([id, d]) => ({ id, titulo: d.label, descripcion: d.desc, escribe: !!d.writes, confirmacion: d.confirm || null, permiso: d.permission }));
       const proveedores = Object.entries(providerDefs()).map(([id, d]) => ({ id, descripcion: d.desc, params: Object.keys(d.params), permiso: d.permission }));
       return { resumen: catalogSummary(), piezas: comps, acciones, proveedores, iconos: Object.keys(V.ICONS), ilustraciones: Object.keys(V.ILLUSTRATIONS) };
     }

@@ -22,7 +22,11 @@ export async function vistasApi({ db, runtime, req, res, user, parts, h, env = p
   const send = (status, body) => { h.send(res, status, body); return true; };
   const ctx = vistaCtxFor(db, user);
   try {
-    if (kind === 'manifest' && !id && req.method === 'GET') return send(200, { ...V.manifest(ctx), summary: catalogSummary(), max_usd: VISTA_MAX_USD, per_day: VISTA_PER_DAY });
+    if (kind === 'manifest' && !id && req.method === 'GET') {
+      // ctx: lo que necesita la pantalla para validar igual que aquí (hosts, si es administradora y sus proveedores).
+      const providers = Object.fromEntries(Object.entries(ctx.providers || {}).filter(([, p]) => p.permission !== 'admin' || ctx.isAdmin));
+      return send(200, { ...V.manifest(ctx), summary: catalogSummary(), max_usd: VISTA_MAX_USD, per_day: VISTA_PER_DAY, ctx: { hosts: ctx.hosts, isAdmin: ctx.isAdmin, providers } });
+    }
     if (kind === 'validate' && !id && req.method === 'POST') {
       const body = await h.readJson(req);
       return send(200, V.validateVista(body?.spec, ctx));
