@@ -359,6 +359,9 @@ test('API y MCP: solo administradores; herramientas nuevas con bloqueos, validac
   assert.equal(sv.status, 200);
   assert.equal(sv.data.settings.model, 'sonnet');
   await root.call('PUT', '/api/cerebro/settings/chat', {});
+  const fullTicket = await root.call('GET', `/api/cerebro/map/${encodeURIComponent('agente:sysadmin')}/full`);
+  assert.equal(fullTicket.status, 200, 'las entradas con «:» llegan codificadas y se decodifican');
+  assert.ok(fullTicket.data.system_segments.some((s) => s.kind === 'instrucciones'));
 
   const token = createMcpToken(db, { user: 'root', author: 'root' });
   const mcp = async (name, args) => {

@@ -9,7 +9,7 @@
 // (prompt_id «skill.<id>», el texto es el JSON de los tres campos).
 import { randomUUID } from 'node:crypto';
 import { PromptError, getPrompt } from './prompts.js';
-import { auditCerebro, recordVersion, versionById, versionsOf } from './prompt_store.js';
+import { activeVersionId, auditCerebro, draftOf, recordVersion, versionById, versionsOf } from './prompt_store.js';
 
 export const SKILL_MAX_BODY = 20_000;
 export const SKILL_MAX_PER_AGENT = 30;
@@ -53,7 +53,9 @@ export function getSkillDoc(db, id) {
 export function skillDetail(db, id) {
   const s = getSkillDoc(db, id);
   const history = versionsOf(db, vid(id)).map((v) => { let doc = {}; try { doc = JSON.parse(v.text); } catch { /* versión ilegible */ } return { ...v, doc }; });
-  return { ...s, agents: agentsOf(db, id), history };
+  let reads = 0;
+  try { reads = Number(db.prepare('SELECT COUNT(*) AS n FROM skill_reads WHERE skill_id = ? AND found = 1').get(s.id).n); } catch { /* sin migrar */ }
+  return { ...s, agents: agentsOf(db, id), history, draft: draftOf(db, vid(id)), active_version: activeVersionId(db, vid(id)), reads };
 }
 
 export function createSkillDoc(db, input, who) {

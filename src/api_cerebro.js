@@ -46,7 +46,9 @@ export function mcpConnectInfo(db, port) {
 }
 
 export async function cerebroApi({ db, runtime, req, res, user, parts, env = process.env, h }) {
-  const [resource, what, id, sub, extra] = parts;
+  // Las rutas llegan sin decodificar: las entradas del mapa llevan «:» (agente:sysadmin) y la UI las codifica.
+  const dec = (s) => { try { return s == null ? s : decodeURIComponent(s); } catch { return s; } };
+  const [resource, what, id, sub, extra] = parts.map(dec);
   if (resource !== 'cerebro') return false;
   if (user?.role !== 'admin') throw new h.HttpError(403, 'Solo para administradores');
   const send = (status, body) => { h.send(res, status, body); return true; };
