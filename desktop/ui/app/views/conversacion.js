@@ -85,12 +85,138 @@
         speakBtn.style.opacity = on ? '' : '.55';
       }
       paintSpeak();
-      if (V) V.config().then((c) => { speakBtn.hidden = !c.tts_on; }).catch(() => {});
+      /* ---------- «Modo conversación»: hablar con el IT Manager sin teclado ---------- */
+      // Escucha (tu turno acaba al callarte), lo pasa a texto (ElevenLabs o Groq), se lo envía, dice la respuesta con
+      // ElevenLabs y vuelve a escuchar. Si hablas mientras habla, se calla y te escucha. Nunca confirma nada por voz: lo que
+      // haya que aprobar se aprueba aquí, con un clic.
+      const CM = { on: false, phase: 'off', paused: false, muted: false, note: '', run: 0, cfg: null, waiter: null, waitFor: null, resume: null };
+      const convBtn = h('button', { class: 'voice-btn cv-mic cv-conv', type: 'button', hidden: true, title: 'Modo conversación: hablas y el IT Manager te contesta en voz alta (Alt+C)', 'aria-label': 'Modo conversación',
+        onclick: () => (CM.on ? convExit() : convEnter()) }, icon('wave', 15, 2));
+      const convLevel = TM.levelBar ? TM.levelBar(96) : { el: h('span'), set() {} };
+      const convDot = h('span', { class: 'cv-vb-dot' });
+      const convLabel = h('b', { class: 'cv-vb-label' });
+      const convNote = h('span', { class: 'cv-vb-note' });
+      const vbBtn = (onclick) => h('button', { class: 'cv-vb-btn', type: 'button', onclick });
+      const convPause = vbBtn(() => convPauseToggle());
+      const convMute = vbBtn(() => convMuteToggle());
+      const convOut = vbBtn(() => convExit());
+      convOut.title = 'Salir del modo conversación (Alt+X)';
+      convOut.append(icon('x', 13, 2.2), h('span', null, 'Salir'));
+      const voiceBar = h('div', { class: 'cv-voicebar', hidden: true, role: 'status', 'aria-live': 'polite' },
+        convDot, h('div', { class: 'cv-vb-text' }, convLabel, convNote), convLevel.el, h('div', { class: 'cv-vb-tools' }, convPause, convMute, convOut));
+      const PHASES = {
+        starting: ['Preparando el micrófono', ''],
+        listening: ['Escuchando', () => 'Habla cuando quieras: cuando te calles ' + ((CM.cfg && CM.cfg.conv_silence_ms) || 1200) / 1000 + ' s, se lo paso al IT Manager.'],
+        thinking: ['Pensando', 'El IT Manager está respondiendo.'],
+        speaking: ['Hablando', 'Si hablas, me callo y te escucho.'],
+        paused: ['En pausa', 'Pulsa Reanudar (Alt+P) para seguir.'],
+      };
+      function paintConv() {
+        voiceBar.hidden = !CM.on;
+        convBtn.classList.toggle('on', CM.on);
+        convBtn.setAttribute('aria-pressed', CM.on ? 'true' : 'false');
+        if (!CM.on) return;
+        voiceBar.dataset.phase = CM.phase;
+        const [label, note] = PHASES[CM.phase] || ['', ''];
+        convLabel.textContent = label;
+        convNote.textContent = CM.note || (typeof note === 'function' ? note() : note);
+        convLevel.el.style.visibility = CM.phase === 'listening' ? '' : 'hidden';
+        convPause.replaceChildren(icon(CM.paused ? 'play' : 'pause', 13, 2.2), h('span', null, CM.paused ? 'Reanudar' : 'Pausar'));
+        convPause.title = (CM.paused ? 'Seguir hablando' : 'Pausar: dejo de escuchar y de hablar') + ' (Alt+P)';
+        const speakable = !!(CM.cfg && CM.cfg.conv_speak_on);
+        convMute.replaceChildren(icon(CM.muted ? 'mute' : 'volume', 13, 2.2), h('span', null, CM.muted ? 'Solo texto' : 'Con voz'));
+        convMute.title = !speakable ? 'Sin voz de ElevenLabs configurada: las respuestas solo se ven' : (CM.muted ? 'Las respuestas solo se ven: pulsa para que vuelva a hablar' : 'Las respuestas se dicen en voz alta: pulsa para silenciarlas') + ' (Alt+M)';
+        convMute.disabled = !speakable;
+        paintComposer();
+      }
+      const setPhase = (p) => { if (CM.phase !== p) { CM.phase = p; paintConv(); } };
+      const convLive = (run) => CM.on && CM.run === run && alive && shell.isConnected;
+      async function convEnter() {
+        if (!V) return;
+        const c = await V.config(true);
+        if (!c.conv_on) { TM.toast('El «Modo conversación» no está disponible: hace falta una clave de ElevenLabs o de Groq para transcribir (Entorno > Voz).', { kind: 'bad', ms: 8000 }); return; }
+        if (V.engineOf(c) !== 'teamit') { TM.toast('Esta ventana no puede grabar audio.', { kind: 'bad' }); return; }
+        CM.cfg = c; CM.on = true; CM.paused = false; CM.muted = !c.conv_speak_on; CM.phase = 'starting';
+        CM.note = c.conv_speak_on ? '' : 'Sin voz de ElevenLabs elegida: te contesto solo por escrito.';
+        const run = ++CM.run;
+        if (V.speaking()) V.silence();
+        paintConv();
+        convLoop(run);
+      }
+      function convExit() {
+        if (!CM.on) return;
+        CM.on = false; CM.run++; CM.phase = 'off'; CM.note = '';
+        if (V) { V.cancel(); V.hush(); }
+        convSettle(null);
+        if (CM.resume) { CM.resume(); CM.resume = null; }
+        paintConv(); paintComposer();
+      }
+      function convPauseToggle() {
+        if (!CM.on) return;
+        CM.paused = !CM.paused; CM.note = '';
+        if (CM.paused) { V.cancel(); V.hush(); if (CM.phase !== 'thinking') setPhase('paused'); }
+        else if (CM.resume) { CM.resume(); CM.resume = null; }
+        paintConv();
+      }
+      function convMuteToggle() {
+        if (!CM.on || !(CM.cfg && CM.cfg.conv_speak_on)) return;
+        CM.muted = !CM.muted;
+        if (CM.muted) V.hush();
+        paintConv();
+      }
+      function convSettle(answer) { const r = CM.waiter; CM.waiter = null; CM.waitFor = null; if (r) r(answer); }
+      // La respuesta a lo último que dijiste, en cuanto termina (applyData la ve llegar).
+      function convAnswer() {
+        const w = CM.waitFor;
+        if (!w || !S.conv || w.conv !== S.conv.id || S.conv.status === 'thinking') return;
+        const after = S.messages.slice(w.from);
+        const lastUser = after.map((m) => m.role).lastIndexOf('user');
+        if (lastUser < 0) return;
+        const answer = after.slice(lastUser + 1).reverse().find((m) => m.role === 'assistant');
+        if (answer) convSettle(answer);
+      }
+      const convSend = (text) => new Promise((resolve) => { CM.waiter = resolve; send(text, { voice: true }); });
+      async function convLoop(run) {
+        while (convLive(run)) {
+          if (CM.paused) { setPhase('paused'); await new Promise((r) => { CM.resume = r; }); continue; }
+          // Si el IT Manager todavía responde a otra cosa, se espera a que acabe.
+          if (thinking() || S.busy || S.loadingConv) { setPhase('thinking'); await new Promise((r) => setTimeout(r, 400)); continue; }
+          setPhase('listening');
+          const r = await V.listen({ onLevel: convLevel.set, silenceMs: CM.cfg.conv_silence_ms, waitMs: 20000 });
+          convLevel.set(0);
+          if (!convLive(run) || CM.paused || r.cancelled) continue;
+          if (!r.text) {
+            if (r.silent) { CM.paused = true; CM.note = 'No te oigo: lo dejo en pausa. Pulsa Reanudar cuando quieras.'; paintConv(); continue; }
+            if (/entendido/i.test(r.error || '')) { CM.note = r.error; paintConv(); continue; }
+            TM.toast(r.error || 'No he podido escucharte', { kind: 'bad', ms: 9000 });
+            convExit();
+            break;
+          }
+          CM.note = r.fallback && r.provider_label ? 'Transcrito con ' + r.provider_label + (r.fallback_from_label ? ' porque ' + r.fallback_from_label + ' ha fallado.' : '.') : '';
+          setPhase('thinking');
+          const answer = await convSend(r.text);
+          if (!convLive(run)) break;
+          CM.note = '';
+          if (!answer) { CM.paused = true; CM.note = 'No se ha podido enviar: lo dejo en pausa.'; paintConv(); continue; }
+          if (CM.muted || CM.paused || !CM.cfg.conv_speak_on) continue;
+          let say = answer.is_error ? 'No he podido responder. Te lo dejo en pantalla.' : (answer.spoken || V.spokenOf(answer.body, CM.cfg.conv_max_chars));
+          // Lo que propone hay que aprobarlo aquí: la voz nunca lo confirma.
+          const pending = S.actions.some((a) => a.message_id === answer.id && a.status === 'proposed');
+          if (pending && !/confirm\w* en (la )?pantalla/i.test(say)) say += ' Necesito que lo confirmes en pantalla.';
+          if (!say) continue;
+          setPhase('speaking');
+          const res = await V.say(say, { bargeIn: true });
+          if (res === 'cap') { CM.muted = true; CM.note = 'Has llegado al tope diario de voz: sigo por escrito hasta mañana.'; paintConv(); }
+          else if (res === 'error') { CM.note = 'No he podido hablar: ' + (V.lastSayError() || 'error de ElevenLabs') + '. Sigo escuchando.'; paintConv(); }
+        }
+      }
+      if (V) V.config().then((c) => { speakBtn.hidden = !c.tts_on; convBtn.hidden = !(c.conv_on && V.engineOf(c) === 'teamit'); }).catch(() => {});
       const counter = h('span', { class: 'cv-count' });
       const hint = h('div', { class: 'cv-hint' });
       const composer = h('div', { class: 'cv-composer' },
         queueBox,
-        h('div', { class: 'cv-box' }, input, h('div', { class: 'cv-box-tools' }, counter, speakBtn, micBtn, stopBtn, sendBtn)),
+        voiceBar,
+        h('div', { class: 'cv-box' }, input, h('div', { class: 'cv-box-tools' }, counter, speakBtn, convBtn, micBtn, stopBtn, sendBtn)),
         hint);
       const shell = h('div', { class: 'conv' }, side, h('section', { class: 'cv-main' }, headBox, bannerBox, thread, composer));
 
@@ -122,7 +248,8 @@
         stopBtn.disabled = S.live.activity === 'Parando…';
         counter.textContent = len > MAX * 0.8 ? len + ' / ' + MAX : '';
         counter.classList.toggle('over', len >= MAX);
-        const h1 = busyNow ? 'Puedes seguir escribiendo: lo que envíes espera en la cola. Esc o «Parar» corta la respuesta.' : 'Intro para enviar · Mayús + Intro para una línea nueva. El IT Manager propone y tú decides: no se crea nada hasta que lo apruebas.';
+        const h1 = CM.on ? 'Modo conversación: hablas y te contesto en voz alta. Alt+P pausa, Alt+M solo texto, Alt+X sale. Lo que haya que aprobar se aprueba aquí, con un clic: la voz no confirma nada.'
+          : busyNow ? 'Puedes seguir escribiendo: lo que envíes espera en la cola. Esc o «Parar» corta la respuesta.' : 'Intro para enviar · Mayús + Intro para una línea nueva. El IT Manager propone y tú decides: no se crea nada hasta que lo apruebas.';
         if (hint.textContent !== h1) hint.textContent = h1;
       }
       function restoreDraft() {
@@ -429,6 +556,7 @@
         if (d.live) S.live = { seq: Math.max(S.live.seq, d.live.seq || 0), text: d.live.text || '', activity: d.live.activity || '', turn_id: d.live.turn_id || null };
         paintHead(); paintThread(); paintComposer(); paintQueue();
         speakAnswer();
+        convAnswer();
         followLive();
         let changed = listActive !== S.conv.id;
         const i = S.list.findIndex((c) => c.id === S.conv.id);
@@ -447,6 +575,7 @@
       }
 
       async function openConversation(id, o = {}) {
+        if (CM.on && (!S.conv || S.conv.id !== id)) convExit();
         const my = ++S.seq;
         S.loadingConv = true;
         inner.replaceChildren(ui.loading('Abriendo la conversación…'));
@@ -473,6 +602,7 @@
       }
 
       function newChat(focus) {
+        if (CM.on && S.conv) convExit();
         S.seq++; S.loadingConv = false;
         S.conv = null; S.messages = []; S.actions = []; S.tool_calls = []; S.sig = ''; S.markers = []; S.ctxv = null;
         S.queue = []; S.queuePaused = false; S.live = { seq: 0, text: '', activity: '', turn_id: null }; paintQueue();
@@ -498,9 +628,9 @@
       /* ---------- enviar ---------- */
       // Lo que se envía mientras el anterior aún va de camino espera aquí y sale justo detrás (el servidor lo encola si toca).
       const backlog = [];
-      async function send(raw) {
+      async function send(raw, o = {}) {
         const text = String(raw || '').trim();
-        if (!text || S.loadingConv) return;
+        if (!text || S.loadingConv) { if (o.voice) convSettle(null); return; }
         // «/compact», «/clear»…: se ejecutan aquí, no se envían al IT Manager.
         const cmd = text.startsWith('/') ? parseCommand(text) : null;
         if (cmd) {
@@ -511,6 +641,7 @@
           return;
         }
         if (text.length > MAX) { TM.toast('El mensaje es demasiado largo (máximo ' + MAX + ' caracteres)', { kind: 'bad' }); return; }
+        if (S.busy && o.voice) { convSettle(null); return; }
         if (S.busy) {
           backlog.push(text);
           input.value = ''; drafts.delete(draftKey()); autogrow(); paintComposer();
@@ -533,7 +664,8 @@
             setHash(S.conv.id);
             S.list = [{ id: S.conv.id, title: S.conv.title, project_id: S.conv.project_id, status: 'thinking', created_at: S.conv.created_at, updated_at: Date.now() }, ...S.list];
           }
-          if (byVoice) S.speakFor = { conv: S.conv.id, from: S.messages.length };
+          if (byVoice && !o.voice) S.speakFor = { conv: S.conv.id, from: S.messages.length };
+          if (o.voice) CM.waitFor = { conv: S.conv.id, from: S.messages.length };
           // Si está respondiendo, el mensaje va a la cola (lo decide el servidor): no se pinta como enviado.
           const toQueue = thinking() || S.queue.length > 0;
           if (!toQueue) {
@@ -543,13 +675,14 @@
           }
           input.value = ''; drafts.delete(S.conv.id); autogrow();
           paintHead(); paintThread(false, !toQueue); paintComposer();
-          const d = await api('chat/' + encodeURIComponent(S.conv.id) + '/messages', { method: 'POST', body: { body: text } });
+          const d = await api('chat/' + encodeURIComponent(S.conv.id) + '/messages', { method: 'POST', body: o.voice ? { body: text, voice: true } : { body: text } });
           if (my !== S.seq || !alive) return;
           S.fails = 0;
           applyData(d);
           if (!toQueue) loadList().then(() => alive && paintList());
         } catch (e) {
           TM.toast(e.message, { kind: 'bad' });
+          if (o.voice) convSettle(null);
           const rest = backlog.splice(0);
           if (my !== S.seq || !alive) return;
           if (!input.value) { input.value = [text, ...rest].join('\n\n'); if (S.conv) drafts.set(S.conv.id, input.value); autogrow(); }
@@ -649,6 +782,17 @@
         stopReply();
       };
       document.addEventListener('keydown', onKey);
+      // Modo conversación: Alt+C entra o sale, Alt+P pausa, Alt+M solo texto, Alt+X sale.
+      const onConvKey = (e) => {
+        if (!e.altKey || e.ctrlKey || e.metaKey || !alive || !shell.isConnected) return;
+        if (document.querySelector('.modal-wrap, .palette')) return;
+        const k = e.key.toLowerCase();
+        if (k === 'c' && !convBtn.hidden) { e.preventDefault(); if (CM.on) convExit(); else convEnter(); }
+        else if (CM.on && k === 'p') { e.preventDefault(); convPauseToggle(); }
+        else if (CM.on && k === 'm') { e.preventDefault(); convMuteToggle(); }
+        else if (CM.on && k === 'x') { e.preventDefault(); convExit(); }
+      };
+      document.addEventListener('keydown', onConvKey);
 
       function retryLast() {
         const last = [...S.messages].reverse().find((m) => m.role === 'user');
@@ -1021,7 +1165,7 @@
       const asked = sessionStorage.getItem('teamit.ask');
       if (asked) sessionStorage.removeItem('teamit.ask');
       await loadList();
-      if (!alive) return () => { document.removeEventListener('keydown', onKey); };
+      if (!alive) return () => { convExit(); document.removeEventListener('keydown', onKey); document.removeEventListener('keydown', onConvKey); };
       paintList();
       if (asked && asked.trim()) {
         newChat(false);
@@ -1033,7 +1177,7 @@
         if (id && (param || S.list.some((c) => c.id === id))) await openConversation(id, { quiet: !param });
         else newChat(true);
       }
-      return () => { alive = false; document.removeEventListener('keydown', onKey); };
+      return () => { alive = false; convExit(); document.removeEventListener('keydown', onKey); document.removeEventListener('keydown', onConvKey); };
     },
   });
 })();
