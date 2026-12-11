@@ -70,6 +70,10 @@ export const CONDITIONAL_BLOCKS = {
   'aprendizaje.duda.chat.formato': 'Solo al empezar una conversación con una duda pendiente que tenga que ver con lo que pregunta.',
   'chat.voz': 'Solo cuando la persona habla con el IT Manager en «Modo conversación».',
   'chat.voz.seguridad': 'Solo cuando la persona habla con el IT Manager en «Modo conversación».',
+  'pendientes.intro': '«Te esperan en Gestión»: al preparar la propuesta de cada cosa que espera a un administrador en Gestión.',
+  'pendientes.datos': '«Te esperan en Gestión»: al preparar la propuesta de cada cosa que espera a un administrador en Gestión.',
+  'pendientes.formato': '«Te esperan en Gestión»: al preparar la propuesta de cada cosa que espera a un administrador en Gestión.',
+  'pendientes.chat': 'Solo si a la persona le espera algo en Gestión y pregunta por ello.',
 };
 
 /* ================================================================ en el proceso aparte */

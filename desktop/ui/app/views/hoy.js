@@ -33,7 +33,7 @@ TM.view('hoy', {
     const items = (box.items || []);
     const meetings = items.filter((i) => i.kind === 'meeting');
     const waiting = items.filter((i) => i.kind !== 'meeting' && i.severity !== 'info' && !i.quiet);
-    const review = items.filter((i) => i.kind !== 'meeting' && i.severity === 'info');
+    const review = items.filter((i) => i.kind !== 'meeting' && i.kind !== 'gestion' && i.severity === 'info');
 
     const waitCol = h('div', { class: 'ix ix-grid' });
     if (!waiting.length) waitCol.append(ui.card({ body: ui.empty('Nada te espera', 'Cuando el equipo necesite algo de ti, aparecerá aquí y te levantará la mano.', { icon: 'check' }) }));
@@ -89,7 +89,7 @@ TM.view('hoy', {
       dayPanel ? h('div', { class: 'today-panel' }, TM.panel.box({ panel: dayPanel, source: 'agente', title: 'Panel del día' })) : null,
       // Equipo ahora: la carga del equipo en Gestión (pieza propia, se refresca sola; ver app/teamload.js).
       TM.teamLoad ? TM.teamLoad.widget() : null,
-      h('div', { class: 'today' }, h('div', null, ui.section('Te espera', waiting.length ? ui.btn('Bandeja', { small: true, ghost: true, icon: 'inbox', onclick: () => TM.go('bandeja') }) : null), waitCol), h('div', null, ui.section('El equipo'), right)),
+      h('div', { class: 'today' }, h('div', null, ui.section('Te espera', h('div', { class: 'row', style: 'gap:6px' }, c.gestion ? ui.btn('Gestión · ' + c.gestion, { small: true, ghost: true, icon: 'ticket', title: 'Te esperan en Gestión', onclick: () => TM.go('te-esperan') }) : null, waiting.length ? ui.btn('Bandeja', { small: true, ghost: true, icon: 'inbox', onclick: () => TM.go('bandeja') }) : null)), waitCol), h('div', null, ui.section('El equipo'), right)),
     );
     ctx.onChange(() => TM.refresh());
     ctx.poll(() => { if (!document.querySelector('.item input:focus')) TM.refresh(); }, 60000);

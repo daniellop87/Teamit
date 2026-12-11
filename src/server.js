@@ -21,6 +21,7 @@ import { timeApi } from './api_time.js';
 import { setTimeDeps } from './timeassist.js';
 import { peopleApi } from './api_people.js';
 import { teamApi } from './api_team.js';
+import { pendientesApi } from './api_pendientes.js';
 import { remindersApi } from './api_reminders.js';
 import { userPrefsApi } from './api_userprefs.js';
 import { aprendizajeApi } from './api_aprendizaje.js';
@@ -378,6 +379,8 @@ export function createApp({
       if (await peopleApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, caller: timeCaller })) return undefined;
       // Carga del equipo en Gestión (Personas y Hoy): el resumen lo ve cualquiera; el detalle, como la ficha de la persona.
       if (await teamApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, caller: timeCaller })) return undefined;
+      // «Te esperan en Gestión»: lo que espera a cada administrador en Gestión, con la propuesta del equipo. Solo lo suyo.
+      if (await pendientesApi({ db, runtime, vault, req, res, url, user, parts, env: process.env, h: helpers, access, caller: timeCaller })) return undefined;
       // Recordatorios: solo los de quien pregunta.
       if (await remindersApi({ db, runtime, vault, req, res, url, user, parts, h: helpers, tools: reminderTools })) return undefined;
       // Lo que sé de ti: solo las preferencias de quien pregunta.
