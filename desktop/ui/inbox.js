@@ -58,6 +58,8 @@
     if (action.method === 'OPEN') { await inv('open_url', { url: action.path }); return; }
     // Ir a una pantalla de Teamit (p. ej. crear la credencial que pide un agente): dentro de la app, o abriendo Teamit.
     if (action.method === 'GO') {
+      // Dentro de la aplicación, la pantalla puede atenderlo en el sitio (p. ej. «Asignar a una persona» abre su ventana).
+      if (inApp() && typeof window.TM.handleGo === 'function' && window.TM.handleGo(action.path, item) === true) return;
       const hash = '#' + String(action.path).replace(/^#?\/?/, '/');
       if (inApp()) location.hash = hash; else await inv('open_teamit', { path: '/' + hash });
       return;
@@ -70,7 +72,7 @@
 
   const DONE = {
     answer: 'Respuesta enviada', approve: 'Aprobado', reject: 'Rechazado', apply: 'Hecho', dismiss: 'Descartado',
-    redirect: 'Se lo he pasado: lo vuelve a estudiar', accept: 'Encargado al equipo', grant: 'Acceso concedido', snooze: 'Vuelve en 1 hora', done: 'Dado por bueno', redo: 'Vuelve a la cola', retry: 'Reintentando', open: 'Abierto', complete: 'Hecho', postpone: 'Pospuesto',
+    redirect: 'Se lo he pasado: lo vuelve a estudiar', accept: 'Hecho', assign: 'Asignado', grant: 'Acceso concedido', snooze: 'Vuelve en 1 hora', done: 'Dado por bueno', redo: 'Vuelve a la cola', retry: 'Reintentando', open: 'Abierto', complete: 'Hecho', postpone: 'Pospuesto',
     learned_ok: 'Entendido', learned_undo: 'Deshecho: lo olvido',
   };
 
@@ -295,7 +297,7 @@
     info: '<path d="M12 11v6M12 7h.01"/>',
   };
   // En la tarjeta compacta, cada acción secundaria es un icono (con su nombre al pasar el ratón y para el lector de pantalla).
-  const ACT_ICON = { grant: 'check', create: 'key', pick: 'eye', login: 'out', redirect: 'chat', snooze: 'clock', dismiss: 'x', reject: 'x', redo: 'undo', retry: 'undo', open: 'out', done: 'check', apply: 'check', approve: 'check', accept: 'check', complete: 'check', postpone: 'clock', prepare: 'chat' };
+  const ACT_ICON = { assign: 'person', why: 'eye', grant: 'check', create: 'key', pick: 'eye', login: 'out', redirect: 'chat', snooze: 'clock', dismiss: 'x', reject: 'x', redo: 'undo', retry: 'undo', open: 'out', done: 'check', apply: 'check', approve: 'check', accept: 'check', complete: 'check', postpone: 'clock', prepare: 'chat' };
   ACT_ICON.learned_undo = 'undo'; // «Deshacer» de lo aprendido (Lo que sé de ti)
   const svg = (name, size = 12) => '<svg class="it-ic" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICON[name] || ICON.status) + '</svg>';
   function chipHtml(c) {
@@ -426,7 +428,7 @@
     const compact = !!opts.compact;
     const g = glance(item, opts.now || Date.now());
     // Lo que es de otra persona se ve un poco más apagado: sigue ahí, pero no compite con lo tuyo.
-    const box = el('<div class="item sev-' + sev + ' k-' + esc(item.kind || 'notice') + (compact ? ' compact' : '') + (g.owner && !g.owner.mine ? ' not-mine' : '') + '" style="--h:' + hue(item.who && item.who.id) + '"></div>');
+    const box = el('<div class="item sev-' + sev + ' k-' + esc(item.kind || 'notice') + (compact ? ' compact' : '') + (item.kind === 'notice' ? ' has-labels' : '') + (g.owner && !g.owner.mine ? ' not-mine' : '') + '" style="--h:' + hue(item.who && item.who.id) + '"></div>');
     const who = item.who || {};
     const meta = [item.reminder ? 'vuelve' : '', item.starts_at ? '' : ago(item.created_at)].filter(Boolean).join(' · ');
     // Un recordatorio no lo pide nadie: campana en vez de la cara, y la etiqueta «Recordatorio» en vez de la gravedad.
@@ -453,6 +455,15 @@
     }
     const tldr = g.tldr || (compact && item.kind === 'question' ? (who.name || 'Teamit') + ' te pregunta' : '');
     if (tldr) { const t = el('<div class="it-tldr"></div>'); t.textContent = tldr; t.title = tldr; box.append(t); }
+    // Los avisos dicen siempre por qué avisan: qué vigilancia, qué vio, de quién y por qué (se lee entero; si no cabe, al
+    // pasar el ratón y en «Ver por qué»).
+    const notice = item.kind === 'notice';
+    if (notice && item.why) {
+      const w = el('<div class="it-why">' + svg('eye', 12) + '<span></span></div>');
+      w.lastChild.textContent = item.why;
+      w.title = item.why;
+      box.append(w);
+    }
     // Un cambio propuesto dice de dónde viene y de quién es (en vez de los datos sacados del texto), y guarda lo técnico en «Detalles».
     if (item.origin) {
       const line = originLine(item, { noTask: opts.noTask });
@@ -574,28 +585,45 @@
       b.title = label; b.setAttribute('aria-label', label); b.onclick = onclick;
       return b;
     };
+    // En los avisos cada acción lleva su nombre al lado del icono (en pantallas estrechas queda el icono, con su nombre al
+    // pasar el ratón y para el lector de pantalla).
+    const labelBtn = (name, label, onclick, cls = 'soft') => {
+      const b = el('<button class="btn ' + cls + ' lb" type="button">' + svg(name, 13) + '<span class="lbl"></span></button>');
+      b.lastChild.textContent = label; b.title = label; b.setAttribute('aria-label', label); b.onclick = onclick;
+      return b;
+    };
     let first = true;
     for (const a of item.actions || []) {
       if (a.reply) continue;
       const main = a.primary && first;
       if (a.primary) first = false;
+      if (notice && !main) { const b = labelBtn(ACT_ICON[a.id] || 'arrow', a.label, () => run(a, null, b), a.id === 'dismiss' ? 'ghost' : 'soft'); acts.append(b); continue; }
       if (compact && !main && !hasRedirect) { const b = iconBtn(ACT_ICON[a.id] || 'arrow', a.label, () => run(a, null, b)); acts.append(b); continue; }
       const b = el('<button class="btn" type="button"></button>');
       b.className = 'btn ' + (main ? 'primary' : a.redirect || !hasRedirect ? 'soft' : 'ghost');
       b.textContent = a.label;
+      if (main) { b.title = a.label; b.setAttribute('aria-label', a.label); }
       b.onclick = a.redirect ? () => openRedirect(a, b) : Array.isArray(a.choices) && a.choices.length ? () => openChoices(a, b) : () => run(a, null, b);
       acts.append(b);
     }
     if (opts.later) {
-      if (compact) acts.append(iconBtn('clock', 'Posponer', opts.later));
+      if (notice && compact) acts.append(labelBtn('clock', 'Posponer', opts.later));
+      else if (compact) acts.append(iconBtn('clock', 'Posponer', opts.later));
       else { const b = el('<button class="btn ghost">Luego</button>'); b.onclick = opts.later; acts.append(b); }
     }
     if (compact) for (const x of opts.extra || []) if (x) acts.append(iconBtn(x.icon, x.title, x.run));
     if (opts.view !== false) {
-      const go = () => { opts.view ? opts.view() : 0; inv('open_teamit', { path: '/' + (String(item.link || '').startsWith('#/') ? item.link : '#/avisos') }); };
-      if (compact) acts.append(iconBtn('eye', 'Ver', go));
+      // Un aviso se abre en Teamit por su «Ver por qué»; lo demás, en su pantalla.
+      const path = notice && item.id ? '#/bandeja/aviso/' + encodeURIComponent(item.id) : String(item.link || '').startsWith('#/') ? item.link : '#/avisos';
+      const go = () => {
+        if (notice && inApp() && typeof window.TM.handleGo === 'function' && window.TM.handleGo(path, item) === true) return;
+        opts.view ? opts.view() : 0; inv('open_teamit', { path: '/' + path });
+      };
+      if (notice) acts.append(labelBtn('eye', 'Ver por qué', go, 'ghost'));
+      else if (compact) acts.append(iconBtn('eye', 'Ver', go));
       else { const b = el('<button class="btn ghost">Ver</button>'); b.onclick = go; acts.append(b); }
-    } else if (compact && opts.open) acts.append(iconBtn('eye', 'Ver el detalle', () => opts.open()));
+    } else if (notice && opts.open) acts.append(labelBtn('eye', 'Ver por qué', () => opts.open(), 'ghost'));
+    else if (compact && opts.open) acts.append(iconBtn('eye', 'Ver el detalle', () => opts.open()));
     if (acts.childNodes.length) foot.append(acts);
     if (foot.childNodes.length) box.append(foot);
     box.append(err);
