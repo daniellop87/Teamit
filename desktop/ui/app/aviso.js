@@ -188,6 +188,44 @@
     return ui.notice('Asignado a ' + r.person_name + ' (' + what + ')' + (i.decided_at ? ' ' + TM.ago(i.decided_at) : ''), 'ok', { icon: 'check', action });
   };
 
+  /* ---------- avisos vivos: la última comprobación, «Comprobar ahora» y «Deshacer» de lo retirado solo ---------- */
+  const checkOf = (i) => ({ check: i.checked_at ? { at: i.checked_at, state: i.check_state, note: i.check_note, changes: i.check_changes || [] } : null, updated: !!i.updated });
+  /** «Comprobar ahora» de un aviso: lo vuelve a mirar en su origen y dice qué ha pasado. Devuelve el aviso como queda. */
+  TM.avisoRecheck = async (id, o = {}) => {
+    let r;
+    try { r = await api('watch/items/' + encodeURIComponent(id) + '/recheck', { method: 'POST', body: {} }); } catch (e) { bad(e); return null; }
+    const it = r.item || {};
+    if (it.status === 'resolved') TM.toast(it.resolved_reason + (it.check_note ? ': ' + it.check_note : ''), { kind: 'ok', action: { label: 'Deshacer', run: () => TM.avisoRestore(it, o) } });
+    else if (it.check_state === 'error') TM.toast('No se ha podido comprobar: ' + (it.check_note || 'sin respuesta'), { kind: 'bad' });
+    else if ((r.result || {}).changed || (r.result || {}).refreshed) TM.toast(it.check_note || 'Actualizado con lo último', { kind: 'ok' });
+    else TM.toast('Comprobado: sigue igual', { kind: 'ok' });
+    changed(o);
+    return it;
+  };
+  /** «Deshacer» de un aviso que se retiró solo: vuelve a pendientes (y ya no se retira solo). */
+  TM.avisoRestore = async (i, o = {}) => {
+    try { await api('watch/items/' + encodeURIComponent(i.id) + '/restore', { method: 'POST', body: {} }); } catch (e) { bad(e); return; }
+    TM.closeDrawer();
+    TM.toast('Vuelve a pendientes', { kind: 'ok' });
+    changed(o);
+  };
+  /** En el panel del aviso: cuándo se comprobó y qué cambió, con «Comprobar ahora»; o por qué se retiró solo, con «Deshacer». */
+  TM.avisoCheck = (i, o = {}) => {
+    if (i.status === 'resolved') {
+      return ui.notice(i.resolved_reason + (i.check_note ? ': ' + i.check_note : '') + (i.resolved_at ? ' (' + TM.ago(i.resolved_at) + ')' : ''), 'ok',
+        { icon: 'check', action: ui.btn('Deshacer', { small: true, onclick: () => TM.avisoRestore(i, o) }) });
+    }
+    if (i.status !== 'new') return null;
+    const line = window.Inbox && Inbox.checkLine ? Inbox.checkLine(checkOf(i)) : null;
+    const b = ui.btn('Comprobar ahora', { small: true, ghost: true, icon: 'sync', onclick: async () => {
+      b.disabled = true; b.lastChild.textContent = 'Comprobando…';
+      const it = await TM.avisoRecheck(i.id, o);
+      if (it && it.status === 'new') TM.openAviso(it, o); else if (it) TM.closeDrawer(); else { b.disabled = false; b.lastChild.textContent = 'Comprobar ahora'; }
+    } });
+    b.title = 'Vuelve a mirar el origen (la incidencia, el correo, el mensaje) y lo pone al día';
+    return h('div', { class: 'av-check' }, line || h('span', { class: 'muted small' }, 'Todavía sin comprobar en su origen'), b);
+  };
+
   /* ---------- «Ver por qué» ---------- */
   function helpLines(i) {
     // Con las acciones del aviso: qué hace cada una (y por qué la propone el IT Manager, si lo dijo).
@@ -227,8 +265,17 @@
       b.client ? ['Cliente', b.client] : null,
       b.since ? ['Pendiente desde', ddmm(b.since)] : null,
       b.reason ? ['Motivo', b.reason] : null,
+      i.checked_at ? ['Comprobado', TM.datetime(i.checked_at) + (i.check_note ? ' · ' + i.check_note : '')] : null,
     ].filter(Boolean);
     out.push(sec('Quién avisa y cuándo', h('dl', { class: 'av-dl' }, rows.flatMap(([k, v]) => [h('dt', null, k), h('dd', { class: 'selectable' }, v)]))));
+    // La IA puso al día lo que decía el aviso: lo de antes se queda aquí.
+    const before = b.before && typeof b.before === 'object' ? b.before : null;
+    if (before) {
+      out.push(sec('Antes decía', h('div', { class: 'av-before selectable' },
+        before.title ? h('div', null, before.title) : null,
+        before.tldr ? h('div', { class: 'muted' }, before.tldr) : null,
+        before.decide ? h('div', { class: 'muted' }, before.decide) : null)));
+    }
     if (i.status === 'new') out.push(sec('Qué hace cada opción', h('dl', { class: 'av-dl av-help' }, helpLines(i).flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)]))));
     return out;
   };
@@ -243,7 +290,7 @@
         const sec = (title, node) => h('div', { class: 'av-sec' }, h('h3', null, title), node);
         const parts = [];
         if (o.top) parts.push(...[].concat(o.top(i) || []));
-        parts.push(h('div', { class: 'av-head' }, TM.avisoWhy(i), TM.avisoQuestions(i, o), i.status === 'new' ? TM.avisoButtons(i, o) : null, TM.avisoHandled(i)));
+        parts.push(h('div', { class: 'av-head' }, TM.avisoWhy(i), TM.avisoCheck(i, o), TM.avisoQuestions(i, o), i.status === 'new' ? TM.avisoButtons(i, o) : null, TM.avisoHandled(i)));
         if (i.summary) parts.push(sec('Qué pasa', h('div', { class: 'selectable av-text' }, i.summary)));
         if (i.proposal) parts.push(sec('Solución que propone', ui.md(i.proposal)));
         parts.push(...TM.avisoWhyPanel(i));

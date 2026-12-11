@@ -6,7 +6,7 @@ TM.view('hoy', {
     const { h, ui, api, state, icon } = TM;
     const p = TM.project();
     const [box, tickets, audit] = await Promise.all([
-      api('inbox'),
+      api('inbox?open=1'),
       p ? api('tickets?project_id=' + encodeURIComponent(p.id)).catch(() => []) : [],
       p ? api('projects/' + p.id + '/audit').catch(() => null) : null,
     ]);
@@ -32,7 +32,7 @@ TM.view('hoy', {
 
     const items = (box.items || []);
     const meetings = items.filter((i) => i.kind === 'meeting');
-    const waiting = items.filter((i) => i.kind !== 'meeting' && i.severity !== 'info');
+    const waiting = items.filter((i) => i.kind !== 'meeting' && i.severity !== 'info' && !i.quiet);
     const review = items.filter((i) => i.kind !== 'meeting' && i.severity === 'info');
 
     const waitCol = h('div', { class: 'ix ix-grid' });

@@ -28,6 +28,9 @@
 .item-card .ttl { font: 620 15px var(--display); color: var(--tx); }
 .item-card button.ttl.link { font: 620 15px var(--display); color: var(--tx); }
 .item-card .it-tldr { color: var(--tx2); font-size: 13px; }
+.item-card .it-check { color: var(--tx3); } .item-card .it-check .it-ic { color: var(--tx4); }
+.item-card .it-check.c-changed, .item-card .it-check.c-changed .it-ic { color: var(--warn); }
+.item-card .it-upd { color: #8AB4FF; border-color: rgba(76,141,255,.4); }
 .item-card .it-chip { background: var(--s2); border-color: var(--line); color: var(--tx3); font-size: 12px; height: 23px; }
 .item-card .it-chip b { color: var(--tx); }
 .item-card .it-chip.t-bad { background: var(--badbg); border-color: rgba(255,90,74,.4); color: #FFB3A8; } .item-card .it-chip.t-bad b { color: #FF8A7E; }

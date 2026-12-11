@@ -101,3 +101,5 @@
 .appr-row > summary:hover { background: var(--s2); }
 .appr-rowbody { display: flex; flex-direction: column; gap: 9px; padding: 4px 8px 14px 41px; }
 .appr-out pre { margin: 0; max-height: 260px; overflow: auto; padding: 10px 12px; border-radius: 10px; background: #0A0A0C; border: 1px solid var(--line); font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; }
+.tk.aviso .it-check { color: var(--tx3); } .tk.aviso .it-check .it-ic { color: var(--tx4); }
+.tk.aviso .it-check.c-changed, .tk.aviso .it-check.c-changed .it-ic { color: var(--warn); }

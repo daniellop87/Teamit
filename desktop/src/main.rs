@@ -56,7 +56,6 @@ struct Shared {
     strip_on: Mutex<bool>,
     quiet: Mutex<bool>,                       // «No molestar»: solo sube lo urgente
     inbox: Mutex<Value>,                      // la última bandeja (/api/inbox)
-    seen: Mutex<Option<HashSet<String>>>,     // lo que ya te ha enseñado (None hasta la primera lectura)
     hand: Mutex<Vec<String>>,                 // lo que la mano tiene que enseñarte, en orden
     strip_at: Mutex<Option<(i32, i32, u32, u32)>>,
     strip_want: Mutex<f64>,                   // lo que ocupa el contenido de la tira (píxeles lógicos), lo dice la propia tira
@@ -119,10 +118,11 @@ fn creds(app: &AppHandle) -> (String, String) {
     (s.base.clone(), s.token.clone())
 }
 
-/// Lee la bandeja y deja el estado en la presencia. Lo que aparece nuevo (y no es solo informativo) se pone en la cola de la mano.
+/// Lee la bandeja y deja el estado en la presencia. Lo que el servidor dice que sube ahora (pop) se pone en la cola de la mano:
+/// solo lo tuyo, como mucho una vez cada 20 minutos salvo lo urgente de verdad (pierce). Lo del equipo ni viene en items.
 fn poll(app: &AppHandle) {
     let (base, token) = creds(app);
-    let (status, inbox) = http(&base, &token, "GET", "/api/inbox", None);
+    let (status, inbox) = http(&base, &token, "GET", "/api/inbox?hand=1", None);
     let s = app.state::<Shared>();
     let (level, detail): (&str, String) = match status {
         200 => {
@@ -137,27 +137,24 @@ fn poll(app: &AppHandle) {
             if running > 0 { parts.push(format!("{running} en marcha")); }
             let level = if urgent > 0 { "urgent" } else if waiting > 0 { "attention" } else if running > 0 { "working" } else { "idle" };
 
-            // Lo pendiente, sin lo solo informativo (trabajo terminado que revisar): eso no te interrumpe.
+            // Lo pendiente que te puede interrumpir: sin lo solo informativo ni lo silenciado (quiet).
             let items = inbox["items"].as_array().cloned().unwrap_or_default();
-            let keys: Vec<(String, bool)> = items.iter()
-                .filter(|i| i["severity"] != "info")
-                .filter_map(|i| i["key"].as_str().map(|k| (k.to_string(), i["severity"] == "urgent")))
+            let live: HashSet<String> = items.iter()
+                .filter(|i| loud(i))
+                .filter_map(|i| i["key"].as_str().map(String::from))
                 .collect();
-            let live: HashSet<&str> = keys.iter().map(|(k, _)| k.as_str()).collect();
+            // Lo que sube ahora lo decide el servidor (pop); pierce: urgente de verdad y tuyo (pasa aunque estés en «No molestar»).
+            let keys: Vec<(String, bool)> = items.iter()
+                .filter(|i| loud(i) && i["pop"] == true)
+                .filter_map(|i| i["key"].as_str().map(|k| (k.to_string(), i["pierce"] == true || i["severity"] == "urgent")))
+                .collect();
             let quiet = *s.quiet.lock().unwrap();
             let mut hand = s.hand.lock().unwrap();
             let before = hand.clone();
-            hand.retain(|k| live.contains(k.as_str())); // lo que ya has resuelto (aquí o en la web) se va
-            let mut seen = s.seen.lock().unwrap();
-            let first = seen.is_none();
-            let seen = seen.get_or_insert_with(HashSet::new);
+            hand.retain(|k| live.contains(k)); // lo que ya has resuelto (aquí o en la web) se va
             for (k, urgent) in &keys {
-                if seen.insert(k.clone()) && (!quiet || *urgent) && !hand.contains(k) {
-                    // Al arrancar solo sube lo urgente, las preguntas, las reuniones y los recordatorios que tocan; luego, cada cosa nueva.
-                    if !first || *urgent || k.starts_with("question:") || k.starts_with("meeting:") || k.starts_with("reminder:") { hand.push(k.clone()); }
-                }
+                if (!quiet || *urgent) && !hand.contains(k) { hand.push(k.clone()); }
             }
-            seen.retain(|k| live.contains(k.as_str()));
             hand.truncate(HAND_MAX);
             let changed = *hand != before;
             drop(hand);
@@ -642,14 +639,19 @@ fn raise_hand(app: &AppHandle, force: bool) {
     let _ = w.eval("window.handShow && window.handShow()");
 }
 
-/// Pone en la cola todo lo que te espera (sin lo informativo) y lo sube.
+/// Lo que puede subir en la mano: ni lo solo informativo, ni lo silenciado, ni lo del equipo.
+fn loud(i: &Value) -> bool {
+    i["severity"] != "info" && i["quiet"] != true && i["interrupt"] != false && i["scope"] != "team"
+}
+
+/// Pone en la cola todo lo que te espera (sin lo informativo ni lo silenciado) y lo sube.
 fn show_all(app: &AppHandle) {
     {
         let s = app.state::<Shared>();
         let inbox = s.inbox.lock().unwrap();
         let mut hand = s.hand.lock().unwrap();
         *hand = inbox["items"].as_array().map(|a| a.iter()
-            .filter(|i| i["severity"] != "info")
+            .filter(|i| loud(i))
             .filter_map(|i| i["key"].as_str().map(String::from))
             .take(HAND_MAX).collect()).unwrap_or_default();
     }
@@ -1225,7 +1227,6 @@ fn main() {
             strip_on: Mutex::new(pref("tira", true)),
             quiet: Mutex::new(pref("no_molestar", false)),
             inbox: Mutex::new(json!({})),
-            seen: Mutex::new(None),
             hand: Mutex::new(vec![]),
             strip_at: Mutex::new(None),
             strip_want: Mutex::new(STRIP_W),

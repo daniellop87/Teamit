@@ -1,4 +1,7 @@
-import { listItems } from './watch.js';
+import { itemInterrupts, listItems } from './watch.js';
+import { avisoSettings, needsApproval, noiseOffer, publicSettings } from './avisos_scope.js';
+import { groupByPerson, pendingDigest, personOf } from './team_digest.js';
+import { handPlan } from './avisos_hand.js';
 import { INBOX_ID } from './watch_catalog.js';
 import { listActions } from './connector_actions.js';
 import { answerQuestion } from './messaging.js';
@@ -25,11 +28,17 @@ import { splitWho } from './watch_why.js';
  * castellano llano), for_whom (a quién asigna trabajo, por su nombre), origin ({ task, root, alert, source: {label, link},
  * client, project, chat }), connector_name, tool y arguments (para «Detalles»), group (la tarea de la que salen) y la acción
  * «Pedir otra cosa» ({ id: 'redirect', redirect: true }: se envía con { text }).
+ *
+ * «Solo lo mío» (avisos_scope.js): cada elemento trae scope ('mine' | 'team') y belongs_to (de quién es: «Tú» o el nombre). En items solo va lo
+ * tuyo (y lo que pide tu aprobación o todo, según «Qué me interrumpe»); lo tuyo que no interrumpe (su vigilancia está
+ * apagada) va con quiet: true. Lo del equipo va aparte, en team: { total, people: [{ name, count, urgent, top, items }] },
+ * y no cuenta ni sube. El «Resumen del equipo» del día es un elemento más (kind 'digest', info y quiet): cuenta, no sube.
+ * counts solo cuenta lo que interrumpe. Con ?hand=1 (Teamit de escritorio) cada elemento trae pop y pierce (avisos_hand.js).
  */
 
 const RECENT_MS = 14 * 86400e3;
 const RANK = { urgent: 0, normal: 1, info: 2 };
-const KIND_RANK = { question: 0, meeting: 0, approval: 1, change: 1, vm: 1, access: 1, reauth: 1, proposal: 2, notice: 2, blocked: 3, time: 3, review: 4, reminder: 0, learned: 5 };
+const KIND_RANK = { digest: 5, question: 0, meeting: 0, approval: 1, change: 1, vm: 1, access: 1, reauth: 1, proposal: 2, notice: 2, blocked: 3, time: 3, review: 4, reminder: 0, learned: 5 };
 /** Una reunión se recuerda (la mano se levanta) desde 15 minutos antes; deja de verse media hora después de empezar. */
 export const MEETING_SOON_MS = 15 * 60_000;
 export const MEETING_GONE_MS = 30 * 60_000;
@@ -48,6 +57,12 @@ const glance = (b, i) => ({
   ...(typeof b.owner === 'string' && b.owner.trim() ? { owner: clip(b.owner, 60) } : {}),
   ...(typeof b.mine === 'boolean' ? { mine: b.mine } : {}),
   ...(['user', 'other', 'none'].includes(b.owner_kind) ? { owner_kind: b.owner_kind } : {}),
+});
+/** La última comprobación del aviso contra su origen (watch_recheck.js): cuándo, cómo fue, qué cambió y si se actualizó. */
+const checkOf = (i) => ({
+  check: i.checked_at ? { at: i.checked_at, state: i.check_state ?? 'ok', note: clip(i.check_note, 300), changes: Array.isArray(i.check_changes) ? i.check_changes.slice(0, 6) : [] } : null,
+  updated: !!i.updated,
+  ...(i.brief?.before && typeof i.brief.before === 'object' ? { before: { title: clip(i.brief.before.title, 200), tldr: clip(i.brief.before.tldr, 120), decide: clip(i.brief.before.decide, 80) } } : {}),
 });
 /**
  * Para agrupar y filtrar la Bandeja: el cliente (lo que dijo la revisión o la empresa de «Persona · Empresa»), la persona
@@ -76,7 +91,10 @@ export function avisoAction(i, x, { primary = false } = {}) {
   return { ...base, method: 'POST', path: actPath, body: { key: x.key }, ...(x.type === 'agente' ? { agents: x.params.agents ?? [] } : {}) };
 }
 
-export function buildInbox(db, user, access, now = Date.now(), { vault = null } = {}) {
+export function buildInbox(db, user, access, now = Date.now(), { vault = null, hand = false } = {}) {
+  const uid = user.id ?? db.prepare('SELECT id FROM users WHERE username = ?').get(user.username)?.id ?? null;
+  const settings = avisoSettings(db, { id: uid });
+  const team = [];
   const agents = new Map(db.prepare('SELECT id, name, title FROM agents').all().map((a) => [a.id, a]));
   const who = (id) => {
     const a = agents.get(id);
@@ -146,18 +164,24 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null } 
   }
 
   // Avisos de las vigilancias (lo pospuesto vuelve solo cuando toca).
-  for (const i of listItems(db, user, { status: 'new', limit: 100 })) {
+  for (const i of listItems(db, user, { status: 'new', limit: 150 })) {
     if (i.snoozed_until && i.snoozed_until > now) continue;
     const b = i.brief ?? {};
+    // «¿Es mío?»: lo tuyo va a items (si su vigilancia no te interrumpe, en silencio); lo del equipo, aparte.
+    const scope = i.scope === 'team' ? 'team' : 'mine';
+    const interrupt = itemInterrupts(i, settings.level);
+    const approval = needsApproval(b, i.title);
+    const sink = interrupt ? items : scope === 'team' ? team : items;
+    const tag = { scope, scope_why: i.scope_why || '', belongs_to: scope === 'team' ? personOf(b) : 'Tú', interrupt, ...(approval ? { approval: true } : {}), ...(!interrupt && scope === 'mine' ? { quiet: true } : {}) };
     // Reuniones: tarjeta para prepararla. Tranquila hasta 15 minutos antes; entonces cambia de clave y la mano se levanta.
     if (b.starts_at) {
       if (b.starts_at < now - MEETING_GONE_MS) continue;
       const soon = b.starts_at - now <= MEETING_SOON_MS;
-      items.push({
+      sink.push({ ...tag,
         key: `meeting:${i.id}${soon ? ':soon' : ''}`, kind: 'meeting', id: i.id, severity: soon ? (i.severity === 'urgent' ? 'urgent' : 'normal') : 'info',
         who: who('it-manager'), from: clip(b.who, 120), title: i.title, ask: clip(b.ask, 300), body: clip(i.summary, 600),
         proposal: clip(b.action || i.proposal, 300), source: b.source || 'calendario', link: b.link || '#/avisos', starts_at: b.starts_at, soon,
-        created_at: i.created_at, ...glance(b, i), ...about(b), watch_name: i.watch_name,
+        created_at: i.created_at, ...glance(b, i), ...about(b), watch_name: i.watch_name, ...checkOf(i),
         actions: [
           ...(b.link ? [act('open', 'Entrar', 'OPEN', b.link, { primary: true })] : []),
           act('dismiss', 'Listo', 'POST', `/api/watch/items/${i.id}/dismiss`, { body: {}, primary: !b.link }),
@@ -168,13 +192,13 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null } 
     // Los botones y las preguntas son dinámicos: los eligió el IT Manager del catálogo (o son los de reserva). Ver avisoAction.
     const actions = (i.acciones ?? []).map((x, n) => avisoAction(i, x, { primary: n === 0 }));
     const questions = (i.preguntas ?? []).map((q) => ({ text: q.text, answers: q.answers.map((r) => ({ label: r.label, action: avisoAction(i, { ...r.action, key: r.key }) })) }));
-    items.push({
+    sink.push({ ...tag,
       key: `notice:${i.id}`, kind: 'notice', id: i.id, severity: i.severity === 'urgent' ? 'urgent' : i.severity === 'info' ? 'info' : 'normal',
       who: who('it-manager'), from: clip(b.who, 120), title: i.title, ask: clip(b.ask, 300), body: clip(i.summary, 600),
       proposal: clip(b.action || i.proposal, 300), source: b.source || '', link: b.link || '#/avisos', reminder: Boolean(i.reminded_at),
       created_at: i.reminded_at || i.created_at, ...glance(b, i),
       // Por qué te aviso: la misma frase en todas las pantallas (watch_why.js).
-      why: i.why, watch_name: i.watch_name, ...about(b),
+      why: i.why, watch_name: i.watch_name, ...about(b), ...checkOf(i),
       actions, questions, actions_from: i.origen,
     });
   }
@@ -265,8 +289,28 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null } 
   // «He aprendido: …»: lo nuevo de «Lo que sé de ti», tranquilo y con «Deshacer». Solo lo tuyo.
   try { items.push(...learnedInboxItems(db, user, now)); } catch { /* sin preferencias */ }
 
-  items.sort((a, b) => RANK[a.severity] - RANK[b.severity] || KIND_RANK[a.kind] - KIND_RANK[b.kind]
-    || (a.starts_at && b.starts_at ? a.starts_at - b.starts_at : 0) || b.created_at - a.created_at);
+  // El «Resumen del equipo» de hoy, si no lo has visto: tuyo y tranquilo (cuenta, pero no sube).
+  const digest = uid ? pendingDigest(db, { id: uid }) : null;
+  if (digest) {
+    items.push({
+      key: `digest:${digest.id}`, kind: 'digest', id: digest.id, severity: 'info', quiet: true, scope: 'mine', belongs_to: 'Tú', interrupt: false,
+      who: who('it-manager'), title: 'Resumen del equipo', tldr: digest.lines[0] || '', ask: '', body: digest.lines.slice(1).join('\n'), lines: digest.lines,
+      people: digest.people, created_at: digest.created_at, link: '#/bandeja/equipo',
+      actions: [
+        act('open', 'Ver el equipo', 'GO', '#/bandeja/equipo', { primary: true }),
+        act('seen', 'Visto', 'POST', `/api/avisos/digest/${digest.id}/seen`, { body: {} }),
+      ],
+    });
+  }
+
+  // Lo que no es un aviso de una vigilancia (preguntas, aprobaciones, recordatorios…) es tuyo.
+  for (const it of items) { if (!it.scope) it.scope = 'mine'; if (!it.belongs_to) it.belongs_to = 'Tú'; }
+  const order = (a, b) => RANK[a.severity] - RANK[b.severity] || KIND_RANK[a.kind] - KIND_RANK[b.kind]
+    || (a.starts_at && b.starts_at ? a.starts_at - b.starts_at : 0) || b.created_at - a.created_at;
+  items.sort(order);
+  team.sort(order);
+  // Teamit de escritorio: qué sube ahora en la tarjeta flotante (como mucho una vez cada 20 minutos).
+  const handInfo = hand && uid ? handPlan(db, { id: uid, username: user.username }, items, now) : null;
 
   const s = scope('t.project_id');
   const running = db.prepare(
@@ -274,14 +318,21 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null } 
      WHERE j.status IN ('queued', 'running') AND ${s.clause} ORDER BY j.status DESC, j.enqueued_at LIMIT 20`,
   ).all(...s.args).map((r) => ({ ticket_id: r.id, title: r.title, status: r.status, who: who(r.assignee_id) }));
 
-  const waiting = items.filter((i) => i.severity !== 'info').length;
+  // Solo cuenta lo que te interrumpe: lo del equipo y lo silenciado no; el resumen del equipo, sí (sin subir).
+  const loud = items.filter((i) => !i.quiet);
+  const waiting = loud.filter((i) => i.severity !== 'info').length + (digest ? 1 : 0);
   return {
     items,
     running,
+    team: { total: team.length, people: groupByPerson(team, { personKey: (i) => i.belongs_to }) },
+    settings: publicSettings(settings),
+    offer: noiseOffer(db, user, now),
+    ...(handInfo ? { hand: handInfo } : {}),
     counts: {
       waiting,
-      urgent: items.filter((i) => i.severity === 'urgent').length,
-      questions: items.filter((i) => i.kind === 'question').length,
+      urgent: loud.filter((i) => i.severity === 'urgent').length,
+      team: team.length,
+      questions: loud.filter((i) => i.kind === 'question').length,
       credentials: items.filter((i) => i.kind === 'access' || i.kind === 'reauth').length,
       reminders: items.filter((i) => i.kind === 'reminder' && i.severity !== 'info').length,
       total: items.length,
@@ -291,10 +342,10 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null } 
 }
 
 /** /api/inbox (la bandeja) y /api/questions/:id/answer (responder a un agente). */
-export async function inboxApi({ db, req, res, user, parts, h, access, worker, vault = null }) {
+export async function inboxApi({ db, req, res, url = null, user, parts, h, access, worker, vault = null }) {
   const [resource, id, sub] = parts;
   if (resource === 'inbox' && !id && req.method === 'GET') {
-    h.send(res, 200, buildInbox(db, user, access, Date.now(), { vault }));
+    h.send(res, 200, buildInbox(db, user, access, Date.now(), { vault, hand: url?.searchParams?.get('hand') === '1' }));
     return true;
   }
   if (resource === 'questions' && id && sub === 'answer' && req.method === 'POST') {

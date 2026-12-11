@@ -293,6 +293,7 @@
     eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
     undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
     check: '<path d="M5 12l5 5 9-10"/>',
+    sync: '<path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.6 4.5M20 20v-4h-4"/>',
     chat: '<path d="M4 5h16v11H9l-5 4z"/>',
     out: '<path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5"/>',
     board: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M10 4v16"/>',
@@ -318,6 +319,30 @@
   }
   // El símbolo de cada nivel es un icono vectorial (nunca un emoji ni una letra suelta).
   const SEV = { urgent: ['Urgente', 'alert'], normal: ['Requiere atención', ''], info: ['Para tu información', 'info'] };
+
+  /**
+   * La comprobación de un aviso (watch_recheck.js): «Comprobado hace 5 min», «Cambió: Estado A → B» o que no se pudo
+   * comprobar; con la marca «Actualizado» si lo que dice el aviso se puso al día. Sin comprobar todavía, nada.
+   */
+  function checkText(item) {
+    const c = item.check;
+    if (!c || !c.at || /^Sin origen/.test(c.note || '')) return null;
+    if (c.state === 'changed' && (c.changes || []).length) {
+      return { tone: 'changed', text: 'Cambió: ' + c.changes.map((x) => x.field + ' ' + x.from + ' → ' + x.to).join(' · '), tip: c.note + ' (comprobado ' + ago(c.at) + ')' };
+    }
+    // Si falla la última comprobación, lo que ya se sabía que cambió se sigue viendo.
+    if (c.state === 'error' && (c.changes || []).length) return { tone: 'changed', text: 'Cambió: ' + c.changes.map((x) => x.field + ' ' + x.from + ' → ' + x.to).join(' · '), tip: 'La última comprobación falló (' + ago(c.at) + '): ' + (c.note || '') };
+    if (c.state === 'error') return { tone: 'error', text: 'No se ha podido comprobar ' + ago(c.at), tip: c.note || '' };
+    return { tone: 'ok', text: 'Comprobado ' + ago(c.at), tip: 'Teamit vuelve a mirar el origen de este aviso cada 30 minutos.' };
+  }
+  function checkLine(item) {
+    const t = checkText(item);
+    if (!t && !item.updated) return null;
+    const line = el('<div class="it-check' + (t ? ' c-' + t.tone : '') + '">' + svg('sync', 11) + '<span class="ct"></span>' + (item.updated ? '<span class="it-upd">Actualizado</span>' : '') + '</div>');
+    line.querySelector('.ct').textContent = t ? t.text : 'Puesto al día';
+    line.title = t ? t.tip : 'Lo que dice este aviso se ha puesto al día';
+    return line;
+  }
 
   /* ---------- cambios propuestos: de dónde vienen, de quién son, detalles y «Pedir otra cosa» ---------- */
   const inApp = () => !!(window.TM && typeof window.TM.go === 'function');
@@ -474,6 +499,9 @@
       w.title = item.why;
       box.append(w);
     }
+    // Avisos vivos: cuándo se comprobó por última vez contra su origen y qué cambió (con la marca «Actualizado»).
+    const chk = checkLine(item);
+    if (chk) box.append(chk);
     // Un cambio propuesto dice de dónde viene y de quién es (en vez de los datos sacados del texto), y guarda lo técnico en «Detalles».
     if (item.origin) {
       const line = originLine(item, { noTask: opts.noTask });
@@ -753,5 +781,5 @@
     return box;
   }
 
-  window.Inbox = { T, inv, api, esc, el, VERB, orb, ago, until, act, DONE, hue, render, lastUndo, glance, owner, firstSentence, clipWords, countdown, agoDays, parseDate, chipHtml, svg, SOURCES, originLine, rawDetails, redirectBox, REDIRECT_MAX };
+  window.Inbox = { T, inv, api, esc, el, VERB, orb, ago, until, act, DONE, hue, render, lastUndo, glance, owner, firstSentence, clipWords, countdown, agoDays, parseDate, chipHtml, svg, SOURCES, originLine, rawDetails, redirectBox, REDIRECT_MAX, checkText, checkLine };
 })();

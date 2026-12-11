@@ -16,6 +16,7 @@ import { recoverOrphanActions } from './connector_actions.js';
 import { recoverOrphanAssignments } from './people.js';
 import { recoverOrphanEntries, startTimeRetention } from './timetrack.js';
 import { startReminders } from './reminder_detect.js';
+import { recheckTools, startRecheck } from './watch_recheck.js';
 import { startUserLearning } from './userlearn.js';
 import { seedToolUsage } from './toolmemory.js';
 import { fillDefaults, refreshStale } from './mcp/registry.js';
@@ -180,6 +181,8 @@ const stopTimeRetention = startTimeRetention(db);
 const stopReminders = startReminders(db, { runtime, vault });
 const stopUserLearning = startUserLearning(db);
 const stopWatcher = process.env.TEAMIT_WATCH_DISABLED === '1' ? () => {} : startWatcher(db, runtime, vault, { intervalMs: Number(process.env.TEAMIT_WATCH_TICK_MS ?? 60_000) });
+// Avisos vivos: los pendientes se vuelven a comprobar cada 30 minutos (solo leer) y, con modelo de verdad, se revalúan.
+const stopRecheck = process.env.TEAMIT_WATCH_DISABLED === '1' ? () => {} : startRecheck(db, { tools: recheckTools({ db, vault, runtime }), runtime: runtimeName === 'mock' ? null : runtime });
 
 let shutdown = () => {};
 const server = createApp({
@@ -240,6 +243,7 @@ shutdown = async (reason, code = 0) => {
   backups.stop();
   stopWatchdog();
   stopWatcher();
+  stopRecheck();
   stopTimeRetention();
   stopReminders();
   stopUserLearning();

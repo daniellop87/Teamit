@@ -38,7 +38,7 @@ TM.view('bandeja', {
     const OWN_KEY = 'teamit.bandeja.owner';
     let own = (() => { try { const v = localStorage.getItem(OWN_KEY); return OWN.some((o) => o.id === v) ? v : 'todas'; } catch { return 'todas'; } })();
     const ownTest = () => OWN.find((o) => o.id === own).test;
-    const S = { inbox: null, watch: null, error: null, pending: false };
+    const S = { inbox: null, watch: null, error: null, pending: false, checking: false };
     const cards = new Map(); // clave del elemento → { node, sig, done, item }
     let lastKeys = [];
 
@@ -139,6 +139,46 @@ TM.view('bandeja', {
         TM.toast('Te recuerdo: ' + r.title, { action: { label: 'Ver', run: () => openAviso(r.id) } });
       }
       localStorage.setItem('teamit.reminded', JSON.stringify([...seen].slice(-200)));
+    }
+
+    /* ---------- avisos vivos: «Comprobar ahora» y lo que se resolvió solo ---------- */
+    // Toda la Bandeja: en segundo plano en el servidor; aquí se espera a que termine y se dice qué ha pasado.
+    async function checkAll() {
+      const since = Date.now();
+      try { await api('watch/recheck', { method: 'POST', body: {} }); } catch (e) { TM.toast(e.message, { kind: 'bad' }); return; }
+      S.checking = true; paint();
+      const poll = (n) => setTimeout(async () => {
+        try { S.watch = await api('watch'); } catch { /* se reintenta */ }
+        if (S.watch && S.watch.recheck && S.watch.recheck.running && n < 120) return poll(n + 1);
+        S.checking = false;
+        const solved = ((S.watch && S.watch.resolved) || []).filter((i) => i.resolved_at >= since).length;
+        const fresh = ((S.watch && S.watch.items) || []).filter((i) => i.status === 'new' && i.checked_at >= since);
+        const moved = fresh.filter((i) => i.check_state === 'changed' && (i.check_changes || []).length).length;
+        const failed = fresh.filter((i) => i.check_state === 'error' && !/^Sin origen/.test(i.check_note || '')).length;
+        const parts = [solved ? solved + (solved === 1 ? ' se ha resuelto solo' : ' se han resuelto solos') : '', moved ? moved + (moved === 1 ? ' ha cambiado' : ' han cambiado') : '',
+          failed ? failed + (failed === 1 ? ' no se ha podido comprobar' : ' no se han podido comprobar') : ''].filter(Boolean);
+        TM.toast(parts.length ? parts.join(' · ') : 'Comprobados: todo sigue igual', { kind: failed && !solved && !moved ? 'bad' : 'ok' });
+        TM.emit('change'); reload();
+      }, 2000);
+      poll(0);
+    }
+    async function recheckOne(id) { await TM.avisoRecheck(id, { onChange: () => reload(300) }); }
+    async function restore(i) { await TM.avisoRestore(i, { onChange: () => reload(300) }); }
+    // «Se han resuelto solos»: los de la última semana, plegados, cada uno con su motivo y «Deshacer».
+    let solvedOpen = false;
+    function solvedFold() {
+      const list = ((S.watch && S.watch.resolved) || []).filter((i) => i.resolved_at && i.resolved_at > Date.now() - 7 * 86400e3);
+      if (!list.length) return null;
+      const d = h('details', { class: 'inbox-v-fold card inbox-v-solved', open: solvedOpen },
+        h('summary', null, icon('check', 15), 'Se han resuelto solos', h('span', { class: 'muted' }, String(list.length))),
+        h('div', { class: 'list' }, list.map((i) => h('div', { class: 'li click', onclick: () => openAviso(i.id) },
+          ui.badge(i.resolved_by === 'ia' ? 'Ya no hace falta' : i.resolved_reason || 'Resuelto', 'ok', { dot: true }),
+          h('div', { class: 'grow ellipsis', title: i.title }, i.title),
+          i.check_note ? h('span', { class: 'sv-why', title: i.check_note }, i.check_note) : null,
+          h('span', { class: 'muted small' }, whenText(i.resolved_at)),
+          ui.btn('Deshacer', { small: true, title: 'Vuelve a pendientes', onclick: stop(() => restore(i)) })))));
+      d.addEventListener('toggle', () => { solvedOpen = d.open; });
+      return d;
     }
 
     /* ---------- acciones sobre avisos ---------- */
@@ -279,6 +319,7 @@ TM.view('bandeja', {
       const f = [];
       if (it.kind === 'notice' && /^https:\/\//.test(it.link || '')) f.push({ icon: 'out', title: originLabel(it.source, it.link), run: () => openUrl(it.link) });
       if (it.kind === 'notice') f.push({ icon: 'chat', title: 'Hablarlo con el IT Manager', run: () => talk(watchItem(it.id) || it) });
+      if (it.kind === 'notice') f.push({ icon: 'sync', title: 'Comprobar ahora', run: () => recheckOne(it.id) });
       // Los cambios ya llevan la tarea en su línea de origen.
       if (it.ticket_id && !(it.origin && it.origin.task)) f.push({ icon: 'board', title: 'Abrir la tarea', run: () => TM.go('tablero', it.ticket_id) });
       if (it.kind === 'change') f.push({ icon: 'out', title: 'Ver en Aprobaciones', run: () => TM.go('aprobaciones') });
@@ -369,7 +410,7 @@ TM.view('bandeja', {
 
     /* ---------- ver como lista o tarjetas, agrupar y filtrar (bandeja_lista.js) ---------- */
     const V = TM.bandejaLista({
-      itemCard: (it) => itemCard(it), cardList, openAviso, watchItem, snoozeMenu, snoozeOptions: () => snoozeOptions(), extraFor,
+      itemCard: (it) => itemCard(it), cardList, openAviso, watchItem, snoozeMenu, snoozeOptions: () => snoozeOptions(), extraFor, recheckOne,
       cardsView: (items) => (tab === 'todo' ? todoView(items) : [cardList(items)]),
       reload: (ms) => reload(ms), repaint: () => paint(),
     });
@@ -402,11 +443,18 @@ TM.view('bandeja', {
       const c = (S.inbox && S.inbox.counts) || {};
       const running = (S.inbox && S.inbox.running) || [];
       const pulse = [c.waiting ? c.waiting + (c.waiting === 1 ? ' te espera' : ' te esperan') : '', c.urgent ? c.urgent + (c.urgent === 1 ? ' urgente' : ' urgentes') : '', running.length ? running.length + ' en marcha' : ''].filter(Boolean).join(' · ') || 'Nada te espera. El equipo vigila por ti.';
+      const rc = (S.watch && S.watch.recheck) || {};
+      const checking = S.checking || !!rc.running;
+      const check = ui.btn(checking ? 'Comprobando…' : 'Comprobar ahora', { ghost: true, icon: 'sync', disabled: checking, onclick: () => checkAll(),
+        title: 'Vuelve a mirar en su origen (Gestión, correo, Teams) si tus avisos siguen pendientes' + (rc.last_run_at ? ' · última vez ' + TM.ago(rc.last_run_at) : '') });
+      check.classList.add('inbox-v-head-check');
       headBox.replaceChildren(ui.head('Bandeja', pulse, [
+        TM.bandejaEquipo.levelButton(S.inbox, { reload: () => reload() }),
         ui.btn('Vigilancias', { ghost: true, icon: 'eye', onclick: () => setTab('vigilancias') }),
+        check,
         ui.iconBtn('refresh', { title: 'Actualizar', onclick: () => reload() }),
       ]));
-      noteBox.replaceChildren(...(S.error ? [ui.notice(S.error, 'bad', { icon: 'plug', action: ui.btn('Reintentar', { small: true, onclick: () => reload() }) })] : []));
+      noteBox.replaceChildren(...(S.error ? [ui.notice(S.error, 'bad', { icon: 'plug', action: ui.btn('Reintentar', { small: true, onclick: () => reload() }) })] : []), ...TM.bandejaEquipo.offer(S.inbox, { reload: () => reload() }));
       const count = (t) => {
         if (t.id === 'todo') return live.length || '';
         if (t.id === 'vigilancias') return (S.watch && S.watch.watches.length) || '';
@@ -434,8 +482,10 @@ TM.view('bandeja', {
       const list = t && t.test ? items.filter(t.test) : items;
       const o = { noun: NOUN[tab] || ['pendiente', 'pendientes'] };
       if (tab === 'avisos') Object.assign(o, { before: banners(), after: avisosFolds(), empty: avisosEmpty() });
-      else if (tab === 'todo') o.empty = todoEmpty();
+      else if (tab === 'todo') Object.assign(o, { empty: todoEmpty(), after: [solvedFold()].filter(Boolean) });
       else o.empty = ui.card({ body: ui.empty(EMPTY[tab][0], EMPTY[tab][1], { icon: 'check' }) });
+      // «Del equipo» (en segundo plano) y el «Resumen del equipo», debajo de lo tuyo (bandeja_equipo.js).
+      if (tab === 'todo' || tab === 'avisos') o.after = [...TM.bandejaEquipo.section(S.inbox, { itemCard: (it) => itemCard(it), open: param === 'equipo' && !(param = null), repaint: () => paint(), reload: () => reload() }), ...(o.after || [])];
       body.replaceChildren(...V.render(list, o));
     }
     function todoEmpty() {
@@ -493,7 +543,9 @@ TM.view('bandeja', {
             ui.btn('Verlo ya', { small: true, onclick: stop(() => snooze(i, null)) }),
             ui.iconBtn('clock', { title: 'Cambiar cuándo', onclick: stop((e) => snoozeMenu(e.currentTarget, i)) }))))));
       }
-      const old = d.items.filter((i) => i.status !== 'new');
+      const solved = solvedFold();
+      if (solved) out.push(solved);
+      const old = d.items.filter((i) => i.status !== 'new' && i.status !== 'resolved');
       if (old.length) {
         out.push(h('details', { class: 'inbox-v-fold card' },
           h('summary', null, icon('check', 15), 'Avisos anteriores', h('span', { class: 'muted' }, String(old.length))),
@@ -558,6 +610,7 @@ TM.view('bandeja', {
             { label: 'Dejar de vigilar', icon: 'trash', danger: true, run: () => removeWatch(w) },
           ]) })),
         h('div', { class: 'muted small inbox-v-instr' }, firstSentence(w.instructions, 200)),
+        TM.bandejaEquipo.watchToggle(w, { reload: () => reloadWatch() }),
         w.last_status === 'failed' && w.last_error ? ui.notice(w.last_error, 'bad', { icon: 'x' }) : null);
     }
     function intervals(cur) {
@@ -605,7 +658,7 @@ TM.view('bandeja', {
     const avisoParam = /^aviso\/([^/]+)(\/asignar)?$/.exec(param || '');
     if (avisoParam && avisoParam[2]) TM.avisoAssign(avisoParam[1], { onChange: () => reload(300) });
     else if (avisoParam) openAviso(avisoParam[1]);
-    else if (param && !TABS.some((t) => t.id === param)) openAviso(param);
+    else if (param && param !== 'equipo' && !TABS.some((t) => t.id === param)) openAviso(param);
     TM.avisoReload = () => reload(300);
     ctx.onChange(() => reload(100));
     ctx.poll(() => reload(), 60000);
