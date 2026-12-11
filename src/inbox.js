@@ -6,6 +6,7 @@ import { changeSentence, forWhom } from './change_glance.js';
 import { timeNudges } from './timetrack.js';
 import { vaultInboxItems } from './vault_view.js';
 import { reminderInboxItems } from './reminders.js';
+import { learnedInboxItems } from './userlearn.js';
 
 /**
  * Bandeja de lo que espera a una persona, en un solo sitio: preguntas de los agentes, decisiones (planes, cambios,
@@ -25,7 +26,7 @@ import { reminderInboxItems } from './reminders.js';
 
 const RECENT_MS = 14 * 86400e3;
 const RANK = { urgent: 0, normal: 1, info: 2 };
-const KIND_RANK = { question: 0, meeting: 0, approval: 1, change: 1, vm: 1, access: 1, reauth: 1, proposal: 2, notice: 2, blocked: 3, time: 3, review: 4, reminder: 0 };
+const KIND_RANK = { question: 0, meeting: 0, approval: 1, change: 1, vm: 1, access: 1, reauth: 1, proposal: 2, notice: 2, blocked: 3, time: 3, review: 4, reminder: 0, learned: 5 };
 /** Una reunión se recuerda (la mano se levanta) desde 15 minutos antes; deja de verse media hora después de empezar. */
 export const MEETING_SOON_MS = 15 * 60_000;
 export const MEETING_GONE_MS = 30 * 60_000;
@@ -233,6 +234,8 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null } 
   try { items.push(...timeNudges(db, user, now)); } catch { /* sin datos de tiempo */ }
   // Recordatorios cuya hora ha llegado: su propia tarjeta (campana, «Recordatorio»). Solo los tuyos.
   try { items.push(...reminderInboxItems(db, user, now)); } catch { /* sin recordatorios */ }
+  // «He aprendido: …»: lo nuevo de «Lo que sé de ti», tranquilo y con «Deshacer». Solo lo tuyo.
+  try { items.push(...learnedInboxItems(db, user, now)); } catch { /* sin preferencias */ }
 
   items.sort((a, b) => RANK[a.severity] - RANK[b.severity] || KIND_RANK[a.kind] - KIND_RANK[b.kind]
     || (a.starts_at && b.starts_at ? a.starts_at - b.starts_at : 0) || b.created_at - a.created_at);

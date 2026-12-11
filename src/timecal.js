@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { logEvent } from './events.js';
+import { recordSignal } from './userlearn.js';
 import { listMcp, mcpOf } from './mcp/registry.js';
 import { validWebLinks } from './mcp/weblinks.js';
 import {
@@ -601,6 +602,11 @@ export function updateDraft(db, user, id, patch = {}, { now = Date.now() } = {})
   const it = cleanItem(merged, { today: dayOf(now) });
   db.prepare(`UPDATE time_entries SET day = ?, ticket_ref = ?, ticket_title = ?, client = ?, minutes = ?, start_hm = ?, end_hm = ?, description = ?, updated_at = ?
     WHERE id = ? AND user_id = ? AND status IN ('draft', 'failed')`).run(it.day, it.ticket_ref, it.ticket_title, it.client, it.minutes, it.start_hm, it.end_hm, it.description, now, id, user.id);
+  // Lo que retoca antes de imputar: una señal para «Lo que sé de ti» (antes y después, corto).
+  if (it.minutes !== e.minutes || it.description !== e.description || it.client !== e.client) {
+    recordSignal(db, user, { domain: 'imputacion', kind: 'draft_edited', subject: it.client || e.client, ref: id,
+      data: { before: { minutes: e.minutes, description: e.description.slice(0, 120), client: e.client }, after: { minutes: it.minutes, description: it.description.slice(0, 120), client: it.client } } });
+  }
   return publicEntry(db.prepare('SELECT * FROM time_entries WHERE id = ?').get(id));
 }
 
@@ -664,6 +670,7 @@ export async function imputeDrafts(db, user, body = {}, { caller, now = Date.now
       detail: { ticket: e.ticket_ref, minutes: e.minutes, day: e.day, connector: connector.name, tool: target.tool, status, origin: e.origin, ms: Date.now() - t0 },
     });
     results.push({ ...base, status, error });
+    if (status === 'applied') recordSignal(db, user, { domain: 'imputacion', kind: 'imputed', subject: e.client, ref: e.id, data: { minutes: e.minutes, description: e.description.slice(0, 200), origin: e.origin, edited: e.updated_at != null && e.updated_at > e.created_at } });
   }
   return { target, results, undo_note: `${target.system} no deja borrar ni cambiar una imputación desde Teamit: si te equivocas, corrígela en ${target.system}.` };
 }

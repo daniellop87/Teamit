@@ -3,6 +3,7 @@ import { RunError } from './errors.js';
 import { logEvent } from './events.js';
 import { parseBlock } from './protocol.js';
 import { REPEATS, describeDue, foldKeep, nextOccurrence, parseWhen, toolDate } from './reminder_dates.js';
+import { recordSignal } from './userlearn.js';
 
 /**
  * Recordatorios: lo que una persona tiene que revisar o hacer, con fecha o sin ella.
@@ -84,6 +85,11 @@ function own(db, user, id) {
   if (!r) throw new ReminderError('Recordatorio no encontrado', 404);
   return r;
 }
+// Lo que la persona decide sobre un recordatorio: una señal para «Lo que sé de ti» (regla y ámbito del detector, sin el título).
+const signal = (db, user, r, kind, data = {}) => recordSignal(db, user, {
+  domain: 'recordatorios', kind, rule: r.rule ?? '', scope: r.scope ?? '', scope_label: r.rule?.startsWith('email:') ? r.source_label.replace(/^Correo (de|a) /, '') : r.rule?.startsWith('ticket:') ? r.client : r.source_label,
+  subject: r.client ?? '', ref: r.id, data: { source: r.source, ...data },
+});
 const audit = (db, user, type, r, detail = {}) => logEvent(db, {
   actor: user ? `user:${user.username}` : 'system', type, entity_type: 'reminder', entity_id: r.id,
   // Son privados: al registro solo va de dónde sale, nunca el título ni la nota.
@@ -225,6 +231,7 @@ export function updateReminder(db, user, id, body = {}, { now = Date.now() } = {
       notified, status, status === 'active' ? null : r.done_at, now, r.id);
   const out = db.prepare('SELECT * FROM reminders WHERE id = ?').get(r.id);
   audit(db, user, 'reminder_updated', out, { fields: Object.keys(f) });
+  if (out.title !== r.title || out.due_at !== r.due_at) signal(db, user, r, 'edited', { title: out.title !== r.title, due_before: r.due_at ?? null, due_after: out.due_at ?? null });
   return publicReminder(out, now);
 }
 
@@ -234,6 +241,7 @@ export function deleteReminder(db, user, id) {
   if (r.source_key) db.prepare("UPDATE reminders SET status = 'dismissed', updated_at = ? WHERE id = ?").run(Date.now(), r.id);
   else db.prepare('DELETE FROM reminders WHERE id = ?').run(r.id);
   audit(db, user, 'reminder_deleted', r);
+  if (r.source_key && ['suggested', 'active'].includes(r.status)) signal(db, user, r, 'dismissed', { deleted: true });
   return { deleted: r.id };
 }
 
@@ -246,6 +254,7 @@ export function completeReminder(db, user, id, { now = Date.now() } = {}) {
   else db.prepare("UPDATE reminders SET status = 'done', done_at = ?, updated_at = ? WHERE id = ?").run(now, now, r.id);
   const out = db.prepare('SELECT * FROM reminders WHERE id = ?').get(r.id);
   audit(db, user, 'reminder_done', out, next != null ? { next: new Date(next).toISOString() } : {});
+  signal(db, user, r, 'completed');
   return publicReminder(out, now);
 }
 
@@ -271,6 +280,7 @@ export function snoozeReminder(db, user, id, body = {}, { now = Date.now() } = {
   db.prepare('UPDATE reminders SET due_at = ?, all_day = 0, notified_at = NULL, snooze_count = snooze_count + 1, updated_at = ? WHERE id = ?').run(t, now, r.id);
   const out = db.prepare('SELECT * FROM reminders WHERE id = ?').get(r.id);
   audit(db, user, 'reminder_snoozed', out, { until: new Date(t).toISOString() });
+  signal(db, user, r, 'snoozed', { preset: body.preset ?? null, due_before: r.due_at ?? null, due_after: t, count: out.snooze_count });
   return publicReminder(out, now);
 }
 
@@ -284,6 +294,7 @@ export function acceptReminder(db, user, id, body = {}, { now = Date.now() } = {
     .run(n.title, n.note, n.due_at, n.all_day, n.repeat, n.important, now, r.id);
   const out = db.prepare('SELECT * FROM reminders WHERE id = ?').get(r.id);
   audit(db, user, 'reminder_accepted', out);
+  signal(db, user, r, 'accepted', { title: out.title !== r.title, due_before: r.due_at ?? null, due_after: out.due_at ?? null });
   return publicReminder(out, now);
 }
 
@@ -293,6 +304,7 @@ export function dismissReminder(db, user, id, { now = Date.now() } = {}) {
   db.prepare("UPDATE reminders SET status = 'dismissed', updated_at = ? WHERE id = ?").run(now, r.id);
   const out = db.prepare('SELECT * FROM reminders WHERE id = ?').get(r.id);
   audit(db, user, 'reminder_dismissed', out);
+  signal(db, user, r, 'dismissed', { was: r.status });
   return publicReminder(out, now);
 }
 

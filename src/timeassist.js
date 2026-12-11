@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { callAgent } from './agentcall.js';
 import { logEvent } from './events.js';
+import { timeDefaults } from './userlearn.js';
 import { parseBlock } from './protocol.js';
 import {
   PERSONAL, TimeError, cleanTitle, connectorCaller, dayOf, dayRange, describe, fmtMinutes, fold, gestionTarget, hhmm, matchContext,
@@ -158,7 +159,8 @@ export function quickParse(text, { today, clients = [] } = {}) {
     const day = dayIn(seg, today) || lastDay || today;
     const minutes = start && end ? minsOfHm(end) - minsOfHm(start) : dur;
     if (!minutes && !ticket && out.length) { out.at(-1).nota = clip(`${out.at(-1).nota}${out.at(-1).nota ? ', ' : ''}${seg}`, 300); continue; }
-    if (!minutes) continue;
+    // Sin duración solo vale con un cliente conocido: la pone lo habitual con él («Lo que sé de ti»), si lo hay.
+    if (!minutes && !findClient(seg, clients)) continue;
     lastDay = day;
     const g = /\b([a-záéíóúñ]+(?:ando|iendo|endo))\b(.*)$/i.exec(seg.replace(/#?\s?\d{3,8}\b/g, ' '));
     const nota = g ? clip(`${g[1]}${g[2]}`.replace(/\s+(?:al|en el|el)\s*$/i, ''), 200) : '';
@@ -224,6 +226,11 @@ export async function resolve(db, user, raw, { ctx, caller = null, now = timeNow
     if (start && end && minsOfHm(end) <= minsOfHm(start)) end = '';
     let minutes = Math.round(Number(p.minutos ?? p.minutes));
     if (!(minutes > 0) && start && end) minutes = minsOfHm(end) - minsOfHm(start);
+    // Lo habitual con ese cliente («Lo que sé de ti»): la duración si no la dijo.
+    const saidClient = clip(p.cliente ?? p.client, 80);
+    let habit = saidClient ? timeDefaults(db, user, findClient(saidClient, ctx.clients) || saidClient) : null;
+    const learned = {};
+    if (!(minutes > 0) && habit?.minutes) { minutes = habit.minutes; learned.minutes = true; }
     if (!(minutes > 0) || minutes > 16 * 60) continue;
     if (start && !end && minsOfHm(start) + minutes < 24 * 60) end = `${String(Math.floor((minsOfHm(start) + minutes) / 60)).padStart(2, '0')}:${String((minsOfHm(start) + minutes) % 60).padStart(2, '0')}`;
     let ref = String(p.ticket ?? '').replace(/[^0-9]/g, '');
@@ -281,10 +288,15 @@ export async function resolve(db, user, raw, { ctx, caller = null, now = timeNow
       const other = inWindow.filter((b) => b.ticket_ref && ref && b.ticket_ref !== ref);
       if (other.length && other.reduce((a, b) => a + b.ended_at - b.started_at, 0) > ms / 2) warning = `En esa franja la actividad era sobre todo del #${other[0].ticket_ref}.`;
     } else if (start && end && day === today && minsOfHm(start) * 60_000 + d0 > now) warning = 'Esa franja todavía no ha llegado.';
-    const note = clip(p.nota ?? p.note, 600) || (inWindow.length ? describe(inWindow) : '');
+    habit ??= timeDefaults(db, user, client);
+    let note = clip(p.nota ?? p.note, 600);
+    if (!note && habit?.description) { note = habit.description; learned.description = true; }
+    if (!note && inWindow.length) note = describe(inWindow);
+    if (learned.minutes || learned.description) timeDefaults(db, user, habit.pref_id ? client || saidClient : '', { count: true });
     out.push({
       day, start_hm: start, end_hm: start ? end : '', minutes, ticket_ref: ref, ticket_title: clip(title, 200), client: clip(client, 80), description: note,
       how, needs_ticket: !ref, options, activity, warning,
+      ...(learned.minutes || learned.description ? { learned: { ...learned, pref_id: habit.pref_id, text: habit.text } } : {}),
     });
   }
   return out;

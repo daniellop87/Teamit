@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { logEvent } from './events.js';
 import { fold, gestionTarget } from './timetrack.js';
+import { assignSignal, boostCandidates } from './userlearn.js';
 
 /**
  * Equipo humano: las personas reales del equipo de IT. Los agentes las conocen (resumen corto en su contexto) y Teamit
@@ -484,15 +485,16 @@ export async function ticketInfo(db, ref, { caller, now = Date.now() }) {
  * Las 1–3 personas que mejor encajan con una incidencia (con su número de Gestión) o con un trabajo descrito a mano
  * (proyectos y tareas: { kind, ref, title, client, group, categories }).
  */
-export async function suggest(db, q, { caller, now = Date.now(), limit = 3 } = {}) {
+export async function suggest(db, q, { caller, now = Date.now(), limit = 3, user = null } = {}) {
   const kind = KINDS[q.kind] ? q.kind : 'ticket';
   let ticket;
   if (kind === 'ticket' && q.ref) ticket = await ticketInfo(db, q.ref, { caller, now });
   else ticket = { id: clip(q.ref, 12), subject: clip(q.title, 200), client: clip(q.client, 120), group: clip(q.group, 40), category: clip(q.category, 120), others: list(q.categories, 120, 10) };
   const people = listPeople(db);
-  const ranked = scoreCandidates(people, ticket, { now });
+  // Con quien pregunta: sube a la persona que suele elegir para esto («Lo que sé de ti»).
+  const ranked = boostCandidates(db, user, ticket, scoreCandidates(people, ticket, { now }), { now });
   const best = ranked.slice(0, limit);
-  if (ticket.id) lastRanking.set(String(ticket.id), { at: now, kind, title: ticket.subject, top: best });
+  if (ticket.id) lastRanking.set(String(ticket.id), { at: now, kind, title: ticket.subject, top: best, ticket });
   return { kind, ticket, candidates: best, considered: ranked.length };
 }
 
@@ -530,6 +532,7 @@ export function proposeAssignment(db, user, body = {}) {
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, kind, ref, clip(body.title, 200), p.id, p.name, p.gestion_id, clip(body.reason, 600), Number.isFinite(Number(body.score)) ? Number(body.score) : null, KINDS[kind], JSON.stringify(args), user.username, Date.now());
   logEvent(db, { actor: `user:${user.username}`, type: 'assignment_proposed', entity_type: 'person', entity_id: p.id, detail: { kind, ref } });
+  assignSignal(db, user, { kind, ref, person: p, ranking: lastRanking.get(ref), cached: ticketCache.get(ref)?.ticket });
   return publicAssignment(db.prepare('SELECT * FROM team_assignments WHERE id = ?').get(id));
 }
 
@@ -569,12 +572,15 @@ export async function approveAssignment(db, user, id, { caller }) {
   db.prepare('UPDATE team_assignments SET status = ?, result = ?, error = ?, decided_at = ? WHERE id = ?').run(r.status, r.output ?? '', r.error ?? '', Date.now(), id);
   ticketCache.delete(a.ref);
   logEvent(db, { actor: `user:${user.username}`, type: 'assignment_applied', entity_type: 'person', entity_id: a.person_id, detail: { kind: a.kind, ref: a.ref, tool: a.tool, status: r.status } });
+  assignSignal(db, user, { kind: a.kind, ref: a.ref, person: { id: a.person_id, name: a.person_name }, signal: 'approved' });
   return publicAssignment(db.prepare('SELECT * FROM team_assignments WHERE id = ?').get(id));
 }
 
 export function dismissAssignment(db, user, id) {
   const done = db.prepare("UPDATE team_assignments SET status = 'dismissed', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'proposed'").run(Date.now(), user.username, id);
   if (Number(done.changes) !== 1) throw new PeopleError('Esta asignación ya está decidida', 409);
+  const d = db.prepare('SELECT * FROM team_assignments WHERE id = ?').get(id);
+  assignSignal(db, user, { kind: d.kind, ref: d.ref, person: { id: d.person_id, name: d.person_name }, signal: 'dismissed' });
   return publicAssignment(db.prepare('SELECT * FROM team_assignments WHERE id = ?').get(id));
 }
 
@@ -621,6 +627,7 @@ export async function applyChatAssignment(db, action, payload, user, { caller })
   try { r = await assignInGestion(db, job, { caller }); } catch (err) { r = { status: 'failed', output: '', error: clip(err.message, 300) }; }
   db.prepare('UPDATE chat_actions SET status = ?, result = ?, error = ?, decided_at = ? WHERE id = ?').run(r.status, JSON.stringify({ output: r.output ?? '' }), r.error ?? '', Date.now(), action.id);
   logEvent(db, { actor: `user:${user.username}`, type: 'assignment_applied', entity_type: 'person', entity_id: job.person_id, detail: { kind: job.kind, ref: job.ref, source: 'chat', status: r.status } });
+  if (r.status === 'applied') assignSignal(db, user, { kind: job.kind, ref: String(job.ref), person: { id: job.person_id, name: payload.for_whom }, ranking: lastRanking.get(String(job.ref)), cached: ticketCache.get(String(job.ref))?.ticket, via: 'chat' });
 }
 
 /* ---------- lo que saben los agentes ---------- */

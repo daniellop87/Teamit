@@ -185,8 +185,8 @@
     const title = bare ? null : el('div', { class: 'ah-t' }, 'Crear incidencia');
     const wrap = el('div', { class: 'ah ah-form' }, title, el('div', { class: 'ah-mut' }, 'Pidiendo a Gestión los clientes y los valores de cada campo…'));
     const load = async (refresh) => {
-      let opt = null, missing = null;
-      try { const r = await api('GET', '/api/time/incident/options' + (refresh ? '?refresh=1' : '')); opt = r.options; missing = r.missing; } catch (e) { missing = { reason: e.message }; }
+      let opt = null, missing = null, habits = {};
+      try { const r = await api('GET', '/api/time/incident/options' + (refresh ? '?refresh=1' : '')); opt = r.options; missing = r.missing; habits = r.learned_action_types || {}; } catch (e) { missing = { reason: e.message }; }
       const o = opt || {};
       const lists = [];
       const select = (name, list, value, placeholder) => {
@@ -213,10 +213,13 @@
       const drawTypes = () => {
         const keep = typeCtl ? typeCtl.value : '';
         const list = allowedTypes();
-        typeCtl = control('action_type', list, list.length === 1 ? list[0] : keep);
+        // Lo que sueles usar con este cliente («Lo que sé de ti»), si es válido y no has elegido otro.
+        const habit = habits[client.value.trim()];
+        const usual = !keep && habit && (!list.length || list.includes(habit)) ? habit : '';
+        typeCtl = control('action_type', list, list.length === 1 ? list[0] : keep || usual);
         typeBox.replaceChildren(typeCtl);
         const own = byClient[client.value.trim()];
-        typeHint.textContent = own ? 'Este cliente solo admite: ' + own.join(', ') + '.' : '';
+        typeHint.textContent = [own ? 'Este cliente solo admite: ' + own.join(', ') + '.' : '', usual ? 'Sueles usar «' + usual + '» con este cliente.' : ''].filter(Boolean).join(' ');
       };
       const checkClient = () => {
         const v = client.value.trim();

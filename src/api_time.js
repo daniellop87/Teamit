@@ -2,6 +2,7 @@ import {
   DAY_RE, TimeError, assignBlocks, classifyUnknown, connectorCaller, dayOf, dayView, deleteRule, exportItems, forgetDay, getSettings,
   impute, ingestSamples, listRules, saveSettings, skipItems, timeTarget, undoEntry, weekOf, weekView,
 } from './timetrack.js';
+import { learnedActionTypes } from './userlearn.js';
 import { createIncident, incidentOptions, nowView, searchTickets, setNow, updateIncident } from './timenow.js';
 import {
   answerQuestion, calendarView, createDrafts, entriesCsv, imputeDrafts, listEntries, maybeSyncInBackground, nextQuestion, shiftDay, syncGestion,
@@ -62,7 +63,8 @@ export async function timeApi({ db, runtime, vault, req, res, url, user, parts, 
   if (id === 'now' && m === 'GET') return send(200, nowView(db, user, { now })), true;
   if (id === 'now' && m === 'POST') return send(200, setNow(db, user, await h.readJson(req), { now })), true;
   if (id === 'tickets' && m === 'GET') return send(200, { tickets: searchTickets(db, user, url.searchParams.get('q') ?? '', { now }) }), true;
-  if (id === 'incident' && sub === 'options' && m === 'GET') return send(200, await incidentOptions(db, { caller: call, refresh: url.searchParams.get('refresh') === '1' })), true;
+  // Con el tipo de actuación que suele usar con cada cliente («Lo que sé de ti»), para proponerlo de entrada.
+  if (id === 'incident' && sub === 'options' && m === 'GET') return send(200, { ...await incidentOptions(db, { caller: call, refresh: url.searchParams.get('refresh') === '1' }), learned_action_types: learnedActionTypes(db, user) }), true;
   if (id === 'incident' && !sub && m === 'POST') {
     const body = await h.readJson(req);
     try {
