@@ -546,7 +546,9 @@ function risksOf(text, skip = '') {
  * Devuelve null si el texto no da para más que su primera frase.
  */
 export function autoPanel(text, { titulo = '', now = Date.now() } = {}) {
-  const raw = String(text ?? '').replace(/```[\s\S]*?```/g, ' ').slice(0, 30_000);
+  // Sin bloques de código ni marcas de Markdown (negritas, títulos, citas, enlaces): solo el texto.
+  const raw = String(text ?? '').replace(/```[\s\S]*?```/g, ' ').slice(0, 30_000)
+    .replace(/\*\*|__|`/g, '').replace(/^[ \t]*(#{1,6}|>)[ \t]*/gm, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
   if (raw.trim().length < 40) return null;
   const first = sentences(raw.replace(/^\s*(diagn[oó]stico|resumen|origen)\s*:\s*/i, ''))[0] ?? '';
   const comps = [];

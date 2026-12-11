@@ -571,8 +571,9 @@ TM.view('tablero', {
       return { el, body };
     }
     // Un comentario de un agente con panel: el panel y su texto plegado debajo.
-    function commentBody(c) {
-      if (!c.panel || !TM.panel) return ui.md(c.body);
+    // Si ese panel ya es el de arriba, el comentario va solo con su texto (no se repite).
+    function commentBody(c, t) {
+      if (!c.panel || !TM.panel || (t && t.panel && t.panel.comment_id === c.id)) return ui.md(c.body);
       const chev = icon('chev', 13); chev.classList.add('chev');
       return h('div', { class: 'col', style: 'gap:8px;margin-top:6px' }, TM.panel.box({ panel: c.panel, source: 'agente', flat: true, ctx: { reply: replyBox } }),
         c.body ? h('details', { class: 'pn-fold' }, h('summary', null, chev, 'Ver el texto'), h('div', { class: 'pn-fold-b' }, ui.md(c.body))) : null);
@@ -654,7 +655,7 @@ TM.view('tablero', {
       const thread = [sec('Comentarios' + (t.comments.length ? ' (' + t.comments.length + ')' : '')),
         t.comments.length ? h('div', { class: 'tk-thread' }, t.comments.map((c) => {
           const w = who(c.author);
-          return h('div', { class: 'tk-c' }, w.av, h('div', { class: 'grow' }, h('div', { class: 'row', style: 'gap:8px' }, h('b', null, w.name), h('span', { class: 'muted small' }, TM.ago(c.created_at))), commentBody(c)));
+          return h('div', { class: 'tk-c' }, w.av, h('div', { class: 'grow' }, h('div', { class: 'row', style: 'gap:8px' }, h('b', null, w.name), h('span', { class: 'muted small' }, TM.ago(c.created_at))), commentBody(c, t)));
         })) : null];
       if (fold) { fold.body.append(...thread.filter(Boolean)); out.push(sec('Comentar')); } else out.push(...thread);
       out.push(h('div', { class: 'tk-compose' }, box, h('div', { class: 'row end' }, h('span', { class: 'muted small grow' }, 'Ctrl+Intro para enviar'), ui.btn('Comentar', { icon: 'send', onclick: send }))));

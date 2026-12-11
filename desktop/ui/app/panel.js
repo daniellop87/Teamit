@@ -17,7 +17,7 @@
   const DARK_INK = new Set([3]); // el ámbar lleva texto oscuro encima
   const TONE = {
     ok: { cls: 'ok', icon: 'check', label: 'Bien' },
-    aviso: { cls: 'warn', icon: 'flag', label: 'Atención' },
+    aviso: { cls: 'warn', icon: 'bang', label: 'Atención' },
     mal: { cls: 'bad', icon: 'x', label: 'Mal' },
     neutro: { cls: '', icon: 'spark', label: '' },
   };
@@ -60,10 +60,14 @@
 
   /* ---------- piezas comunes ---------- */
   const head = (t, right) => (t || right ? h('div', { class: 'pn-h' }, h('span', { class: 'grow' }, t || ''), right || null) : null);
+  // «Atención» lleva una exclamación (la aplicación no tiene ese icono); el resto, los de siempre.
+  const toneIcon = (name, size, sw) => (name !== 'bang' ? icon(name, size, sw)
+    : h('span', { style: 'display:inline-grid;place-items:center;flex:none' }, s('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': sw, 'stroke-linecap': 'round', 'aria-hidden': 'true' },
+      s('line', { x1: 12, y1: 5, x2: 12, y2: 14 }), s('line', { x1: 12, y1: 19, x2: 12.01, y2: 19 }))));
   const toneMark = (t) => {
     const x = TONE[t];
     if (!x || !x.label) return null;
-    return h('span', { class: 'pn-tone ' + x.cls, title: x.label, 'aria-label': x.label }, icon(x.icon, 12, 2.2));
+    return h('span', { class: 'pn-tone ' + x.cls, title: x.label, 'aria-label': x.label }, toneIcon(x.icon, 12, 2.2));
   };
   /** Ver los datos de un gráfico como tabla (el gráfico nunca es la única forma de leerlos). */
   function dataTable(cols, rows) {
@@ -94,7 +98,7 @@
   R.estado = (c) => {
     const t = TONE[c.nivel] || TONE.neutro;
     return h('div', { class: 'pn-state ' + t.cls, role: 'status' },
-      h('span', { class: 'pn-state-i' }, icon(t.icon, 16, 2.2)),
+      h('span', { class: 'pn-state-i' }, toneIcon(t.icon, 16, 2.2)),
       h('div', { class: 'grow' }, h('b', null, c.titulo), c.motivo ? h('div', { class: 'muted small selectable' }, c.motivo) : null));
   };
   R.kpis = (c) => h('div', { class: 'pn-kpis' }, c.items.map((k) => {
@@ -302,7 +306,8 @@
   /** El panel con su cabecera: de dónde sale y, si es automático, el botón para hacerlo mejor. */
   function box(o) {
     const src = o.source || (o.panel && o.panel.auto ? 'auto' : 'agente');
-    const [lab, why] = SOURCE[src] || SOURCE.agente;
+    // Si el modelo no dio un panel válido se guardó el automático: se dice que es automático (y no se vuelve a pedir).
+    const [lab, why] = SOURCE[o.panel && o.panel.auto ? 'auto' : src] || SOURCE.agente;
     const canMake = o.kind && o.id && (src === 'auto' || !o.panel);
     const top = h('div', { class: 'pn-top' },
       h('span', { class: 'pn-top-t' }, icon('spark', 14), o.title || 'De un vistazo'),
