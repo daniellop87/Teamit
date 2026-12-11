@@ -1,6 +1,8 @@
 import {
-  WATCH_TEMPLATES, WatchError, acceptItem, backfillBriefs, countNew, createWatch, deleteWatch, dismissItem, listItems, listWatches, recentReminders, runWatchNow, snoozeItem, updateWatch,
+  WATCH_TEMPLATES, WatchError, acceptItem, backfillBriefs, countNew, createWatch, deleteWatch, dismissItem, getItem, listItems, listWatches, recentReminders, runWatchNow, snoozeItem, updateWatch,
 } from './watch.js';
+import { assignItem, assignOptions } from './watch_assign.js';
+import { connectorCaller } from './timetrack.js';
 import { ActionError, applyAction, dismissAction, listActions, redirectAction } from './connector_actions.js';
 import { usableConnectors } from './mcp/registry.js';
 
@@ -9,7 +11,7 @@ import { usableConnectors } from './mcp/registry.js';
  * Las vigilancias las crean los administradores (usan los conectores de la empresa) y son privadas de quien las crea.
  * Devuelve true si atendió la petición.
  */
-export async function watchApi({ db, runtime, vault, settings, worker = null, req, res, url, user, parts, env, h, access }) {
+export async function watchApi({ db, runtime, vault, settings, worker = null, req, res, url, user, parts, env, h, access, caller = null }) {
   const [resource, id, sub, subId] = parts;
   if (resource !== 'watch' && resource !== 'changes') return false;
   const send = (status, body) => h.send(res, status, body);
@@ -49,6 +51,21 @@ export async function watchApi({ db, runtime, vault, settings, worker = null, re
     }
     if (id === 'count' && req.method === 'GET') {
       send(200, { new: countNew(db, user), reminders: recentReminders(db, user), changes: listActions(db, access, { status: 'proposed' }).length });
+      return true;
+    }
+    // Un aviso con su «por qué» y la revisión que lo vio.
+    if (id === 'items' && sub && !subId && req.method === 'GET') {
+      send(200, getItem(db, sub, user));
+      return true;
+    }
+    // «Asignar a una persona»: GET da las sugerencias; POST { person_id, mode: incident|remind, fields, confirm }.
+    if (id === 'items' && sub && subId === 'assign' && req.method === 'GET') {
+      send(200, assignOptions(db, sub, user, { access }));
+      return true;
+    }
+    if (id === 'items' && sub && subId === 'assign' && req.method === 'POST') {
+      const body = await h.readJson(req);
+      send(200, await assignItem(db, sub, user, body, { access, caller: caller ?? connectorCaller({ db, vault, runtime, env }) }));
       return true;
     }
     if (id === 'items' && sub && subId === 'snooze' && req.method === 'POST') {

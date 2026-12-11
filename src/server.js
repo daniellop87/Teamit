@@ -349,7 +349,7 @@ export function createApp({
       if (await mcpApi({ db, vault, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await browserApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await voiceApi({ db, vault, req, res, url, user, parts, env: process.env, fetch: fetchImpl ?? globalThis.fetch, h: helpers })) return undefined;
-      if (await watchApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      if (await watchApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access, caller: timeCaller })) return undefined;
       if (await chatApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access, caller: timeCaller })) return undefined;
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await inboxApi({ db, req, res, user, parts, h: helpers, access, worker: jobs, vault })) return undefined;

@@ -136,16 +136,20 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null } 
       });
       continue;
     }
+    // «Que lo haga un agente» dice a qué agente si es uno solo; sin tareas propuestas, solo se marca como atendido.
+    const crew = [...new Set((Array.isArray(i.tickets) ? i.tickets : []).map((t) => t.assignee_id).filter(Boolean))];
+    const agentLabel = !crew.length ? 'Marcar como atendido' : crew.length === 1 ? `Encargar a un agente: ${who(crew[0]).name}` : 'Que lo haga un agente';
     items.push({
       key: `notice:${i.id}`, kind: 'notice', id: i.id, severity: i.severity === 'urgent' ? 'urgent' : i.severity === 'info' ? 'info' : 'normal',
       who: who('it-manager'), from: clip(b.who, 120), title: i.title, ask: clip(b.ask, 300), body: clip(i.summary, 600),
       proposal: clip(b.action || i.proposal, 300), source: b.source || '', link: b.link || '#/avisos', reminder: Boolean(i.reminded_at),
       created_at: i.reminded_at || i.created_at, ...glance(b, i),
+      // Por qué te aviso: la misma frase en todas las pantallas (watch_why.js).
+      why: i.why, watch_name: i.watch_name,
       actions: [
-        ...(Array.isArray(i.tickets) && i.tickets.length
-          ? [act('accept', 'Encargar', 'POST', `/api/watch/items/${i.id}/accept`, { primary: true, body: {} })]
-          : []),
-        act('snooze', 'En 1 h', 'POST', `/api/watch/items/${i.id}/snooze`, { body: { until: now + 3600e3 }, later: true }),
+        act('accept', agentLabel, 'POST', `/api/watch/items/${i.id}/accept`, { primary: true, body: {}, agents: crew.map((a) => who(a).name) }),
+        act('assign', 'Asignar a una persona', 'GO', `#/bandeja/aviso/${i.id}/asignar`),
+        act('snooze', 'Posponer 1 h', 'POST', `/api/watch/items/${i.id}/snooze`, { body: { until: now + 3600e3 }, later: true }),
         act('dismiss', 'Descartar', 'POST', `/api/watch/items/${i.id}/dismiss`, { body: {} }),
       ],
     });

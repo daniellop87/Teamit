@@ -300,12 +300,14 @@ function ownBlocks(db, user, ids) {
  * Crea una incidencia en Gestión con los campos que la persona ha revisado (nunca con otro conector) y, si lo pide, le pasa
  * el tiempo: asigna esos ratos a la incidencia nueva y lo imputa con comentar_ticket.
  */
-export async function createIncident(db, user, body = {}, { caller, now = Date.now() } = {}) {
+export async function createIncident(db, user, body = {}, { caller, now = Date.now(), assigneeId = null } = {}) {
   const f = body.fields ?? {};
   const fields = {};
   for (const k of CREATE_FIELDS) { const v = clip(f[k], k === 'description' ? 4000 : 200); if (v) fields[k] = v; }
   const lack = Object.entries(REQUIRED).filter(([k]) => !fields[k]).map(([, l]) => l);
   if (lack.length) throw new TimeError(`Falta: ${lack.join(', ')}`, 400);
+  // El técnico al que se asigna al crearla: solo lo pone Teamit (desde «Asignar a una persona» de un aviso), nunca el cuerpo.
+  if (assigneeId) fields.assignee_id = clip(assigneeId, 60);
   if (fields.priority && !['NONE', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].includes(fields.priority)) throw new TimeError('Prioridad no válida', 400);
   const blockIds = ownBlocks(db, user, body.block_ids);
   const { target, missing } = gestionTarget(db, 'crear_ticket');
