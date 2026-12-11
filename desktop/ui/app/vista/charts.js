@@ -107,7 +107,9 @@
   /* ================================================================ piezas comunes */
 
   const HEIGHT = { sm: 170, md: 230, lg: 310 };
-  const W = 600;
+  // Ancho de dibujo (unidades del viewBox). Se ajusta al ancho real del hueco (render.js, fitChart) para que el texto
+  // salga siempre a su tamaño: 600 de partida.
+  let W = 600;
   const textW = (s, px) => String(s).length * (px || 11) * 0.56;
   const clipLabel = (s, max) => { s = String(s == null ? '' : s); return s.length > max ? s.slice(0, Math.max(1, max - 1)) + '…' : s; };
   /** Barra con el extremo de datos redondeado (dir: up, down, right, left). */
@@ -554,7 +556,7 @@
     const ax = svg('g', { class: 'vs-axis' });
     const days = (t1 - t0) / 86400000;
     const stepDays = days <= 21 ? 1 : days <= 70 ? 7 : 0;
-    if (stepDays) { for (let d = t0; d <= t1; d += stepDays * 86400000) { ax.appendChild(svg('line', { x1: x(d), x2: x(d), y1: top - 4, y2: H, class: 'vs-gl' })); if (stepDays === 7 || (d - t0) / 86400000 % Math.ceil(days / 10) === 0) ax.appendChild(svg('text', { x: x(d) + 3, y: 12, text: new Date(d).toLocaleDateString('es-ES', { day: 'numeric', month: 'short', timeZone: 'UTC' }) })); } }
+    if (stepDays) { const px = x(t0 + stepDays * 86400000) - x(t0); const every = Math.max(1, Math.ceil(52 / Math.max(1, px))); let k = 0; for (let d = t0; d <= t1; d += stepDays * 86400000, k++) { ax.appendChild(svg('line', { x1: x(d), x2: x(d), y1: top - 4, y2: H, class: 'vs-gl' })); if (k % every === 0 && x(d) + 46 <= W) ax.appendChild(svg('text', { x: x(d) + 3, y: 12, text: new Date(d).toLocaleDateString('es-ES', { day: 'numeric', month: 'short', timeZone: 'UTC' }) })); } }
     else { const dt = new Date(t0); dt.setUTCDate(1); for (let m = dt.getTime(); m <= t1; ) { const md = new Date(m); if (m >= t0) { ax.appendChild(svg('line', { x1: x(m), x2: x(m), y1: top - 4, y2: H, class: 'vs-gl' })); } ax.appendChild(svg('text', { x: Math.max(labelW, x(m)) + 3, y: 12, text: md.toLocaleDateString('es-ES', { month: 'short', year: '2-digit', timeZone: 'UTC' }) })); md.setUTCMonth(md.getUTCMonth() + 1); m = md.getTime(); } }
     root.appendChild(ax);
     const groups = [...new Set(items.map((i) => i.group || ''))];
@@ -658,8 +660,13 @@
     return root;
   }
 
+  /** Dibuja con un ancho concreto (300-960) y lo deja como estaba. */
+  const withWidth = (fn) => (p, b, rc, w) => { const prev = W; W = Math.max(300, Math.min(960, Math.round(w || 600))); try { return fn(p, b, rc); } finally { W = prev; } };
+  /** Los que ocupan todo el ancho: se vuelven a dibujar al ancho real. Los redondos y los pequeños múltiplos, no. */
+  const FIT = ['chart.bar', 'chart.line', 'chart.area', 'chart.heatmap', 'chart.scatter', 'chart.histogram', 'chart.funnel', 'chart.waterfall', 'chart.gantt', 'chart.treemap', 'chart.bullet', 'chart.sankey'];
+
   V.charts = {
-    niceTicks, linear, band, histogramBins, squarify, sankeyLayout, barPath, topItems, sparkline,
+    FIT, niceTicks, linear, band, histogramBins, squarify, sankeyLayout, barPath, topItems, sparkline,
     render: {
       'chart.bar': chartBar, 'chart.line': (p) => chartLine(p, false), 'chart.area': (p) => chartLine(p, true),
       'chart.donut': (p) => chartPie(p, true), 'chart.pie': (p) => chartPie(p, false), 'chart.heatmap': chartHeatmap,
@@ -668,4 +675,5 @@
       'chart.sankey': chartSankey, 'chart.multiples': chartMultiples,
     },
   };
+  for (const k of FIT) V.charts.render[k] = withWidth(V.charts.render[k]);
 })(typeof TeamitVista !== 'undefined' ? TeamitVista : (window.TeamitVista = window.TeamitVista || {}));

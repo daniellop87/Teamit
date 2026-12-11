@@ -137,6 +137,35 @@
 
   /* ================================================================ bloques */
 
+  /**
+   * Un gráfico al ancho real de su hueco: se dibuja a 600 y, en cuanto se sabe cuánto mide, otra vez a ese ancho (y al
+   * cambiar el tamaño de la ventana). Así el texto sale a su tamaño en una tarjeta estrecha y en una pantalla ancha.
+   */
+  function fitChart(b, p, rc) {
+    let w = 600;
+    const draw = () => V.charts.render[b.type](p, b, rc, w);
+    const first = draw();
+    if (typeof ResizeObserver === 'undefined' || typeof requestAnimationFrame === 'undefined') return first;
+    const box = el('div', { class: 'vs-fit' }, first);
+    let pend = 0;
+    const ro = new ResizeObserver(() => {
+      if (pend) return;
+      pend = requestAnimationFrame(() => {
+        pend = 0;
+        if (!box.isConnected) { ro.disconnect(); return; }
+        const s = box.querySelector('svg.vs-svg');
+        const pe = s && s.parentElement;
+        if (!pe) return;
+        const cs = getComputedStyle(pe);
+        const avail = pe.clientWidth - parseFloat(cs.paddingLeft || 0) - parseFloat(cs.paddingRight || 0);
+        const target = Math.max(300, Math.min(960, Math.round(avail)));
+        if (avail > 0 && Math.abs(target - w) > 24) { w = target; box.replaceChildren(draw()); }
+      });
+    });
+    ro.observe(box);
+    return box;
+  }
+
   /** Dibuja un bloque. Nunca lanza: si algo falla, sale una nota en su sitio. */
   function block(b, rc) {
     try {
@@ -145,7 +174,7 @@
       if (b.data && rc.fetchData && !b._loaded) return dataBlock(b, rc);
       let node;
       if (R[b.type]) node = R[b.type](p, b, rc);
-      else if (V.charts && V.charts.render[b.type]) node = V.charts.render[b.type](p, b, rc);
+      else if (V.charts && V.charts.render[b.type]) node = V.charts.FIT.includes(b.type) ? fitChart(b, p, rc) : V.charts.render[b.type](p, b, rc);
       else if (V.diagrams && V.diagrams.render[b.type]) node = V.diagrams.render[b.type](p, b, rc);
       else return el('div', { class: 'vs-state error' }, icon('x', 14), 'Pieza desconocida');
       if (p.ariaLabel && node.setAttribute) node.setAttribute('aria-label', p.ariaLabel);

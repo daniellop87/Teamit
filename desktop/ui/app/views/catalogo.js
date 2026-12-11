@@ -34,9 +34,9 @@ TM.view('catalogo', {
       function card(c) {
         const pre = h('pre', { class: 'vs-cat-json', hidden: true }, json(c.examples && c.examples.length === 1 ? c.examples[0] : c.examples));
         const demo = h('div', { class: 'vs-cat-demo' });
-        // Se dibuja al verse (son muchas): así la galería abre rápido.
+        // Se dibujan por tandas (son muchas): la galería abre rápido y sigue dibujando sin bloquear.
         const draw = () => { if (demo.dataset.done) return; demo.dataset.done = '1'; demo.replaceChildren(...(c.examples || []).map((ex) => VT.render({ v: 1, blocks: [ex] }, { demo: true, showTitle: false, ctx: { ...ctx, isAdmin: true } }))); };
-        if ('IntersectionObserver' in window) { const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { io.disconnect(); draw(); } }, { rootMargin: '400px' }); io.observe(demo); } else draw();
+        pending.push(draw);
         return h('section', { class: 'card vs-cat-card', id: 'pieza-' + c.type.replace(/\./g, '-') },
           h('div', { class: 'vs-cat-h' },
             h('div', { class: 'grow' }, h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' }, h('b', null, c.title), h('code', { class: 'vs-cat-type' }, c.type), ui.badge(V.FAMILIES[c.family]), c.bind ? ui.badge('datos vivos', 'blue', { title: 'Admite data: { provider, params }' }) : null),
@@ -50,8 +50,17 @@ TM.view('catalogo', {
       function draw() {
         const q = st.q.trim().toLowerCase();
         const shown = comps.filter((c) => (!st.fam || c.family === st.fam) && (!q || (c.type + ' ' + c.title + ' ' + c.desc).toLowerCase().includes(q)));
-        list.replaceChildren(...(shown.length ? shown.map(card) : [ui.card({ body: ui.empty('Sin resultados', 'Prueba con otras palabras.', { icon: 'search' }) })]));
+        pending = [];
+        const gen = ++drawGen;
+        // Por familias, cada una con su título; dentro, en dos columnas.
+        const groups = Object.keys(V.FAMILIES).map((f) => [f, shown.filter((c) => c.family === f)]).filter(([, cs]) => cs.length);
+        list.replaceChildren(...(shown.length
+          ? groups.map(([f, cs]) => h('div', { class: 'vs-cat-fam' }, h('div', { class: 'nav-group' }, V.FAMILIES[f] + ' · ' + cs.length), h('div', { class: 'vs-cat-cols' + (f === 'diagram' ? ' one' : '') }, ...cs.map(card))))
+          : [ui.card({ body: ui.empty('Sin resultados', 'Prueba con otras palabras.', { icon: 'search' }) })]));
+        const next = () => { if (gen !== drawGen) return; pending.splice(0, 8).forEach((f) => f()); if (pending.length) setTimeout(next, 16); };
+        next();
       }
+      let pending = [], drawGen = 0;
       draw();
       return h('div', null,
         h('div', { class: 'row wrap', style: 'gap:10px;margin-bottom:12px' }, ui.chips(fams, '', (f) => { st.fam = f; draw(); }), h('span', { class: 'grow' }),
@@ -103,12 +112,12 @@ TM.view('catalogo', {
     /* ---------- área de pruebas ---------- */
     function probar() {
       const sample = { v: 1, title: 'Semana del equipo', layout: 'page', blocks: [
-        { type: 'grid', props: { cols: 3, children: [
+        { type: 'grid', props: { columns: 3, children: [
           { type: 'kpi', props: { label: 'Tickets abiertos', value: 26, delta: -3, good: 'down', icon: 'ticket' } },
           { type: 'kpi', props: { label: 'Horas imputadas', value: 31.5, unit: 'h', icon: 'clock' } },
           { type: 'kpi', props: { label: 'Avisos urgentes', value: 2, icon: 'bell' } }] } },
         { type: 'chart.bar', props: { title: 'Tickets por estado', items: [{ label: 'Por hacer', value: 9 }, { label: 'En curso', value: 7 }, { label: 'Revisión', value: 4 }, { label: 'Bloqueado', value: 2 }] } },
-        { type: 'actionbar', props: { actions: [{ id: 'reminder.create', label: 'Recordármelo el lunes', args: { title: 'Revisar la semana', due: '2026-12-14' } }] } }] };
+        { type: 'actionbar', props: { text: '¿Te lo recuerdo?', align: 'between' }, actions: [{ id: 'reminder.create', label: 'Recordármelo el lunes', args: { title: 'Revisar la semana', due: '2026-12-14' } }] }] };
       const ta = ui.textarea({ value: json(sample), rows: 18, code: true });
       const out = h('div', { class: 'vs-cat-out' });
       const info = h('div', { class: 'muted small' });
@@ -137,6 +146,8 @@ TM.view('catalogo', {
         show({ spec: r.spec, issues: r.issues || [] }, h('div', null, (SRC[r.source] || r.source) + (r.cost_usd ? ' · ' + r.cost_usd.toFixed(4) + ' $' : '') + (r.why ? ' · ' + r.why : '')));
       }
       const max = manifest ? manifest.max_usd : 0.03;
+      // El ejemplo sale dibujado nada más entrar.
+      setTimeout(() => { validate().catch(() => {}); }, 0);
       return h('div', { class: 'vs-cat-play' },
         h('div', { class: 'vs-cat-play-l' },
           ui.card({ title: 'Vista en JSON', body: h('div', { class: 'col', style: 'gap:10px' }, ta, h('div', { class: 'row wrap', style: 'gap:8px' },
