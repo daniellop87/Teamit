@@ -273,7 +273,7 @@
       h('div', { class: 'cb-eh' }, h('div', { class: 'grow', style: 'min-width:0' },
         h('div', { class: 'cb-crumbs muted small' }, e.group, ' · ', h('span', { class: 'mono' }, e.id)),
         h('h2', null, e.name),
-        h('div', { class: 'cb-what' }, h('b', null, 'Qué le afecta: '), nf(e.blocks.length) + ' bloques (' + nf(editable.length) + ' editables), ' + (e.instructions ? 'sus instrucciones, ' : '') + nf((e.skills || []).length) + ' habilidades' + (e.tools ? ', herramientas' : '') + (s ? ' y sus ajustes' : '') + '.')),
+        h('div', { class: 'cb-what' }, h('b', null, 'Qué le afecta: '), nf(e.blocks.length) + ' bloques (' + nf(editable.length) + ' editables), ' + (e.instructions ? 'sus instrucciones, ' : '') + nf((e.skills || []).length) + ' habilidades' + (e.tools ? ', herramientas' : '') + (e.design_hub ? ', el hub de diseño' + (e.design_hub.connected ? '' : ' (sin conectar)') : '') + (s ? ' y sus ajustes' : '') + '.')),
         ui.btn('Prompt completo', { icon: 'eye', onclick: () => fullPromptModal(e, go) })),
       e.error ? ui.notice('Con los datos de ejemplo no se pudo montar entero: ' + e.error, 'warn', { icon: 'flag' }) : null,
       sec('Bloques del prompt', h('span', { class: 'muted small' }, 'En el orden en que se usan'), blocks),
@@ -282,6 +282,7 @@
         : h('div', { class: 'muted small' }, 'No lleva instrucciones de agente propias.')),
       sec('Habilidades', null, skills),
       sec('Herramientas', null, tools),
+      e.design_hub && TM.hubDiseno ? sec('Hub de diseño', null, TM.hubDiseno.mapSection(e, () => { resetMap(); go('mapa', e.id, true); })) : null,
       sec('Modelo, esfuerzo y presupuesto', s ? ui.btn('Cambiar', { small: true, icon: 'edit', onclick: () => settingsModal(e.settings_key, () => { resetMap(); go('mapa', e.id, true); }) }) : null,
         h('div', { class: 'small' + (s && s.is_default ? ' muted' : '') }, s ? settingsSummary(s) : 'Lo decide quien lo llama (no tiene ajustes propios).')),
       sec('Flujos donde se usa', null, e.flows.length ? h('div', { class: 'cb-badges' }, e.flows.map((f) => ui.badge(f))) : h('div', { class: 'muted small' }, '—')));

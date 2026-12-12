@@ -35,8 +35,10 @@ TM.view('disenos', {
       : h('div', { class: 'rv-sc' }, h('b', { style: 'color:' + scoreColor(s) }, String(s)), ui.bar(s / 100, scoreColor(s))));
 
     /* ---------- lista ---------- */
-    const headBox = h('div'), toolsBox = h('div', { class: 'row wrap rv-tools' }), listBox = h('div');
-    root.replaceChildren(headBox, toolsBox, listBox);
+    const headBox = h('div'), hubBox = h('div', { style: 'margin-bottom:14px' }), toolsBox = h('div', { class: 'row wrap rv-tools' }), listBox = h('div');
+    root.replaceChildren(headBox, hubBox, toolsBox, listBox);
+    // El hub de diseño: donde diseñan los agentes (si está conectado, sus canales y cuántos diseños hay en cada uno).
+    if (TM.hubDiseno) TM.hubDiseno.hubCard(hubBox);
     const search = ui.input({ placeholder: 'Buscar por nombre…', oninput: () => { q = search.value.trim().toLowerCase(); paintList(); } });
 
     function paint() {
