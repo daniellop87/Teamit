@@ -1,4 +1,5 @@
 import { tokens } from './memory.js';
+import { isDesignRequest, looksLikeDesignHub } from './design_hub.js';
 
 /**
  * Cuántas herramientas de conectores caben en una llamada al modelo.
@@ -56,6 +57,7 @@ const json = (s, d) => { try { return JSON.parse(s); } catch { return d; } };
 export function scoreConnectors(db, servers, { text = '', history = [] } = {}) {
   const now = tokens(text);
   const before = tokens(history.slice(-6).map((m) => m.body ?? m).join(' '));
+  const design = isDesignRequest(text);
   let memory = [];
   try { memory = db.prepare('SELECT connector, tool, tasks FROM tool_usage WHERE ok > 0 ORDER BY ok DESC LIMIT 300').all(); } catch { /* sin memoria de herramientas */ }
   return servers.map((s) => {
@@ -79,6 +81,8 @@ export function scoreConnectors(db, servers, { text = '', history = [] } = {}) {
       for (const w of now) if (t.has(w)) hit += 1;
       if (hit) score += Math.min(4, hit * 2);
     }
+    // Una petición de diseño se hace con el hub de diseño: entra siempre, aunque no se nombre.
+    if (design && looksLikeDesignHub((s.tools ?? []).map((t) => t.name))) score += 20;
     return { id: s.id, name: s.name, score, est_tokens: Number(s.est_tokens ?? 0), gestion: isGestion(s) };
   });
 }
