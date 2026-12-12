@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { PromptError, getPrompt } from './prompts.js';
 import { activeVersionId, auditCerebro, draftOf, recordVersion, versionById, versionsOf } from './prompt_store.js';
+import { hubConnected } from './design_hub.js';
 
 export const SKILL_MAX_BODY = 20_000;
 export const SKILL_MAX_PER_AGENT = 30;
@@ -19,6 +20,15 @@ export const SKILL_MODES = ['demanda', 'siempre'];
 export const SKILL_TOOL = 'mcp__teamit_habilidades__leer_habilidad';
 export const SKILL_MAX_TITLE = 120;
 export const SKILL_MAX_WHEN = 600;
+/** La habilidad del hub de diseño (src/hub_skill.js): solo llega a los agentes con el hub conectado. */
+export const HUB_SKILL_ID = 'hab-hub-diseno';
+
+/** ¿Se quita la habilidad del hub? Sí cuando el hub de diseño no está conectado (no sirve de nada sin él). */
+function hubSkillHidden(db) {
+  try { return !hubConnected(db); } catch { return true; }
+}
+/** Las habilidades que le llegan al modelo: todas, menos la del hub si no está conectado. */
+const reaching = (db, list) => (list.some((s) => s.id === HUB_SKILL_ID) && hubSkillHidden(db) ? list.filter((s) => s.id !== HUB_SKILL_ID) : list);
 
 const vid = (id) => `skill.${id}`;
 const clean = (v) => String(v ?? '').replace(/\r/g, '').trim();
@@ -148,7 +158,7 @@ export function skillIndexLine(s) {
  * `force`, esa habilidad va completa aunque sea «bajo demanda» (en un ensayo no hay herramientas).
  */
 export function skillDocsContext(db, agentId, { tools = false, swap = null, force = false } = {}) {
-  const list = attachedSkills(db, agentId).map((s) => (swap && s.id === swap.id ? { ...s, ...swap, mode: force ? 'siempre' : s.mode } : s));
+  const list = reaching(db, attachedSkills(db, agentId)).map((s) => (swap && s.id === swap.id ? { ...s, ...swap, mode: force ? 'siempre' : s.mode } : s));
   const full = list.filter((s) => s.mode === 'siempre');
   const index = tools ? list.filter((s) => s.mode !== 'siempre') : [];
   if (!full.length && !index.length) return '';
@@ -167,4 +177,4 @@ export function withSkillDocs(db, agent, opts = {}) {
 }
 
 /** ¿Tiene alguna habilidad «bajo demanda»? (Entonces, si se puede, se le da leer_habilidad.) */
-export const hasOnDemand = (db, agentId) => attachedSkills(db, agentId).some((s) => s.mode !== 'siempre');
+export const hasOnDemand = (db, agentId) => reaching(db, attachedSkills(db, agentId)).some((s) => s.mode !== 'siempre');

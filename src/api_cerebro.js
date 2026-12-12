@@ -15,11 +15,14 @@ import { ENSAYO_MAX_USD, DAY_MAX_USD, caseFromRun, caseFromTicket, caseFromWatch
 import { agentMap, fullPrompt } from './cerebro_map.js';
 import { listMcp, toolsOf } from './mcp/registry.js';
 import { skillReadCount } from './cerebro.js';
+import { DESIGN_AGENTS, findDesignHub, hubAllowedBy } from './design_hub.js';
 
 /** Lo que el mapa añade a cada entrada desde la base real: instrucciones, habilidades, herramientas y ajustes. */
 export function mapExtras(db) {
   const connectors = listMcp(db).filter((c) => c.enabled).map((c) => ({ id: c.id, name: c.name, tools: toolsOf(db, c.id).filter((t) => t.policy !== 'off').length }));
   const agents = new Map(listAgents(db).map((a) => [a.id, a]));
+  let hub = null;
+  try { hub = findDesignHub(db); } catch { hub = null; }
   return (e) => {
     const a = e.agent_id ? agents.get(e.agent_id) : null;
     const skills = e.agent_id ? attachedSkills(db, e.agent_id).map((s) => ({ id: s.id, title: s.title, mode: s.mode, reads: skillReadCount(db, s.id, e.agent_id) })) : [];
@@ -33,6 +36,11 @@ export function mapExtras(db) {
         restricted: !!s?.tools, skills_tool: !!(e.agent_id && hasOnDemand(db, e.agent_id)), write_rule: e.kind === 'watch' ? 'Solo consulta' : 'Los cambios necesitan aprobación',
       } : null,
       settings: s ? { ...s, is_default: isDefault(s) } : null,
+      // El hub de diseño: a quién afecta (los que diseñan y el chat), si está conectado y si sus ajustes le dejan usarlo.
+      design_hub: (e.kind === 'chat' || (e.kind === 'ticket' && DESIGN_AGENTS.includes(e.agent_id))) ? {
+        connected: !!hub?.usable, name: hub?.name ?? null, channels: hub?.channels ?? [], reason: hub?.reason ?? 'No está en Integraciones',
+        ...hubAllowedBy(db, hub, s), skill: skills.find((k) => k.id === 'hab-hub-diseno')?.mode ?? null, target: e.settings_key,
+      } : null,
     };
   };
 }
@@ -68,6 +76,7 @@ export async function cerebroApi({ db, runtime, req, res, user, parts, env = pro
       areas: AREAS, lock_reasons: LOCK_REASONS, limits: { prompt: MAX_PROMPT_CHARS, skill_body: SKILL_MAX_BODY, skills_per_agent: SKILL_MAX_PER_AGENT, improve_usd: getImproveSettings(db).max_usd, ensayo_usd: ENSAYO_MAX_USD, day_usd: DAY_MAX_USD },
       improve: getImproveSettings(db),
       prompts: listPrompts(db), agents: listAgents(db), skills: listSkillDocs(db),
+      tool_requests: (() => { try { return db.prepare("SELECT COUNT(*) AS n FROM tool_requests WHERE status = 'nueva'").get().n; } catch { return 0; } })(),
     });
   }
 

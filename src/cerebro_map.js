@@ -12,6 +12,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PROMPTS, defaultText, promptEntry, promptScope } from './prompts.js';
+import { findDesignHub } from './design_hub.js';
+import { toolsOf } from './mcp/registry.js';
 
 const WORKER = fileURLToPath(import.meta.url);
 
@@ -80,6 +82,13 @@ export const CONDITIONAL_BLOCKS = {
   'pendientes.datos': '«Te esperan en Gestión»: al preparar la propuesta de cada cosa que espera a un administrador en Gestión.',
   'pendientes.formato': '«Te esperan en Gestión»: al preparar la propuesta de cada cosa que espera a un administrador en Gestión.',
   'pendientes.chat': 'Solo si a la persona le espera algo en Gestión y pregunta por ello.',
+  'hub.enrutar.chat': 'Solo con el hub de diseño conectado en Integraciones.',
+  'hub.enrutar.tickets': 'Solo con el hub de diseño conectado: los agentes que diseñan, y cualquiera con un encargo de diseño.',
+  'hub.excluidos': 'Solo con el hub de diseño conectado.',
+  'hub.escrituras': 'Solo con el hub de diseño conectado.',
+  'hub.mejoras.formato': 'Solo con el hub de diseño conectado.',
+  'hub.no_conectado': 'Solo cuando se pide un diseño y el hub de diseño no se puede usar.',
+  'hub.mejoras.chat': 'Solo cuando la conversación va de diseño y el equipo ha pedido mejoras nuevas para el hub.',
 };
 
 /* ================================================================ en el proceso aparte */
@@ -138,6 +147,14 @@ async function build(snapshot) {
   copy('prompt_versions', snapshot.prompt_versions);
   copy('skill_docs', snapshot.skill_docs);
   copy('agent_skill_docs', snapshot.agent_skill_docs);
+  // El hub de diseño, si está conectado de verdad: un conector de ejemplo con sus mismas herramientas (no se arranca nada).
+  if (snapshot.design_hub) {
+    const h = snapshot.design_hub;
+    db.prepare("INSERT INTO connectors (id, name, type, scope, project_id, config, secret_env, enabled, created_at) VALUES ('map-hub', ?, 'mcp', 'shared', NULL, ?, NULL, 1, 1)")
+      .run(h.name, JSON.stringify({ mcp: { native: true, server: h.slug, slug: h.slug } }));
+    const ins = db.prepare("INSERT INTO mcp_tools (connector_id, name, description, read_only, destructive, input_schema, policy, decided, discovered_at) VALUES ('map-hub', ?, '', 1, 0, '{}', 'allow', 1, 1)");
+    for (const t of h.tools) { try { ins.run(t); } catch { /* repetida */ } }
+  }
 
   const out = [];
   const add = async (entry, fn) => out.push({ ...entry, ...(await traced(fn)) });
@@ -217,6 +234,15 @@ async function workerMain() {
 
 /* ================================================================ en Teamit */
 
+/** El hub de diseño conectado (nombre y nombres de sus herramientas), para que el mapa lo enseñe como lo recibe cada agente. */
+function hubSnapshot(db) {
+  try {
+    const h = findDesignHub(db);
+    if (!h?.usable) return null;
+    return { name: h.name, slug: h.slug || 'hub-diseno', tools: toolsOf(db, h.id).filter((t) => t.policy !== 'off').map((t) => t.name).slice(0, 600) };
+  } catch { return null; }
+}
+
 /** Lo que el proceso aparte necesita de la base real (sin credenciales ni datos de clientes). */
 export function snapshotFor(db) {
   const all = (sql) => { try { return db.prepare(sql).all(); } catch { return []; } };
@@ -226,6 +252,7 @@ export function snapshotFor(db) {
     skill_docs: all('SELECT * FROM skill_docs'),
     agent_skill_docs: all('SELECT * FROM agent_skill_docs'),
     watches: all('SELECT id, name FROM watches ORDER BY name LIMIT 100'),
+    design_hub: hubSnapshot(db),
   };
 }
 
@@ -285,7 +312,7 @@ let cache = null;
 const fingerprint = (db) => {
   const one = (sql) => { try { return JSON.stringify(db.prepare(sql).get()); } catch { return ''; } };
   return [one('SELECT COUNT(*) AS n, MAX(created_at) AS t, MAX(activated_at) AS a FROM prompt_versions'), one('SELECT COUNT(*) AS n, MAX(attached_at) AS t FROM agent_skill_docs'),
-    one('SELECT COUNT(*) AS n, MAX(updated_at) AS t FROM skill_docs'), one("SELECT COUNT(*) AS n FROM agents WHERE retired_at IS NULL AND kind != 'sub'"), one('SELECT COUNT(*) AS n FROM watches')].join('|');
+    one('SELECT COUNT(*) AS n, MAX(updated_at) AS t FROM skill_docs'), one("SELECT COUNT(*) AS n FROM agents WHERE retired_at IS NULL AND kind != 'sub'"), one('SELECT COUNT(*) AS n FROM watches'), JSON.stringify(hubSnapshot(db))].join('|');
 };
 
 /** Las entradas del mapa tal como salen del proceso aparte (con caché mientras no cambie nada de lo que las forma). */
