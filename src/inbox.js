@@ -127,6 +127,25 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
     }
   }
 
+  // Decisiones de un proyecto de trabajo que solo puede tomar quien lo pidió (o un administrador). Lo demás del panel
+  // (hallazgos, datos que faltan) se queda en el proyecto: la Bandeja es solo para lo que te toca decidir.
+  {
+    const s = scope('w.project_id');
+    const rows = db.prepare(
+      `SELECT n.*, w.name AS work_name, w.project_id, w.created_by FROM work_notes n JOIN work_projects w ON w.id = n.work_id
+       WHERE n.kind = 'por_decidir' AND n.status = 'open' AND w.archived_at IS NULL AND ${s.clause} ORDER BY n.importance DESC, n.created_at DESC LIMIT 20`,
+    ).all(...s.args);
+    for (const n of rows) {
+      if (!(access.admin || n.created_by === user.username)) continue;
+      items.push({
+        key: `workdecision:${n.id}`, kind: 'question', id: n.id, severity: 'normal', who: n.agent_id ? who(n.agent_id) : who('it-manager'),
+        title: clip(n.title, 400), body: '', ask: 'Hay que decidir en el proyecto', context: n.work_name, options: [],
+        project_id: n.project_id, ticket_id: n.ticket_id, created_at: n.created_at, link: `#/proyecto/${n.work_id}`,
+        actions: [act('open', 'Decidir', 'GO', `#/proyecto/${n.work_id}`, { primary: true })],
+      });
+    }
+  }
+
   // Planes que esperan permiso para actuar.
   {
     const s = scope('ap.project_id');

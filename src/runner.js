@@ -11,7 +11,9 @@ import { createImprovementsFromPlan, deliverImprovement } from './improvements.j
 import { actionMode, consumeApproval, findUsableApproval, needsApproval, requestApproval } from './approvals.js';
 import { assertCanRun, auditDigest, ingestAuditBlocks, isAuditKind, isAuditTicket, saveReport } from './audit.js';
 import { logEvent } from './events.js';
-import { afterRun as workAfterRun } from './work.js';
+import { afterRun as workAfterRun, workOfTicket } from './work.js';
+import { restrictMcpToWork, restrictProposableToWork } from './work_connectors.js';
+import { workPromptLines } from './work_cockpit.js';
 import { feedbackPromptLines } from './agent_feedback.js';
 import { aiPaused, classifyAuthError } from './claude_auth.js';
 import { noteToolHealth } from './mcp/registry.js';
@@ -608,7 +610,7 @@ export { RunError };
 const MAX_SUBTICKETS = 10;
 const MAX_DEPTH = 2;
 const MAX_HISTORY = 10; // comentarios que se envian al modelo (ahorra tokens)
-const BLOCK_RE = /```(?:delegar|mejora_herramienta|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios|recordatorios)[ \t]*\r?\n[\s\S]*?```/gi;
+const BLOCK_RE = /```(?:delegar|mejora_herramienta|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios|recordatorios|proyecto)[ \t]*\r?\n[\s\S]*?```/gi;
 
 /** Quita los bloques del protocolo del texto que se guarda como comentario. */
 export const stripBlocks = (text) => String(text ?? '').replace(BLOCK_RE, '').trim();
@@ -920,8 +922,11 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
       }
       // Herramientas permitidas en «Cerebro»: solo quitan (los cambios se siguen proponiendo y aprobando como siempre).
       mcp = restrictMcp(mcp, settings);
+      // El proyecto de trabajo solo estrecha: lo que no eligió no se usa aquí, aunque la ficha del agente lo permita.
+      const workId = workOfTicket(db, ticketId);
+      mcp = restrictMcpToWork(db, mcp, workId);
       const direct = new Set([...(mcp?.index.values() ?? [])].map((v) => `${v.connector_id}:${v.tool}`)); // con el interruptor encendido ya las usa directamente
-      proposable = proposableCatalog(db, projectId).map((c) => ({ ...c, tools: c.tools.filter((t) => !direct.has(`${c.id}:${t.name}`)) })).filter((c) => c.tools.length);
+      proposable = restrictProposableToWork(db, proposableCatalog(db, projectId), workId).map((c) => ({ ...c, tools: c.tools.filter((t) => !direct.has(`${c.id}:${t.name}`)) })).filter((c) => c.tools.length);
     } catch (err) {
       logEvent(db, { actor: 'system', type: 'mcp_unavailable', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { reason: String(err.message).slice(0, 200) }, dedupeMs: 600_000 });
     }
@@ -948,7 +953,7 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   }
   agent = withSkillDocs(db, agent, { tools: !!skills });
   const mcpLines = [...nativePromptLines(mcp, { first: mcp ? rankConnectors(db, mcp.servers, { text: query }) : null }), ...(browser?.promptLines ?? []), ...proposalPromptLines(proposable)];
-  const prompt = buildPrompt({ db, ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...(audit ? [] : designHubLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: `${ticket.title} ${ticket.description ?? ''}`, settings })), ...(audit ? [] : infraLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: `${ticket.title} ${ticket.description ?? ''}`, settings, design: isDesignRequest(`${ticket.title} ${ticket.description ?? ''}`) && hubConnected(db, { projectId }) })), ...workRules(db), ...panelPromptLines('ticket', db), ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
+  const prompt = buildPrompt({ db, ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...(audit ? [] : designHubLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: `${ticket.title} ${ticket.description ?? ''}`, settings })), ...(audit ? [] : infraLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: `${ticket.title} ${ticket.description ?? ''}`, settings, design: isDesignRequest(`${ticket.title} ${ticket.description ?? ''}`) && hubConnected(db, { projectId }) })), ...workRules(db), ...workPromptLines(db, ticketId), ...panelPromptLines('ticket', db), ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
   const promptCalls = scope.calls.slice(); // los bloques con los que se ha montado este encargo
   db.prepare(
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)

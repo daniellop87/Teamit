@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { extractPanel, stripPanel } from './panel.js';
 import { logEvent } from './events.js';
+import { syncLinks } from './work_links.js';
 
 /**
  * Proyectos de trabajo: el encargo entero que sale cuando el IT Manager monta un equipo en el chat y reparte tareas.
@@ -153,14 +154,53 @@ const RISK = ['alto', 'medio', 'bajo'];
  * pendiente (checklist sin hacer), las decisiones que pide y lo que guarda en memoria (hechos, decisiones, lecciones).
  * Sin panel ni memoria, el primer párrafo del texto como resumen. Nada del razonamiento interno: solo el texto entregado.
  */
+/** Cuánto importa una nota (0-100): por su tipo, su nivel, palabras que delatan gravedad y la etiqueta del propio agente. */
+export function importanceOf({ kind, level = '', title = '', body = '', tag = '' } = {}) {
+  const base = { por_decidir: 70, faltante: 60, riesgo: 50, decision: 55, pregunta: 55, hallazgo: 45, pendiente: 30, resumen: 20, aprendizaje: 15 }[kind] ?? 10;
+  let v = base + (level === 'alto' ? 30 : level === 'medio' ? 15 : 0);
+  if (/cr[ií]tic|bloque|sin soporte|fuera de soporte|caduc|vulnerab|incompatib|p[eé]rdida de datos|contradic|no coincid|sin backup|expuest/i.test(`${title} ${body}`)) v += 12;
+  const t = fold(tag);
+  if (t === 'alta' || t === 'alto' || t === '3' || t === '5') v = Math.max(v, 85);
+  else if (t === 'media' || t === 'medio' || t === '2' || t === '3') v = Math.max(v, 60);
+  else if (t === 'baja' || t === 'bajo' || t === '1') v = Math.min(v, 35);
+  return Math.max(0, Math.min(100, Math.round(v)));
+}
+
+/**
+ * El bloque ```proyecto con el que un agente propone lo que la persona tiene que ver: hallazgos con su importancia, lo que no ha
+ * encontrado y las decisiones con sus opciones. Formato en el bloque «proyecto.formato» de Cerebro.
+ */
+export function extractProposals(output) {
+  const m = /```proyecto[ \t]*\r?\n([\s\S]*?)```/i.exec(String(output ?? ''));
+  if (!m) return [];
+  const j = parseJson(m[1], null);
+  if (!j || typeof j !== 'object') return [];
+  const out = [];
+  for (const x of (Array.isArray(j.hallazgos) ? j.hallazgos : []).slice(0, 8)) {
+    if (x?.titulo || x?.texto) out.push({ kind: 'hallazgo', title: x.titulo, body: x.texto, tag: x.importancia, level: x.importancia === 'alta' ? 'alto' : '' });
+  }
+  for (const x of (Array.isArray(j.faltan) ? j.faltan : []).slice(0, 8)) {
+    if (!x?.que) continue;
+    out.push({ kind: 'faltante', title: x.que, body: [x.buscado_en ? `Buscado en: ${x.buscado_en}.` : '', x.pedir_a ? `Pedirlo a: ${x.pedir_a}.` : ''].filter(Boolean).join(' '), tag: x.importancia });
+  }
+  for (const x of (Array.isArray(j.decisiones) ? j.decisiones : []).slice(0, 6)) {
+    const options = (Array.isArray(x?.opciones) ? x.opciones : []).slice(0, 6).map((o) => (typeof o === 'string' ? { label: clip(o, 120) } : { label: clip(o?.etiqueta, 120), pros: clip(o?.pros, 240), cons: clip(o?.contras, 240) })).filter((o) => o.label);
+    if (!x?.pregunta || options.length < 1) continue;
+    out.push({ kind: 'por_decidir', title: x.pregunta, body: x.contexto, tag: x.importancia, meta: { options, recommendation: clip(x.recomendacion, 120), why: clip(x.motivo_recomendacion ?? x.por_que, 300) } });
+  }
+  return out;
+}
+
 export function extractNotes(output) {
   const text = String(output ?? '');
   const notes = [];
   const add = (n) => {
     const title = clip(n.title, 160), body = clip(n.body, 600);
     if (!title && !body) return;
-    notes.push({ kind: n.kind, title, body, level: RISK.includes(n.level) ? n.level : '' });
+    const level = RISK.includes(n.level) ? n.level : '';
+    notes.push({ kind: n.kind, title, body, level, meta: n.meta ?? {}, importance: importanceOf({ kind: n.kind, level, title, body, tag: n.tag }) });
   };
+  for (const p of extractProposals(text)) add(p);
   let panel = null;
   try { panel = extractPanel(text).panel; } catch { panel = null; }
   for (const c of panel?.componentes ?? []) {
@@ -184,18 +224,18 @@ export function extractNotes(output) {
   if (!notes.some((n) => n.kind === 'resumen')) {
     const plain = stripPanel(text).replace(/```[\s\S]*?```/g, '').split(/\r?\n\s*\r?\n/)
       .map((p) => p.replace(/^#+\s.*$/gm, '').replace(/[*_`>|]/g, '').trim()).find((p) => p.length > 30);
-    if (plain) notes.unshift({ kind: 'resumen', title: '', body: clip(plain, 320), level: '' });
+    if (plain) notes.unshift({ kind: 'resumen', title: '', body: clip(plain, 320), level: '', meta: {}, importance: 20 });
   }
   return notes;
 }
 
 /** Guarda las notas de una ejecución (una vez: se reconocen por su huella). Devuelve cuántas nuevas. */
 export function ingestRun(db, { workId, ticketId, runId, agentId, output, at = Date.now() }) {
-  const ins = db.prepare(`INSERT OR IGNORE INTO work_notes (id, work_id, ticket_id, run_id, agent_id, kind, title, body, level, key, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const ins = db.prepare(`INSERT OR IGNORE INTO work_notes (id, work_id, ticket_id, run_id, agent_id, kind, title, body, level, key, created_at, importance, meta)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   let n = 0;
   extractNotes(output).forEach((x, i) => {
-    n += Number(ins.run(randomUUID(), workId, ticketId, runId, agentId, x.kind, x.title, x.body, x.level, `${runId}:${hash(`${x.kind}|${x.title}|${x.body}`)}`, at + i).changes);
+    n += Number(ins.run(randomUUID(), workId, ticketId, runId, agentId, x.kind, x.title, x.body, x.level, `${runId}:${hash(`${x.kind}|${x.title}|${x.body}`)}`, at + i, x.importance ?? 0, JSON.stringify(x.meta ?? {})).changes);
   });
   return n;
 }
@@ -204,11 +244,11 @@ export function ingestRun(db, { workId, ticketId, runId, agentId, output, at = D
  * Una nota suelta en el proyecto de trabajo (p. ej. «coordinacion»: una consulta frenada o reutilizada). Sin proyecto de
  * trabajo no hace nada. Se reconoce por su clave: la misma no se apunta dos veces. Devuelve true si es nueva.
  */
-export function addWorkNote(db, { workId, ticketId = null, runId = null, agentId = null, kind, title = '', body = '', level = '', key, at = Date.now() }) {
+export function addWorkNote(db, { workId, ticketId = null, runId = null, agentId = null, kind, title = '', body = '', level = '', key, at = Date.now(), importance = null, meta = null, status = 'open' }) {
   if (!workId) return false;
   try {
-    const r = db.prepare(`INSERT OR IGNORE INTO work_notes (id, work_id, ticket_id, run_id, agent_id, kind, title, body, level, key, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), workId, ticketId, runId, agentId, kind, clip(title, 160), clip(body, 600), RISK.includes(level) ? level : '', String(key ?? hash(`${kind}|${title}|${body}`)).slice(0, 300), at);
+    const r = db.prepare(`INSERT OR IGNORE INTO work_notes (id, work_id, ticket_id, run_id, agent_id, kind, title, body, level, key, created_at, importance, meta, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), workId, ticketId, runId, agentId, kind, clip(title, 160), clip(body, 600), RISK.includes(level) ? level : '', String(key ?? hash(`${kind}|${title}|${body}`)).slice(0, 300), at, importance ?? importanceOf({ kind, level, title, body }), JSON.stringify(meta ?? {}), status);
     if (r.changes) db.prepare('UPDATE work_projects SET updated_at = ? WHERE id = ?').run(at, workId);
     return Number(r.changes) > 0;
   } catch {
@@ -227,6 +267,7 @@ export function afterRun(db, { ticketId, runId, agentId, output, ok }) {
     db.prepare('UPDATE tickets SET work_id = ? WHERE id = ? AND work_id IS NULL').run(workId, ticketId);
     adoptChildren(db, workId);
     if (ok) ingestRun(db, { workId, ticketId, runId, agentId, output });
+    try { syncLinks(db, workId); } catch { /* los enlaces nunca rompen una ejecución */ }
     db.prepare('UPDATE work_projects SET updated_at = ? WHERE id = ?').run(Date.now(), workId);
     return workId;
   } catch {
@@ -326,6 +367,8 @@ export function listWork(db, access, { projectId = null, archived = false } = {}
   });
 }
 
+/** Lo que no sale en «Reflexiones y hallazgos»: tiene su sitio (panel, enlaces, actividad). */
+export const HIDDEN_KINDS = new Set(['acuse', 'coordinacion', 'enlace', 'aporte', 'faltante', 'por_decidir']);
 const DESIGN_TOOL = /(^|_)(crear_proyecto|nueva_version|set_[a-z_]+|aplicar_[a-z_]+|importar_[a-z_]+|generar_[a-z_]+)$/;
 const isHubConnector = (name) => /dise[ñn]ador|design|hub/i.test(String(name ?? ''));
 const docTitle = (output) => {
@@ -436,7 +479,7 @@ export function workDetail(db, workId, { user = null, access = null } = {}) {
     ...s.questions.map((q) => ({ kind: 'pregunta', id: q.id, ticket_id: q.ticket_id, agent: nameOf(q.from_agent), title: clip(q.body, 200), at: q.created_at, link: `#/tablero/${q.ticket_id}` })),
   ];
 
-  const insights = notes.filter((n) => n.kind !== 'acuse' && n.kind !== 'coordinacion').map((n) => ({
+  const insights = notes.filter((n) => !HIDDEN_KINDS.has(n.kind)).map((n) => ({
     id: n.id, kind: n.kind, title: n.title, body: n.body, level: n.level, agent_id: n.agent_id, agent: nameOf(n.agent_id), ticket_id: n.ticket_id,
     task: n.ticket_id ? clip(byId.get(n.ticket_id)?.title, 90) : '', at: n.created_at,
     liked: feedback.some((f) => f.target_kind === 'note' && f.target_id === n.id && f.kind !== 'ajuste'),
@@ -512,7 +555,7 @@ export function workDocument(db, workId, runId, access = null) {
   if (!w || (access && !access.can(w.project_id))) throw new WorkError('Proyecto no encontrado', 404);
   const r = db.prepare('SELECT r.id, r.agent_id, r.output, r.finished_at, t.title FROM runs r JOIN tickets t ON t.id = r.ticket_id WHERE r.id = ? AND t.work_id = ?').get(runId, workId);
   if (!r) throw new WorkError('Documento no encontrado', 404);
-  const body = stripPanel(String(r.output ?? '')).replace(/```(?:delegar|mejora_herramienta|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios|recordatorios|acciones)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
+  const body = stripPanel(String(r.output ?? '')).replace(/```(?:delegar|mejora_herramienta|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios|recordatorios|acciones|proyecto)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
   const title = docTitle(r.output) || r.title;
   // El título ya va en la cabecera de la ventana: fuera el encabezado que lo repite al principio del documento.
   const top = body.match(/^#{1,3}[ \t]+(.+)\r?\n+/);
