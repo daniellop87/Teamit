@@ -1064,6 +1064,8 @@
             const n = (res.ticket_ids || []).length;
             const wait = res.waiting || [];
             btns.push(h('span', { class: 'cv-ok' }, icon('check', 14), (n === 1 ? '1 tarea creada' : n + ' tareas creadas') + (res.started ? ' · el equipo ya está trabajando' : '')),
+              // Trabajo de equipo: todo cuelga de un encargo con su ficha viva en Proyecto.
+              res.work_id ? ui.btn('Ver proyecto', { small: true, icon: 'flag', title: res.work_name || 'El encargo en Proyecto', onclick: () => TM.go('proyecto', res.work_id) }) : null,
               ui.btn('Ver en el tablero', { small: true, ghost: true, onclick: () => TM.go('tablero') }));
             if (wait.length) body.push(h('div', { class: 'muted small' }, wait.length + (wait.length === 1 ? ' tarea no ha podido empezar: ' : ' tareas no han podido empezar: ') + (wait[0].reason || '')));
           }

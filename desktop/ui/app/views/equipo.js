@@ -104,6 +104,7 @@ TM.view('equipo', {
     function openAgent(id) {
       const a = byId(id);
       if (!a) { TM.toast('No encuentro ese agente', { kind: 'bad' }); return; }
+      fbCache.delete(id); // lo aprendido se vuelve a leer al abrir la ficha
       const acts = [];
       if (admin) {
         acts.push(ui.btn('Editar', { small: true, icon: 'edit', onclick: () => edit(byId(id)) }));
@@ -207,8 +208,50 @@ TM.view('equipo', {
         right: p && !a.retired_at ? ui.btn('Encargarle algo', { small: true, primary: true, icon: 'plus', onclick: () => assign(a) }) : null,
         body: open.length ? h('div', { class: 'list' }, open.map(tRow)) : h('div', { class: 'muted' }, p ? 'No tiene tareas abiertas en este proyecto.' : 'Elige un proyecto para ver su trabajo.') }));
       if (done.length) nodes.push(ui.card({ title: 'Terminado hace poco', icon: 'check', body: h('div', { class: 'list' }, done.slice(0, 6).map(tRow)) }));
+      nodes.push(learnedCard(a));
 
       body.replaceChildren(...nodes);
+    }
+
+    /* ---------- lo aprendido: reconocimientos, lo que le gusta y ajustes (agent_feedback) ---------- */
+    const fbCache = new Map();
+    function learnedCard(a) {
+      const holder = h('div', { class: 'col', style: 'gap:12px' });
+      const me = (state.me && state.me.username) || 'ti';
+      const paintFb = (fb) => {
+        const item = (f, ic) => h('div', { class: 'fb-item' }, icon(ic, 15),
+          h('div', { class: 'grow' },
+            h('div', { class: 'fb-text selectable' }, f.note || (f.target_title ? 'Por «' + f.target_title + '»' : 'Buen trabajo')),
+            h('div', { class: 'muted small' }, [f.username, (f.updated_at && f.updated_at !== f.created_at ? 'aprendido ' + TM.date(f.created_at) + ', cambiado ' + TM.ago(f.updated_at) : 'aprendido ' + TM.ago(f.created_at)), f.work_name ? 'en «' + f.work_name + '»' : '', f.note && f.target_title ? 'por «' + f.target_title + '»' : ''].filter(Boolean).join(' · '))),
+          f.can_edit ? h('span', { class: 'row', style: 'gap:2px' },
+            ui.iconBtn('edit', { title: 'Cambiar', size: 14, onclick: async () => {
+              const v = await TM.ask(f.kind === 'ajuste' ? 'Qué quieres que haga distinto' : 'Qué le reconoces', { title: f.kind === 'ajuste' ? 'Ajuste' : f.kind === 'sigue_asi' ? 'Lo que te gusta' : 'Reconocimiento', value: f.note, multiline: true, required: f.kind === 'ajuste', ok: 'Guardar' });
+              if (v === null) return;
+              try { await api('feedback/' + f.id, { method: 'PATCH', body: { note: v } }); refreshFb(a.id); } catch (e) { TM.toast(e.message, { kind: 'bad' }); }
+            } }),
+            ui.iconBtn('trash', { title: 'Olvidarlo', size: 14, onclick: async () => {
+              if (!(await TM.confirm('Dejará de tenerlo en cuenta en sus próximos trabajos.', { title: '¿Olvidar esto?', ok: 'Olvidar', danger: true }))) return;
+              try { await api('feedback/' + f.id, { method: 'DELETE' }); refreshFb(a.id); } catch (e) { TM.toast(e.message, { kind: 'bad' }); }
+            } })) : null);
+        const sec = (title, sub, list, ic, empty) => h('div', { class: 'fb-sec' }, h('div', { class: 'lbl' }, title + (list.length ? ' (' + list.length + ')' : '')),
+          sub ? h('div', { class: 'muted small' }, sub) : null,
+          list.length ? list.map((f) => item(f, ic)) : h('div', { class: 'muted small' }, empty));
+        const give = fb.can_give && TM.workView ? h('div', { class: 'row wrap', style: 'gap:6px' }, ['gracias', 'sigue_asi', 'ajuste'].map((k) => ui.btn(TM.workView.FB[k].short, { small: true, ghost: k !== 'gracias', icon: TM.workView.FB[k].icon, onclick: async () => {
+          const r = await TM.workView.feedbackDialog({ agent_id: a.id, agent: a.name, kind: k, target_kind: 'agent' });
+          if (r) refreshFb(a.id);
+        } }))) : null;
+        holder.replaceChildren(
+          sec('Reconocimientos', null, fb.reconocimientos, 'heart', 'Todavía nadie le ha dado las gracias.'),
+          sec('Lo que le gusta a ' + me, 'Lo que hace bien y quieres que siga haciendo: lo tiene en cuenta en cada trabajo.', fb.gusta, 'star', 'Nada todavía. Márcalo con «Esto me gusta, sigue así» en una tarea o un hallazgo.'),
+          sec('Ajustes', 'Lo que le has pedido que haga distinto: lo aplica a partir de ahora.', fb.ajustes, 'tune', 'Sin ajustes.'),
+          give);
+      };
+      const refreshFb = async (id) => {
+        try { fbCache.set(id, await api('feedback?agent_id=' + encodeURIComponent(id))); } catch { fbCache.set(id, { reconocimientos: [], gusta: [], ajustes: [], can_give: false }); }
+        if (id === a.id) paintFb(fbCache.get(id));
+      };
+      if (fbCache.has(a.id)) paintFb(fbCache.get(a.id)); else { holder.append(ui.loading('Cargando lo que ha aprendido…')); refreshFb(a.id); }
+      return ui.card({ title: 'Lo que ha aprendido de vosotros', icon: 'heart', sub: 'Reconocimientos y ajustes que le habéis dado en Proyecto o aquí. Entran en sus instrucciones en cada trabajo.', body: holder });
     }
 
     /* ---------- acciones ---------- */
