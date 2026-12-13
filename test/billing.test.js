@@ -373,7 +373,7 @@ test('iniciar sesión en Claude Code: en Windows abre una ventana con «claude a
 test('el aviso de «sin sesión» se enciende cuando Claude Code lo dice y se apaga en cuanto el modelo contesta', () => {
   resetBilling();
   noteAuthStatus({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'team' });
-  assert.match(resultProblem({ is_error: true, result: 'Invalid API key · Please run /login' }), /Iniciar sesión en Claude.*claude auth login/);
+  assert.match(resultProblem({ is_error: true, result: 'Invalid API key · Please run /login' }), /Volver a conectar con Claude.*claude auth login/);
   assert.equal(billingView({}).auth.logged_in, false);
   noteSessionWorks();
   assert.equal(billingView({}).auth.logged_in, true);

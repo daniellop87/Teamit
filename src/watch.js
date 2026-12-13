@@ -1,3 +1,4 @@
+import { aiPaused } from './claude_auth.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { RunError } from './errors.js';
 import { callAgent } from './agentcall.js';
@@ -707,7 +708,8 @@ export async function watchTick(db, runtime, vault, { env = process.env, now = D
 export function startWatcher(db, runtime, vault, { intervalMs = 60_000, env = process.env } = {}) {
   let busy = false;
   const timer = setInterval(async () => {
-    if (busy) return;
+    // Sesión de Claude caducada: en pausa, sin intentarlo ni dejar errores (se reanuda solo al volver a conectar).
+    if (busy || aiPaused()) return;
     busy = true;
     try { await watchTick(db, runtime, vault, { env }); } catch { /* el planificador no debe pararse */ } finally { busy = false; }
   }, intervalMs);

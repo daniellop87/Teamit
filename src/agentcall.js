@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { abortError, projectWorkdir } from './runner.js';
 import { budgetStatus, fixedModelOf } from './router.js';
 import { callOptions, getSettings, restrictMcp } from './agent_settings.js';
+import { AuthPausedError, aiPaused } from './claude_auth.js';
 
 /** Carpeta (vacía) desde la que trabajan los agentes que solo conversan o evalúan: no ven el repositorio ni los datos del servidor. */
 export const AGENT_SANDBOX_DIR = '.teamit-review';
@@ -14,9 +15,12 @@ export const AGENT_SANDBOX_DIR = '.teamit-review';
  * `onStream` recibe la respuesta a trozos según se escribe (ver claudeStreamReader) y `signal` la para.
  * `settings`: los ajustes de «Cerebro» que valen para esta llamada (por defecto, los del agente; null = ninguno). Quien
  * llama con un `model` concreto manda sobre el modelo de los ajustes; el tope de los ajustes solo puede bajar `maxUsd`.
+ * `interactive`: lo pide una persona ahora (el chat). Solo eso se intenta mientras la sesión de Claude esté caducada.
  */
-export async function callAgent({ db, runtime, agent, projectId = null, text, runId, maxUsd = 1, model = null, record = null, env = process.env, mcp = null, onStream = null, signal = null, settings }) {
+export async function callAgent({ db, runtime, agent, projectId = null, text, runId, maxUsd = 1, model = null, record = null, env = process.env, mcp = null, onStream = null, signal = null, settings, interactive = false }) {
   if (signal?.aborted) throw abortError(signal);
+  // Sesión de Claude caducada: lo que no pide una persona en ese momento (vigilancias, composiciones, resúmenes…) no arranca.
+  if (!interactive && aiPaused()) throw new AuthPausedError();
   const budget = budgetStatus(db, agent, projectId, env);
   if (budget.limited && budget.remaining <= 0) throw new Error(`Presupuesto agotado (${budget.scope})`);
   mkdirSync(projectWorkdir({ workdir: AGENT_SANDBOX_DIR }), { recursive: true });
@@ -43,6 +47,7 @@ export async function callAgent({ db, runtime, agent, projectId = null, text, ru
     ...(mcp ? { mcp } : {}),
     ...(onStream ? { onStream } : {}),
     ...(signal ? { signal } : {}),
+    ...(interactive ? { interactive: true } : {}),
   });
   const result = typeof out === 'string' ? { text: out } : (out ?? {});
   record?.({

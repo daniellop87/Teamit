@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { openDb, migrate } from './db.js';
 import { seedDefaultTeam } from './seed.js';
 import { getRuntime, recoverOrphans, startHeartbeat, startWatchdog } from './runner.js';
+import { guardRuntime, noteRuntimeAuthExpired } from './claude_auth.js';
 import { createApp } from './server.js';
 import { createWorker } from './queue.js';
 import { startBackups } from './backups.js';
@@ -92,7 +93,9 @@ if (sandboxCfg.mode === 'none') {
 }
 
 const runtimeName = process.env.TEAMIT_RUNTIME ?? 'mock';
-const runtime = getRuntime(runtimeName);
+// La sesión de Claude, vigilada: si caduca se dice con una tarjeta para volver a conectar y el trabajo en segundo plano se
+// pausa en vez de fallar cada pocos minutos (ver claude_auth.js).
+const runtime = guardRuntime(getRuntime(runtimeName));
 const port = Number(process.env.PORT ?? 3000);
 const host = process.env.HOST ?? '127.0.0.1';
 const concurrency = Number(process.env.TEAMIT_CONCURRENCY ?? 3);
@@ -178,13 +181,8 @@ if (runtimeName === 'claude' && sandboxCfg.mode === 'none') {
   // Con qué cuenta está Claude Code: si es una suscripción, Teamit se guía por el uso del plan y no por dólares.
   probeAuth().then((a) => {
     if (!a.ok) return;
-    if (!a.logged_in) console.warn('AVISO: Claude Code no tiene la sesion iniciada en este equipo. Abre una terminal, ejecuta "claude" y entra con /login: hasta entonces los agentes no pueden trabajar.');
-    else console.log(`Uso de Claude: ${billingMode() === 'subscription' ? `suscripcion${a.plan ? ` (${a.plan})` : ''}: sin topes en dolares, manda el uso del plan` : 'pago por uso (API): mandan los presupuestos en dolares'}.`);
-  });
-  // Con qué cuenta está Claude Code: si es una suscripción, Teamit se guía por el uso del plan y no por dólares.
-  probeAuth().then((a) => {
-    if (!a.ok) return;
-    if (!a.logged_in) console.warn('AVISO: Claude Code no tiene la sesion iniciada en este equipo: pulsa "Iniciar sesion en Claude" en el chat o en Ajustes (o ejecuta "claude auth login" en una terminal). Hasta entonces los agentes no pueden trabajar.');
+    // Sin sesión: lo dice una vez en el registro, el chat y Hoy enseñan «Volver a conectar con Claude» y lo de segundo plano espera.
+    if (!a.logged_in) noteRuntimeAuthExpired('not_logged_in');
     else console.log(`Uso de Claude: ${billingMode() === 'subscription' ? `suscripcion${a.plan ? ` (${a.plan})` : ''}: sin topes en dolares, manda el uso del plan` : 'pago por uso (API): mandan los presupuestos en dolares'}.`);
   });
 }

@@ -1,3 +1,4 @@
+import { aiPaused } from './claude_auth.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { callAgent } from './agentcall.js';
 import { logEvent } from './events.js';
@@ -558,7 +559,8 @@ export async function recheckTick(db, deps = {}, { now = Date.now(), everyMs = R
 export function startRecheck(db, deps = {}, { intervalMs = 5 * 60_000 } = {}) {
   let busy = false;
   const timer = setInterval(async () => {
-    if (busy) return;
+    // Sesión de Claude caducada: en pausa, sin intentarlo ni dejar errores (se reanuda solo al volver a conectar).
+    if (busy || aiPaused()) return;
     busy = true;
     try { await recheckTick(db, deps); } catch { /* el planificador no se para */ } finally { busy = false; }
   }, intervalMs);

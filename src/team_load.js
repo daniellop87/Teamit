@@ -1,3 +1,4 @@
+import { aiPaused } from './claude_auth.js';
 import { createHash } from 'node:crypto';
 import { connectorCaller, fold, gestionTarget } from './timetrack.js';
 import { jsonOf, listIn, normTicket } from './reminder_detect.js';
@@ -794,7 +795,8 @@ export async function teamLoadTick(db, deps = {}, { now = Date.now() } = {}) {
 export function startTeamLoad(db, deps = {}, { tickMs = 60_000 } = {}) {
   let busy = false;
   const timer = setInterval(async () => {
-    if (busy) return;
+    // Sesión de Claude caducada: en pausa, sin intentarlo ni dejar errores (se reanuda solo al volver a conectar).
+    if (busy || aiPaused()) return;
     busy = true;
     try { await teamLoadTick(db, deps); } catch { /* el planificador no se para */ } finally { busy = false; }
   }, tickMs);

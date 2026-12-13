@@ -1,3 +1,4 @@
+import { aiPaused } from './claude_auth.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { RunError } from './errors.js';
 import { logEvent } from './events.js';
@@ -787,7 +788,8 @@ export async function pendTick(db, { runtime = null, caller = null, env = proces
 export function startPendientes(db, { runtime = null, caller, env = process.env, intervalMs = 60_000 } = {}) {
   let busy = false;
   const timer = setInterval(async () => {
-    if (busy) return;
+    // Sesión de Claude caducada: en pausa, sin intentarlo ni dejar errores (se reanuda solo al volver a conectar).
+    if (busy || aiPaused()) return;
     busy = true;
     try { await pendTick(db, { runtime, caller, env }); } catch { /* el planificador no se para */ } finally { busy = false; }
   }, intervalMs);

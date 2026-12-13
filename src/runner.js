@@ -11,6 +11,7 @@ import { createImprovementsFromPlan, deliverImprovement } from './improvements.j
 import { actionMode, consumeApproval, findUsableApproval, needsApproval, requestApproval } from './approvals.js';
 import { assertCanRun, auditDigest, ingestAuditBlocks, isAuditKind, isAuditTicket, saveReport } from './audit.js';
 import { logEvent } from './events.js';
+import { aiPaused, classifyAuthError } from './claude_auth.js';
 import { noteToolHealth } from './mcp/registry.js';
 import { createMemory, maintainMemory, memoryLines, retrieve, touch } from './memory.js';
 import { peopleContextLines } from './people.js';
@@ -426,7 +427,7 @@ claudeRuntime.nativeMcp = () => loadSandboxConfig(process.env).mode === 'none';
 const CLAUDE_MAX_BUFFER = 128 * 1024 * 1024;
 const oneLine = (t, n = 300) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 // «claude» + /login no sirve si hay una sesión caducada guardada (arranca sin ofrecer entrar): «claude auth login» siempre lleva a entrar.
-const LOGIN_HINT = 'Claude Code no tiene la sesión iniciada en este equipo: pulsa «Iniciar sesión en Claude» en el chat o en Ajustes (o ejecuta «claude auth login» en una terminal) y vuelve a intentarlo';
+const LOGIN_HINT = 'Claude Code no tiene la sesión iniciada en este equipo o ha caducado: pulsa «Volver a conectar con Claude» en el chat o en Ajustes (o ejecuta «claude auth login» en una terminal) y vuelve a intentarlo';
 
 /**
  * Por qué un resultado de Claude Code es un fallo, dicho para una persona. null si no lo es.
@@ -446,7 +447,8 @@ export function resultProblem(data, { limited = false, now = Date.now() } = {}) 
     return `la llamada superó su tope de gasto (llevaba ${Number(data.total_cost_usd ?? 0).toFixed(2)} USD). Con una suscripción de Claude, elige «Suscripción» en Ajustes y no se aplican topes en dólares; con pago por uso, sube TEAMIT_RUN_MAX_USD (tickets) o TEAMIT_CHAT_CALL_MAX_USD (chat)`;
   }
   if (data.subtype === 'error_max_turns') return 'Claude Code paró por haber dado demasiados pasos sin terminar';
-  if (/\/login|not logged in|invalid api key|oauth token|authentication_error|unauthorized/i.test(text)) { noteLoggedOut(); return `${LOGIN_HINT} (Claude Code dice: «${oneLine(text, 160)}»)`; }
+  // La sesión de Claude ha caducado o no hay sesión (ver claude_auth.js). El chat no enseña este texto: enseña la tarjeta.
+  if (classifyAuthError(text)?.scope === 'runtime' || /oauth token|unauthorized/i.test(text)) { noteLoggedOut(); return `${LOGIN_HINT} (Claude Code dice: «${oneLine(text, 160)}»)`; }
   return text || oneLine(data.subtype ?? data.terminal_reason ?? 'error del agente');
 }
 
@@ -576,7 +578,7 @@ export function claudeFailure(err, { timeoutMs = null, signal = null, mcp = null
   if (err?.killed && timeoutMs) return fail(`Claude Code no terminó en ${Math.max(1, Math.round(timeoutMs / 60_000))} minutos y se ha parado`);
   const said = oneLine(stderr.split('\n').filter((l) => l.trim() && !/no stdin data received/i.test(l)).slice(-4).join(' '), 300);
   if (/requires git-bash|git bash/i.test(said)) return fail(`a Claude Code le falta Git para Windows en este equipo: instálalo (git-scm.com) y vuelve a intentarlo (Claude Code dice: «${oneLine(said, 160)}»)`);
-  if (/\/login|not logged in|invalid api key|oauth token/i.test(said)) { noteLoggedOut(); return fail(`${LOGIN_HINT} (Claude Code dice: «${oneLine(said, 160)}»)`); }
+  if (classifyAuthError(said)?.scope === 'runtime' || /oauth token/i.test(said)) { noteLoggedOut(); return fail(`${LOGIN_HINT} (Claude Code dice: «${oneLine(said, 160)}»)`); }
   if (said) return fail(`Claude Code terminó con un error: ${said}`);
   const how = err?.signal ? `lo paró la señal ${err.signal}` : `código de salida ${err?.code ?? 'desconocido'}`;
   return fail(`Claude Code terminó sin explicar por qué (${how})`);
@@ -1313,6 +1315,8 @@ export function heartbeatOnce(db, worker, { backoffMs = 5 * 60_000, now = Date.n
 /** Latido periodico (TEAMIT_AUTORUN=1): encola lo que se puede ejecutar. */
 export function startHeartbeat(db, worker, intervalMs = 30_000) {
   const tick = () => {
+    // Con la sesión de Claude caducada no se arranca nada: cada ticket fallaría igual (se reanuda al volver a conectar).
+    if (aiPaused()) return;
     try { heartbeatOnce(db, worker); } catch { /* un fallo no debe parar el latido */ }
   };
   const timer = setInterval(tick, intervalMs);

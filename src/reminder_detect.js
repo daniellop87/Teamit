@@ -1,3 +1,4 @@
+import { aiPaused } from './claude_auth.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { getPrompt, promptLines } from './prompts.js';
 import { availableConnectors } from './connectors.js';
@@ -596,7 +597,7 @@ export function startReminders(db, { runtime = null, vault = null, env = process
   const timer = setInterval(async () => {
     try { notifyDue(db); } catch { /* el planificador no se para */ }
     n += 1;
-    if (busy || n % 5) return; // buscar, cada 5 vueltas como mucho
+    if (busy || n % 5 || aiPaused()) return; // buscar, cada 5 vueltas como mucho (y nunca con la sesión de Claude caducada)
     busy = true;
     try { await remindersTick(db, { tools, runtime, env }); } catch { /* idem */ } finally { busy = false; }
   }, intervalMs);
