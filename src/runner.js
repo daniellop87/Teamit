@@ -726,6 +726,8 @@ function buildPrompt({ db = null, ticket, comments, reports, project, connectors
     ...auditLines,
     ...actionLines,
     ...secretLines,
+    getPrompt(db, 'tickets.permisos'),
+    '',
     ...vmLines,
     ...(notices.length
       ? ['Avisos de otros agentes:', ...notices.map((n) => `- de ${n.from_agent}: ${n.body.slice(0, 1000)}`), '']

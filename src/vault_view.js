@@ -1,4 +1,5 @@
 import { describe, shortReason, statusOf, suggest, wantedLabel } from './vault/catalog.js';
+import { answerActions, describeSecretRow } from './permission_requests.js';
 
 /**
  * El vault visto desde Teamit: le pone nombre de persona a las credenciales (con el conector al que están ligadas),
@@ -45,8 +46,12 @@ export function describedRequests(db, vault, { status = 'pending' } = {}) {
       const s = secrets.find((y) => y.id === x.id);
       return { ...x, name: s.name, label: describe(s, { connectors }).label, type: s.type };
     });
+    const label = wantedLabel(q, secrets, { connectors });
+    const secret = q.secret_id ? secrets.find((x) => x.id === q.secret_id) ?? null : null;
     return {
       ...q,
+      // Qué se pide exactamente y qué se puede recordar (solo lo que aún espera respuesta; el vault es de administradores).
+      ...(q.status === 'pending' ? { perm: describeSecretRow(db, q, secret, { admin: true }, label) } : {}),
       agent: agent(q.agent_id),
       project: project(q.project_id),
       ticket: ticket(q.ticket_id),
@@ -78,6 +83,7 @@ export function vaultInboxItems(db, vault, { who }) {
       { kind: 'status', label: q.exists ? 'Credencial' : target ? 'Encaja con' : 'No existe', value: target ? target.label : q.wanted_label },
       q.ticket ? { kind: 'status', label: 'Tarea', value: q.ticket.title } : null,
       q.project ? { kind: 'status', label: 'Proyecto', value: q.project.name } : null,
+      q.perm?.critical ? { kind: 'status', label: 'No se puede recordar', value: q.perm.critical.why } : null,
     ].filter(Boolean);
     items.push({
       key: `access:${q.id}`, kind: 'access', id: q.id, severity: 'normal', who: who(q.agent_id),
@@ -87,12 +93,16 @@ export function vaultInboxItems(db, vault, { who }) {
       decide: target ? (target.suggested ? `¿Le das «${target.label}»?` : '¿Le das acceso?') : 'Créala o elige una que sirva',
       facts, wanted: q.wanted, wanted_label: q.wanted_label, suggestion: target && target.suggested ? target : null,
       project_id: q.project_id, ticket_id: q.ticket_id, created_at: q.created_at, link: `#/credenciales/peticion/${q.id}`,
-      actions: [
-        ...(target ? [act('grant', 'Conceder', 'POST', `${path}/approve`, { primary: true, body: grantBody('today'), choices: DURATION_CHOICES.map((c) => ({ id: c.id, label: c.label, body: grantBody(c.id) })) })] : []),
-        ...(!q.exists ? [act('create', 'Crear credencial', 'GO', `#/credenciales/peticion/${q.id}/crear`, { primary: !target })] : []),
-        ...(!target ? [act('pick', 'Elegir una', 'GO', `#/credenciales/peticion/${q.id}`)] : []),
-        act('reject', 'Rechazar', 'POST', `${path}/reject`, { body: { note: 'Rechazada desde la Bandeja' } }),
-      ],
+      perm: q.perm,
+      actions: q.exists
+        // Una credencial que ya existe: las tres respuestas de siempre (lo crítico no se puede recordar).
+        ? answerActions(q.perm)
+        : [
+          ...(target ? [act('grant', 'Conceder', 'POST', `${path}/approve`, { primary: true, body: grantBody('today'), choices: DURATION_CHOICES.map((c) => ({ id: c.id, label: c.label, body: grantBody(c.id) })) })] : []),
+          act('create', 'Crear credencial', 'GO', `#/credenciales/peticion/${q.id}/crear`, { primary: !target }),
+          ...(!target ? [act('pick', 'Elegir una', 'GO', `#/credenciales/peticion/${q.id}`)] : []),
+          act('reject', 'Rechazar', 'POST', `${path}/reject`, { body: { note: 'Rechazada desde la Bandeja' } }),
+        ],
     });
   }
   for (const s of vault.oauthAttention()) {

@@ -239,6 +239,11 @@ def('tickets.credenciales.pedir', 'Agentes de tickets', 'Credenciales: cómo ped
   'El bloque ```acceso para pedir una credencial que no tiene (decide una persona).',
   'Si necesitas una credencial que no tienes, pidela con un bloque ```acceso ([{"secret":"nombre de la credencial o del servicio","reason":"una frase corta: para que la necesitas"}]); una persona decide y le llega a la Bandeja. Nunca pidas ni escribas valores.',
   { locked: 'secretos' });
+def('tickets.permisos', 'Agentes de tickets', 'Pedir permiso y permisos recordados',
+  'Cómo pide un agente acceso o permiso, qué puede contestar la persona (solo esta vez, no, recordar) y qué hacer ante un «no autorizado».',
+  L('Si te falta permiso para algo (cambiar algo en un sistema, usar una credencial, pedir una máquina, actuar según tu plan), pídelo y no lo des por hecho. Al pedirlo di en una frase QUÉ quieres hacer, DÓNDE (sistema, cliente o proyecto) y POR QUÉ lo necesitas, para que la persona decida sin tener que preguntarte nada más.',
+    'La persona puede contestar «solo esta vez», «no» o «recordar» (permitir siempre, o no permitirlo nunca). Si una regla recordada permite lo que pides, se hará sin preguntar. Si una regla lo prohíbe, recibirás un aviso que empieza por «NO AUTORIZADO»: no vuelvas a pedirlo, no lo intentes por otro camino ni lo repitas. Cuenta en tu informe qué no pudiste hacer y propón una alternativa que no necesite ese permiso.',
+    'Las cosas críticas (borrar datos, cambios masivos, pagos, credenciales, permisos) las decide una persona cada vez: nunca esperes que queden recordadas.'));
 def('tickets.maquinas.normas', 'Agentes de tickets', 'Normas del laboratorio (máquinas virtuales)',
   'Qué puede hacer un agente con las máquinas desechables del proyecto.',
   'Normas: crea solo lo que necesites, prueba dentro de la maquina (no en el servidor), destruyela con `tvm destroy` al terminar, haz `tvm snapshot` antes de cambios arriesgados. No metas credenciales en comandos: se registran (tapadas) y quedan en el historial. Si algo es denegado por la politica, no intentes rodearlo: explicalo en tu informe.',

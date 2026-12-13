@@ -121,7 +121,8 @@ const nameOfProject = (db, id) => (id && id !== 'general' ? db.prepare('SELECT i
  * Lo que se enseña de una petición: quién, qué, dónde, qué cambiaría, qué se puede recordar y cómo. `req` es la petición del motor.
  * `info` = { action, target, changes, link } (lo propio de cada tipo). `access`: quien mira (decide qué ámbitos puede ampliar).
  */
-export function describeRequest(db, { kind, id, req, info, access, now = Date.now() }) {
+export function describeRequest(db, { kind, id, req, info, access, ticketId = null, now = Date.now() }) {
+  const work = workOfTicket(db, ticketId);
   const agent = nameOfAgent(db, req.agentId);
   const project = nameOfProject(db, req.projectId);
   const crit = criticalReason(req.critical);
@@ -137,7 +138,8 @@ export function describeRequest(db, { kind, id, req, info, access, now = Date.no
     can_widen: { agent: !!access?.admin, project: !!access?.admin },
     // Con qué herramienta o plantilla se recordaría, para que la selección de «solo esta acción» / «todas» tenga nombre.
     scope_labels: scopeLabels(db, kind, req, info),
-    expiries: Object.entries(EXPIRY_LABEL).map(([k, label]) => ({ id: k, label })),
+    // «Hasta que acabe el proyecto» solo si la tarea pertenece a un proyecto de trabajo; las credenciales no lo admiten.
+    expiries: Object.entries(EXPIRY_LABEL).filter(([k]) => k !== 'project_end' || (work && kind !== 'secret')).map(([k, label]) => ({ id: k, label })),
     already: d.decision === 'ask' ? null : { decision: d.decision, rule: d.rule?.id },
   };
 }
@@ -157,7 +159,7 @@ export function describeChangeRow(db, a, access, cache) {
   const sentence = changeSentence({ ...a, arguments: args });
   const origin = changeOrigin(db, { ...a, arguments: args }, cache);
   return describeRequest(db, {
-    kind: a.chat ? 'chat' : 'change', id: a.id, req, access,
+    kind: a.chat ? 'chat' : 'change', id: a.id, req, access, ticketId: a.source_type === 'ticket' ? a.source_id : null,
     info: {
       action: a.title, target: `${a.connector_name || 'Un sistema'} › ${a.tool}`, changes: sentence,
       facts: [
@@ -169,14 +171,14 @@ export function describeChangeRow(db, a, access, cache) {
 
 export function describePlanRow(db, a, ticket, access) {
   return describeRequest(db, {
-    kind: 'plan', id: a.id, req: planRequest(db, a, ticket), access,
+    kind: 'plan', id: a.id, req: planRequest(db, a, ticket), access, ticketId: a.ticket_id,
     info: { action: `Actuar según su plan en «${ticket?.title ?? 'una tarea'}»`, target: ticket?.title ?? '', changes: 'Podrá ejecutar el plan aprobado en un entorno aislado.' },
   });
 }
 
 export function describeVmRow(db, v, access) {
   return describeRequest(db, {
-    kind: 'vm', id: v.id, req: vmRequest(db, { projectId: v.project_id, agentId: v.agent_id, template: v.template_name }), access,
+    kind: 'vm', id: v.id, req: vmRequest(db, { projectId: v.project_id, agentId: v.agent_id, template: v.template_name }), access, ticketId: v.ticket_id,
     info: { action: `Crear la máquina «${v.name}»`, target: v.template_name, changes: `${v.cores} CPU · ${Math.round((v.memory_mb || 0) / 1024)} GB. ${v.purpose || ''}`.trim() },
   });
 }
@@ -206,3 +208,24 @@ export function ruleFromScope(req, scope = {}, { effect, expiry = 'forever', wor
 
 /** El proyecto de trabajo de una tarea (para «hasta que acabe el proyecto»). */
 export const workOfTicket = (db, ticketId) => (ticketId ? db.prepare('SELECT work_id FROM tickets WHERE id = ?').get(ticketId)?.work_id ?? null : null);
+
+const ANSWER = '/api/permisos/responder';
+const act = (id, label, body, extra = {}) => ({ id, label, method: 'POST', path: ANSWER, body, ...extra });
+
+/**
+ * Los botones de una tarjeta de la Bandeja (o de cualquier pantalla que pinte acciones genéricas) para una petición con su
+ * descriptor `perm`: «Solo esta vez», «Recordar: permitir siempre» (con la duración a elegir) y «No» / «No, nunca».
+ * Si la acción es crítica (límites duros), solo «Solo esta vez» y «No». Siempre con el ámbito más estrecho.
+ */
+export function answerActions(perm, { primary = true, onceId = 'once', denyId = 'deny' } = {}) {
+  const { kind, id } = perm;
+  const base = { kind, id };
+  const out = [act(onceId, 'Solo esta vez', { ...base, decision: 'once' }, { primary })];
+  if (perm.rememberable) {
+    const choices = perm.expiries.filter((e) => kind !== 'secret' || e.id !== 'project_end').map((e) => ({ id: e.id, label: e.label[0].toUpperCase() + e.label.slice(1), body: { ...base, decision: 'always', expiry: e.id } }));
+    out.push(act('always', 'Recordar: permitir siempre', { ...base, decision: 'always', expiry: 'forever' }, { choices, choicesLabel: '¿Durante cuánto tiempo puede hacerlo sin preguntar?' }));
+  }
+  out.push(act(denyId, 'No', { ...base, decision: 'deny' }));
+  if (perm.deniable_forever) out.push(act('never', 'No, nunca', { ...base, decision: 'never', expiry: 'forever' }));
+  return out;
+}
