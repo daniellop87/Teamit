@@ -24,7 +24,7 @@ import { providerDefs } from './vista_providers.js';
 
 const VERSION = appVersion();
 
-const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+export const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const MAX_BODY = 512 * 1024;
 
 const LIVE = 'El cambio se aplica AL MOMENTO a todo Teamit. Antes de llamar, enseña a la persona el texto nuevo (o el diff) y espera su «sí». Queda versionado y se puede deshacer desde Administración > Cerebro.';
@@ -219,15 +219,15 @@ async function callTool(db, name, a, who) {
   }
 }
 
-function writeJson(res, status, body, headers = {}) {
+export function writeJson(res, status, body, headers = {}) {
   const data = body == null ? '' : JSON.stringify(body);
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers });
   res.end(data);
 }
 
-const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
+export const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
 
-function readBody(req) {
+export function readBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
@@ -241,7 +241,7 @@ function readBody(req) {
   });
 }
 
-function originAllowed(origin) {
+export function originAllowed(origin) {
   if (!origin) return true;
   try {
     const host = new URL(origin).hostname.replace(/^\[|\]$/g, '');
