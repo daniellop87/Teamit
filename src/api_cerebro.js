@@ -17,6 +17,10 @@ import { listMcp, toolsOf } from './mcp/registry.js';
 import { skillReadCount } from './cerebro.js';
 import { DESIGN_AGENTS, findDesignHub, hubAllowedBy } from './design_hub.js';
 import { INFRA_AGENTS, INFRA_SOURCES, SOURCE_IDS, findInfraSources, sourceAllowedBy } from './infra_sources.js';
+import { dirname, resolve } from 'node:path';
+import { MCP_PATHS, connectClaudeDesktop, desktopConfigFile, desktopStatus, tokenFileFor } from './claude_desktop.js';
+import { groupTokenStatus, revokeGroupToken } from './mcp_tokens.js';
+import { HABILIDADES_TOOLS } from './habilidades_mcp.js';
 
 /** Lo que el mapa añade a cada entrada desde la base real: instrucciones, habilidades, herramientas y ajustes. */
 export function mapExtras(db) {
@@ -54,6 +58,18 @@ export function mapExtras(db) {
 }
 
 export const CEREBRO_MCP_PATH = '/mcp/cerebro';
+
+/** Lo que enseña la tarjeta «Conectar con Claude Desktop» (rutas y estado; nunca el código). */
+export function desktopInfo(db, port, env = process.env, grupo = 'habilidades') {
+  const url = `http://127.0.0.1:${port}${MCP_PATHS[grupo]}`;
+  const dataDir = dirname(resolve(env.TEAMIT_DB ?? 'data/teamit.db'));
+  const configFile = desktopConfigFile({ env });
+  return {
+    url, data_dir: dataDir, config_file: configFile, token: groupTokenStatus(db, grupo),
+    ...desktopStatus({ grupo, configFile, url, tokenFile: tokenFileFor(dataDir, grupo) }),
+    tools: HABILIDADES_TOOLS.map((t) => ({ name: t.name, writes: /ESCRIBE|BORRADOR|Activa/.test(t.description) })),
+  };
+}
 
 /** Lo que se enseña en «Conectar con Claude» (el código va aparte y solo una vez). */
 export function mcpConnectInfo(db, port) {
@@ -196,6 +212,21 @@ export async function cerebroApi({ db, runtime, req, res, user, parts, env = pro
     // El código solo se devuelve aquí, una vez. No se registra en ninguna parte (solo su huella en la base de datos).
     if (id === 'token' && m === 'POST') return send(200, { token: createMcpToken(db, who), ...mcpConnectInfo(db, req.socket.localPort) });
     if (id === 'token' && m === 'DELETE') return send(200, { revoked: revokeMcpToken(db, who), ...mcpConnectInfo(db, req.socket.localPort) });
+    // «Teamit · Habilidades» en Claude Desktop: el estado, conectar (código nuevo en su fichero + entrada del puente) y revocar.
+    // El código nunca sale de aquí: ni en la respuesta ni en los registros.
+    if (id === 'desktop') {
+      const grupo = 'habilidades';
+      const info = () => desktopInfo(db, req.socket.localPort, env, grupo);
+      if (m === 'GET') return send(200, await run(async () => info()));
+      if (m === 'POST') {
+        const b = await body();
+        if (b.grupo && b.grupo !== grupo) throw new h.HttpError(400, 'Grupo desconocido');
+        const i = await run(async () => info());
+        const r = await run(async () => connectClaudeDesktop(db, { grupo, who, url: i.url, dataDir: i.data_dir, configFile: i.config_file }));
+        return send(200, { result: r, ...info() });
+      }
+      if (m === 'DELETE') return send(200, { revoked: revokeGroupToken(db, grupo, who), ...info() });
+    }
   }
 
   throw new h.HttpError(404, 'Ruta no encontrada');
