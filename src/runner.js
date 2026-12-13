@@ -28,7 +28,8 @@ import { createSubagents, expireIdleSubagents } from './subagents.js';
 import { brokerEndpoint, createBroker, writeTvmShim } from './vm-broker.js';
 import { hypothesisMethod } from './lab.js';
 import { hasOnDemand, withSkillDocs } from './skill_docs.js';
-import { designHubLines } from './design_hub.js';
+import { designHubLines, hubConnected, isDesignRequest } from './design_hub.js';
+import { infraLines } from './infra_sources.js';
 import { ingestToolRequests } from './hub_requests.js';
 import { skillVersionsUsed, skillsForRun, withSkills } from './skill_tool.js';
 import { applyToPlan, getSettings, restrictMcp } from './agent_settings.js';
@@ -935,7 +936,7 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   }
   agent = withSkillDocs(db, agent, { tools: !!skills });
   const mcpLines = [...nativePromptLines(mcp, { first: mcp ? rankConnectors(db, mcp.servers, { text: query }) : null }), ...(browser?.promptLines ?? []), ...proposalPromptLines(proposable)];
-  const prompt = buildPrompt({ db, ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...(audit ? [] : designHubLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: `${ticket.title} ${ticket.description ?? ''}`, settings })), ...workRules(db), ...panelPromptLines('ticket', db), ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
+  const prompt = buildPrompt({ db, ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...(audit ? [] : designHubLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: `${ticket.title} ${ticket.description ?? ''}`, settings })), ...(audit ? [] : infraLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: `${ticket.title} ${ticket.description ?? ''}`, settings, design: isDesignRequest(`${ticket.title} ${ticket.description ?? ''}`) && hubConnected(db, { projectId }) })), ...workRules(db), ...panelPromptLines('ticket', db), ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
   const promptCalls = scope.calls.slice(); // los bloques con los que se ha montado este encargo
   db.prepare(
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)
