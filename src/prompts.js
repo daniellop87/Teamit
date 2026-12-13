@@ -295,8 +295,30 @@ def('agentes.subagente', 'Agentes de tickets', 'Subagentes temporales',
   { vars: ['agente'] });
 def('agentes.consulta', 'Agentes de tickets', 'Consulta a otro agente',
   'Nota que acompaña a la pregunta que un agente hace a otro. {{ticket}} es el ticket de origen y {{agente}} quien pregunta.',
-  '(Contexto: ticket "{{ticket}}". Responde de forma concreta y breve; tu respuesta se devuelve a {{agente}}.)',
+  L('(Contexto: ticket "{{ticket}}". Responde de forma concreta y breve; tu respuesta se devuelve a {{agente}}.',
+    'Si no lo sabes o no es tuyo, dilo claramente («no lo sé» / «no es mío»), explica qué o quién haría falta y devuélveselo a {{agente}}: no vuelvas a consultar a otro agente la misma pregunta. Si solo una persona puede dar el dato o hacer la prueba, pregúntaselo a ella.)'),
   { vars: ['ticket', 'agente'] });
+def('agentes.consulta.cadena', 'Agentes de tickets', 'Consulta: quién ya está en la cadena',
+  'Se añade al trabajar en una consulta (o en algo que cuelga de otra tarea): los agentes que ya están en esa cadena. Teamit no deja consultarles otra vez para evitar bucles. {{agentes}} es la lista.',
+  'Esta tarea forma parte de una cadena de consultas en la que ya están: {{agentes}}. No les consultes de nuevo (Teamit no lo enviaría): si necesitas algo de quien te preguntó, dilo en tu respuesta, que le llega a él.',
+  { vars: ['agentes'] });
+def('agentes.consulta.frenada', 'Agentes de tickets', 'Consulta frenada: nota en el ticket',
+  'Comentario que queda en el ticket cuando Teamit no envía una consulta entre agentes (bucle, demasiada profundidad o demasiadas consultas en la misma tarea). {{destino}} es a quién iba y {{motivo}} por qué se frena.',
+  'No he enviado la consulta a {{destino}}: {{motivo}}. Sigue con lo que sabes y, si falta un dato que solo puede dar una persona, pregúntaselo a ella.',
+  { vars: ['destino', 'motivo'] });
+def('agentes.consulta.reutilizada', 'Agentes de tickets', 'Consulta repetida: se reutiliza la respuesta',
+  'Comentario que queda en el ticket cuando un agente repite una consulta parecida a otra reciente al mismo compañero: no se abre otra, se reutiliza la respuesta. {{destino}} es a quién iba y {{respuesta}} lo que ya contestó.',
+  L('Ya se había preguntado algo muy parecido a {{destino}} hace poco; no abro otra consulta. Su respuesta:', '{{respuesta}}'),
+  { vars: ['destino', 'respuesta'] });
+def('agentes.consulta.escalado', 'Agentes de tickets', 'Consulta frenada: aviso al coordinador',
+  'Aviso (no interrumpe a la persona) que recibe el coordinador del encargo, una sola vez por tarea, cuando una consulta entre agentes se frena. {{agente}} quería preguntar a {{destino}}; {{motivo}} es por qué se frenó, {{ticket}} la tarea y {{pregunta}} lo que preguntaba.',
+  L('En «{{ticket}}», {{agente}} quería consultar a {{destino}} y lo he frenado: {{motivo}}.',
+    'Pregunta: «{{pregunta}}».',
+    'Mira si hay que repartirlo de otra forma o darlo por cerrado con lo que se sabe. Solo si hace falta una decisión o un dato de la persona, pregúntaselo a ella.'),
+  { vars: ['agente', 'destino', 'motivo', 'ticket', 'pregunta'] });
+def('tickets.accion_sin_aislamiento', 'Agentes de tickets', 'Plan aprobado sin aislamiento: queda en revisión',
+  'Comentario en el ticket cuando el plan está aprobado pero este equipo no puede ejecutar acciones (no hay aislamiento con Docker/Podman). El resultado ya está en el ticket y queda para revisar en vez de reintentarse sin parar.',
+  'El plan está aprobado, pero este equipo no puede ejecutar acciones sin aislamiento (Docker o Podman). El resultado del estudio ya está en el ticket: lo dejo para revisar. Si hace falta ejecutar las acciones, activa el aislamiento y vuelve a lanzarlo.');
 def('agentes.reconocimientos', 'Agentes de tickets', 'Lo que valoran de su trabajo y los ajustes que le piden',
   'Lo que las personas han reconocido de este agente («Dar las gracias», «Esto me gusta, sigue así») y los ajustes que le han pedido («Ajustar») desde Proyecto o su ficha en Equipo. Solo aparece si le han dicho algo. {{persona}} es quién lo dijo; {{gusta}} y {{ajustes}} son las listas (lo más reciente primero).',
   L('Lo que {{persona}} valora de tu trabajo (sigue haciéndolo así):',

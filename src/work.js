@@ -201,6 +201,22 @@ export function ingestRun(db, { workId, ticketId, runId, agentId, output, at = D
 }
 
 /**
+ * Una nota suelta en el proyecto de trabajo (p. ej. «coordinacion»: una consulta frenada o reutilizada). Sin proyecto de
+ * trabajo no hace nada. Se reconoce por su clave: la misma no se apunta dos veces. Devuelve true si es nueva.
+ */
+export function addWorkNote(db, { workId, ticketId = null, runId = null, agentId = null, kind, title = '', body = '', level = '', key, at = Date.now() }) {
+  if (!workId) return false;
+  try {
+    const r = db.prepare(`INSERT OR IGNORE INTO work_notes (id, work_id, ticket_id, run_id, agent_id, kind, title, body, level, key, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), workId, ticketId, runId, agentId, kind, clip(title, 160), clip(body, 600), RISK.includes(level) ? level : '', String(key ?? hash(`${kind}|${title}|${body}`)).slice(0, 300), at);
+    if (r.changes) db.prepare('UPDATE work_projects SET updated_at = ? WHERE id = ?').run(at, workId);
+    return Number(r.changes) > 0;
+  } catch {
+    return false; // una nota nunca rompe lo que la provoca
+  }
+}
+
+/**
  * Después de cada ejecución de un ticket (runner.js): si es de un proyecto de trabajo, lo que creó cuelga de él y lo que
  * cuenta pasa a «Reflexiones y hallazgos». Nunca rompe la ejecución.
  */
@@ -420,7 +436,7 @@ export function workDetail(db, workId, { user = null, access = null } = {}) {
     ...s.questions.map((q) => ({ kind: 'pregunta', id: q.id, ticket_id: q.ticket_id, agent: nameOf(q.from_agent), title: clip(q.body, 200), at: q.created_at, link: `#/tablero/${q.ticket_id}` })),
   ];
 
-  const insights = notes.filter((n) => n.kind !== 'acuse').map((n) => ({
+  const insights = notes.filter((n) => n.kind !== 'acuse' && n.kind !== 'coordinacion').map((n) => ({
     id: n.id, kind: n.kind, title: n.title, body: n.body, level: n.level, agent_id: n.agent_id, agent: nameOf(n.agent_id), ticket_id: n.ticket_id,
     task: n.ticket_id ? clip(byId.get(n.ticket_id)?.title, 90) : '', at: n.created_at,
     liked: feedback.some((f) => f.target_kind === 'note' && f.target_id === n.id && f.kind !== 'ajuste'),
@@ -485,6 +501,8 @@ function feedOf(db, w, { tasks, s, notes, feedback, nameOf }) {
   for (const q of s.questions) items.push({ at: q.created_at, kind: 'espera', who: nameOf(q.from_agent), agent_id: q.from_agent, text: `te pregunta: ${clip(q.body, 140)}`, ticket_id: q.ticket_id });
   for (const f of feedback) items.push({ at: f.created_at, kind: 'reconocimiento', who: f.username, text: `${f.kind === 'ajuste' ? 'pidió un ajuste a' : f.kind === 'sigue_asi' ? 'marcó «sigue así» a' : 'dio las gracias a'} ${nameOf(f.agent_id)}${f.target_title ? ` por «${clip(f.target_title, 70)}»` : ''}` });
   for (const n of notes.filter((x) => x.kind === 'acuse')) items.push({ at: n.created_at, kind: 'acuse', who: nameOf(n.agent_id), agent_id: n.agent_id, text: n.body });
+  // Coordinación: consultas entre agentes frenadas por una guarda o reutilizadas (src/messaging.js).
+  for (const n of notes.filter((x) => x.kind === 'coordinacion')) items.push({ at: n.created_at, kind: 'coordinacion', who: 'Teamit', agent_id: null, text: `${n.title}: ${n.body}`, ticket_id: n.ticket_id });
   return items.filter((x) => x.at).sort((a, b) => b.at - a.at).slice(0, 80);
 }
 

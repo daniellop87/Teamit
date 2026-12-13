@@ -275,7 +275,7 @@
       if (!d.feed.length) return ui.empty('Sin actividad todavía', null, { icon: 'activity' });
       return h('div', { class: 'wk-feed' }, d.feed.map((x) => h('div', { class: 'wk-fi k-' + x.kind },
         x.agent_id ? ui.avatar(x.agent_id, 'sm') : h('span', { class: 'wk-person sm' }, icon('person', 13)),
-        h('div', { class: 'grow', style: 'min-width:0' }, h('span', { class: 'wk-fwho' }, x.who), ' ', h('span', { class: x.kind === 'acuse' ? 'wk-ack' : '' }, x.text)),
+        h('div', { class: 'grow', style: 'min-width:0' }, h('span', { class: 'wk-fwho' }, x.who), ' ', h('span', { class: x.kind === 'acuse' || x.kind === 'coordinacion' ? 'wk-ack' : '' }, x.text)),
         h('span', { class: 'muted small wk-ftime', title: TM.datetime(x.at) }, TM.ago(x.at)))));
     }
 

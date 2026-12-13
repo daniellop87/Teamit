@@ -21,7 +21,8 @@ import { agentReminders, ticketOwner } from './reminders.js';
 import { learnToolUse, toolMemoryLines, workRules } from './toolmemory.js';
 import { panelPromptLines, stripPanel } from './panel.js';
 import { pickConnectors, rankConnectors, toolBudget, toolSearchEnv, toolSearchOn } from './toolbudget.js';
-import { resolveConsulta, sendMessages, takeNotices, ticketDepth } from './messaging.js';
+import { chainPromptLines, resolveConsulta, sendMessages, takeNotices, ticketDepth } from './messaging.js';
+import { rollupParents } from './rollup.js';
 import {
   parseBlock, parseDelegation, parseImprovements, parseMemories, parseMessages, parseSkillsUsed, parseSubagents,
 } from './protocol.js';
@@ -701,6 +702,8 @@ function buildPrompt({ db = null, ticket, comments, reports, project, connectors
     ...proto.slice(0, -1),
     proto.at(-1)
       + (peers.length ? ` Tambien a otro agente: {"to":"id","body","kind":"consulta|aviso","wait":true} (consulta = te responde y continuas). Agentes: ${peers.map((p) => `${p.id} (${p.title})`).join('; ')}.` : ''),
+    // En una cadena de consultas: a quién ya no puede preguntar (Teamit no lo enviaría). Sin cadena no añade nada.
+    ...(peers.length && db ? chainPromptLines(db, ticket, agent.id) : []),
     // Recordatorios: lo apuntado va a la persona responsable del ticket (ver ticketOwner en reminders.js), sugerido.
     ...promptLines(db, 'tickets.protocolo.recordatorios'),
     canSpawn ? getPrompt(db, 'tickets.protocolo.subagente') : '',
@@ -839,6 +842,9 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
     // Si el aislamiento no es suficiente para actuar, se rechaza AHORA: la aprobacion no se gasta y se puede reintentar al arreglarlo.
     await runtime.preflight?.({ permissionMode: mode });
   } catch (err) {
+    // Plan aprobado que aquí no se puede ejecutar: la tarea no se queda en «Por hacer» (el latido la reintentaría sin parar).
+    // Si ya tiene su resultado, queda para revisar; si no, bloqueada. La aprobación sigue viva para cuando se arregle.
+    if (approval) actBlocked(db, ticket, agent);
     throw new RunError(err.message, 409);
   }
   const redirectLines = redirect ? redirectPromptLines(redirect) : [];
@@ -1049,7 +1055,7 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
       const owner = ticketOwner(db, ticket);
       if (owner) made.reminders = agentReminders(db, owner.user, output, { origin: `ticket:${ticketId}`, label: `Ticket «${String(ticket.title).slice(0, 60)}»`, link: `#/tickets/${ticketId}`, reason: `Lo apuntó ${agent.name} trabajando en un ticket.` });
     } catch { made.reminders = []; }
-    for (const m of made.messages) logEvent(db, { actor, type: m.kind === 'pregunta' ? 'question_asked' : m.kind === 'consulta' ? 'consulta_sent' : 'aviso_sent', entity_type: 'message', entity_id: m.id, project_id: projectId, detail: { to: m.to } });
+    for (const m of made.messages.filter((x) => x.kind !== 'consulta_frenada')) logEvent(db, { actor, type: m.kind === 'pregunta' ? 'question_asked' : m.kind === 'consulta' ? 'consulta_sent' : 'aviso_sent', entity_type: 'message', entity_id: m.id, project_id: projectId, detail: { to: m.to } });
     if (canSpawn) {
       made.subagents = createSubagents(db, { ticket, agent, plan: parseSubagents(output) });
       for (const s of made.subagents) logEvent(db, { actor, type: 'subagent_created', entity_type: 'agent', entity_id: s.agent_id, project_id: projectId, detail: { ticket: s.ticket_id } });
@@ -1083,7 +1089,8 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   if (made.subtickets.length) notes.push(`Delegados ${made.subtickets.length} subtickets.`);
   if (made.improvements.length) notes.push(`Registradas ${made.improvements.length} solicitudes de mejora para las herramientas.`);
   if (made.toolRequests?.length) notes.push(`Pide ${made.toolRequests.length} ${made.toolRequests.length === 1 ? 'mejora' : 'mejoras'} para el hub de diseño (Cerebro › Mejoras pedidas).`);
-  if (made.messages.length) notes.push(`Mensajes enviados: ${made.messages.map((m) => `${m.kind} a ${m.to}`).join(', ')}.`);
+  const sent = made.messages.filter((m) => m.kind !== 'consulta_frenada');
+  if (sent.length) notes.push(`Mensajes enviados: ${sent.map((m) => `${m.kind}${m.reused ? ' (reutilizada)' : ''} a ${m.to}`).join(', ')}.`);
   if (made.subagents.length) notes.push(`Subagentes creados: ${made.subagents.map((s) => s.agent_id).join(', ')}.`);
   if (made.memories.length) notes.push(`Memoria actualizada (${made.memories.length}).`);
   if (made.reminders?.length) notes.push(`Apuntados ${made.reminders.length} ${made.reminders.length === 1 ? 'recordatorio' : 'recordatorios'} para la persona responsable.`);
@@ -1102,7 +1109,9 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
     db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticketId, agent.id, notes.join(' '), now);
   }
   const level = autonomyOf(project);
-  if (ok && wantsApproval && !approval) {
+  // Mientras espera respuestas de otros agentes o de la persona, su plan aún no es el definitivo: se pide aprobación al continuar.
+  const waiting = made.messages.some((m) => (m.kind === 'consulta' || m.kind === 'pregunta') && m.wait);
+  if (ok && wantsApproval && !approval && !waiting) {
     made.approval = requestApproval(db, { ticket: { ...ticket, assignee_id: agent.id }, runId, plan: stripBlocks(output) });
     // Con más autonomía, el plan se aprueba solo (queda en el registro como decidido por «autonomía»).
     // Tras «Pedir otra cosa», lo nuevo lo vuelve a ver una persona: no se aprueba solo.
@@ -1114,9 +1123,17 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
     }
     notes.push(made.autoApproved ? `Propone acciones y se aprueban solas por el nivel de autonomía del proyecto (${level}).` : 'Propone acciones: queda pendiente de aprobacion de una persona.');
     db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticketId, agent.id, notes.at(-1), now);
+    // Aprobado solo, pero este equipo no puede ejecutar acciones (sin aislamiento): el resultado ya está, queda para revisar.
+    if (made.autoApproved && !(await canAct(runtime))) {
+      made.actBlocked = true;
+      db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticketId, agent.id, getPrompt(db, 'tickets.accion_sin_aislamiento'), now + 1);
+    }
   }
-  const waiting = made.messages.some((m) => (m.kind === 'consulta' || m.kind === 'pregunta') && m.wait);
-  db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?').run(ok ? (waiting ? 'in_progress' : made.autoApproved ? 'todo' : 'review') : 'blocked', now, ticketId);
+  // Estado: esperando respuestas → en marcha; plan aprobado que va a ejecutarse → por hacer; con hijas delegadas aún abiertas
+  // → en marcha (pasa a revisión cuando terminen, ver rollup.js); si no, su resultado queda para revisar.
+  const openKids = Number(db.prepare("SELECT COUNT(*) AS n FROM tickets WHERE parent_id = ? AND status IN ('todo', 'in_progress')").get(ticketId).n);
+  const nextStatus = !ok ? 'blocked' : waiting ? 'in_progress' : made.autoApproved && !made.actBlocked ? 'todo' : openKids ? 'in_progress' : 'review';
+  db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?').run(nextStatus, now, ticketId);
   // En autonomía total, los cambios propuestos en sistemas externos se hacen solos.
   if (ok && made.changes.length && autoAppliesChanges(level) && opts.vault && !proposeOnly) {
     for (const cid of made.changes) {
@@ -1133,6 +1150,9 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   if (resolved) logEvent(db, { actor, type: ok ? 'consulta_answered' : 'consulta_failed', entity_type: 'ticket', entity_id: resolved.parentId, project_id: projectId });
   // Proyecto de trabajo (Proyecto): lo que creó cuelga del encargo y lo que cuenta pasa a «Reflexiones y hallazgos».
   workAfterRun(db, { ticketId, runId, agentId: agent.id, output, ok });
+  // Sus padres se ponen al día (una tarea con su resultado y sin hijas abiertas pasa a revisión).
+  let rolled = [];
+  try { rolled = rollupParents(db, ticketId, { canAct: await canAct(runtime) }); } catch { rolled = []; }
 
   if (made.improvements.length) {
     await Promise.allSettled(made.improvements.map((id) => deliverImprovement(db, id, { fetchImpl: opts.fetch })));
@@ -1150,7 +1170,11 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
     inventory: made.inventory,
     mode: approval ? 'act' : 'plan',
     approval_requested: made.approval,
-    auto_approved: !!made.autoApproved,
+    auto_approved: !!made.autoApproved && !made.actBlocked,
+    act_blocked: !!made.actBlocked,
+    // Tickets que esperaban esta respuesta y ya pueden continuar (la cola los vuelve a lanzar).
+    resumed: resolved?.resumedIds ?? [],
+    rolled_up: rolled,
     auto_applied: made.autoApplied ?? 0,
     autonomy: level,
     route: { model: plan.tier, effort: plan.effort, complexity: plan.complexity, reason: plan.reason },
@@ -1159,6 +1183,27 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
     egress: usage.egress,
     browser: web,
   };
+}
+
+/** ¿Puede este equipo ejecutar un plan aprobado? Sin aislamiento (y sin permiso expreso para actuar sin él), no. */
+export async function canAct(runtime) {
+  try {
+    await runtime?.preflight?.({ permissionMode: actionMode() });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Un plan aprobado que no se puede ejecutar aquí: con resultado, a revisión; sin él, bloqueada. Con una nota. */
+function actBlocked(db, ticket, agent) {
+  if (!['todo', 'in_progress'].includes(ticket.status)) return;
+  const done = db.prepare("SELECT 1 AS x FROM runs WHERE ticket_id = ? AND status = 'succeeded'").get(ticket.id);
+  const now = Date.now();
+  db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?').run(done ? 'review' : 'blocked', now, ticket.id);
+  db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticket.id, agent.id, getPrompt(db, 'tickets.accion_sin_aislamiento'), now);
+  logEvent(db, { actor: 'system', type: 'act_unavailable', entity_type: 'ticket', entity_id: ticket.id, project_id: ticket.project_id, detail: { status: done ? 'review' : 'blocked' } });
+  try { rollupParents(db, ticket.id, { canAct: false }); } catch { /* el padre se pondrá al día en otra vuelta */ }
 }
 
 /** Cancela la ejecucion en curso de un ticket (si la hay). Devuelve true si la cancelo. */
