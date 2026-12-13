@@ -29,6 +29,8 @@ import { chatReminder, chatReminderBlock, reminderChatLines } from './reminders.
 import { chatPrefBlock, prefChatLines, recordSignal } from './userlearn.js';
 import { chatDudaBlock, dudaChatLines } from './aprendizaje.js';
 import { pendientesChatLines } from './pendientes.js';
+import { designHubLines } from './design_hub.js';
+import { ingestToolRequests, toolRequestChatLines } from './hub_requests.js';
 import { spokenVersion } from './voice_spoken.js';
 // Vistas (```vista): lo visual de una respuesta, con piezas del catálogo (vista_compose.js, vista_store.js).
 import { chatVista, vistaChatLinesFor } from './vista_compose.js';
@@ -86,7 +88,7 @@ function touchLive(id, { quiet = false } = {}) {
 }
 
 // panel: el resumen visual (panel.js) no se lee como texto; se guarda aparte y se dibuja en el mensaje.
-const BLOCK_KINDS = '(?:acciones|consultas|memoria|recordatorios|preferencias|duda|panel|voz|vista)';
+const BLOCK_KINDS = '(?:acciones|consultas|memoria|recordatorios|preferencias|duda|panel|voz|vista|mejora_herramienta)';
 const DONE_BLOCKS = new RegExp('```' + BLOCK_KINDS + '[ \\t]*\\r?\\n[\\s\\S]*?```', 'gi');
 const OPEN_BLOCK = new RegExp('```' + BLOCK_KINDS, 'i');
 
@@ -487,6 +489,10 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     ...vistaChatLinesFor(db, conv.created_by, message),
     ...toolMemoryLines(db, { query: message }),
     ...taskMemoryLines(db, { projectId, query: message }),
+    // El hub de diseño: todo diseño se hace con sus herramientas (solo si está conectado; si no, y se pide un diseño, que lo diga).
+    ...designHubLines(db, { kind: 'chat', agentId: MANAGER_ID, projectId, text: message, settings: getSettings(db, 'chat') }),
+    // Las mejoras que el equipo ha pedido para el hub: solo si la conversación va de diseño (y las menciona si viene al caso).
+    ...toolRequestChatLines(db, { message, admin }),
   ];
 
   if (native) {
@@ -567,7 +573,7 @@ export function parseQueries(output) {
  * se descarta todo lo que no cumpla el formato, se limitan tamaños y el agente o la herramienta deben existir.
  */
 export function parseActions(db, output, catalog = [], { projectId = 'general' } = {}) {
-  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```(?:memoria|recordatorios|preferencias|duda|panel|voz|vista)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
+  const visible = String(output ?? '').replace(ACTIONS_BLOCK, '').replace(QUERIES_BLOCK, '').replace(/```(?:memoria|recordatorios|preferencias|duda|panel|voz|vista|mejora_herramienta)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
   const valid = new Set(db.prepare('SELECT id FROM agents WHERE retired_at IS NULL').all().map((a) => a.id));
   const actions = [];
   const seenAccess = new Set();
@@ -915,6 +921,8 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
           // Lo que dice que prefiere, para siempre: a «Lo que sé de ti» (solo suyo), con una línea corta en la respuesta.
           try { noted.push(...chatPrefBlock(db, conv, output)); } catch { /* las preferencias nunca rompen la respuesta */ }
           try { noted.push(...chatDudaBlock(db, conv, output)); } catch { /* las dudas nunca rompen la respuesta */ }
+          // Lo que el IT Manager echa en falta en el hub de diseño: a «Mejoras pedidas» (en silencio: no se añade nada al mensaje).
+          ingestToolRequests(db, output, { agent_id: MANAGER_ID, conversation_id: conversationId, project_id: conv.project_id ?? null });
           // El panel (```panel): validado y recortado (panel.js); se guarda con el mensaje y no sale en su texto.
           const { panel } = extractPanel(output);
           // La vista (```vista): validada con el catálogo y los permisos de la persona; se guarda con el mensaje.

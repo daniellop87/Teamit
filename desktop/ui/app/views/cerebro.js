@@ -398,7 +398,7 @@
     async render(root, param) {
       const raw = String(param || ''); const cut = raw.indexOf(':');
       const tab0 = cut < 0 ? raw : raw.slice(0, cut); const sel = cut < 0 ? '' : raw.slice(cut + 1); // el id puede llevar «:» (agente:sysadmin)
-      const tab = ['mapa', 'prompts', 'agentes', 'habilidades', 'casos', 'conectar'].includes(tab0) ? tab0 : 'mapa';
+      const tab = ['mapa', 'prompts', 'agentes', 'habilidades', 'casos', 'mejoras', 'conectar'].includes(tab0) ? tab0 : 'mapa';
       const d = await api('cerebro');
       if (d.improve) improveCfg = d.improve;
       C2().sideList = sideList;
@@ -414,6 +414,7 @@
             { id: 'agentes', label: 'Agentes', count: d.agents.length },
             { id: 'habilidades', label: 'Habilidades', count: d.skills.length },
             { id: 'casos', label: 'Casos de prueba' },
+            { id: 'mejoras', label: 'Mejoras pedidas', count: d.tool_requests || '' },
             { id: 'conectar', label: 'Conectar con Claude' },
           ], tab, (t) => go(t)),
           h('div', { class: 'cb-sum muted small' }, nf(customized) + ' cambiados · ' + nf(d.prompts.filter((p) => p.locked).length) + ' bloqueados')),
@@ -424,6 +425,7 @@
         else if (tab === 'prompts') await promptsTab(body, d, sel, go);
         else if (tab === 'agentes') await agentsTab(body, d, sel, go);
         else if (tab === 'habilidades') await skillsTab(body, d, sel, go);
+        else if (tab === 'mejoras') await TM.hubDiseno.mejorasTab(body);
         else await connectTab(body, d, go);
       } catch (e) { body.replaceChildren(ui.notice(e.message, 'bad', { icon: 'x' })); }
     },

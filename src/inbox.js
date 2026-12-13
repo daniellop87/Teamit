@@ -14,6 +14,7 @@ import { learnedInboxItems } from './userlearn.js';
 import { dudasInboxItems } from './aprendizaje.js';
 import { pendientesCount, pendientesInboxItems } from './pendientes.js';
 import { splitWho } from './watch_why.js';
+import { toolRequestsInboxItems } from './hub_requests.js';
 
 /**
  * Bandeja de lo que espera a una persona, en un solo sitio: preguntas de los agentes, decisiones (planes, cambios,
@@ -40,7 +41,7 @@ import { splitWho } from './watch_why.js';
 
 const RECENT_MS = 14 * 86400e3;
 const RANK = { urgent: 0, normal: 1, info: 2 };
-const KIND_RANK = { digest: 5, question: 0, meeting: 0, approval: 1, change: 1, vm: 1, access: 1, reauth: 1, proposal: 2, notice: 2, blocked: 3, time: 3, review: 4, reminder: 0, learned: 5, dudas: 5, gestion: 1 };
+const KIND_RANK = { digest: 5, question: 0, meeting: 0, approval: 1, change: 1, vm: 1, access: 1, reauth: 1, proposal: 2, notice: 2, blocked: 3, time: 3, review: 4, reminder: 0, learned: 5, dudas: 5, mejoras_hub: 5, gestion: 1 };
 /** Una reunión se recuerda (la mano se levanta) desde 15 minutos antes; deja de verse media hora después de empezar. */
 export const MEETING_SOON_MS = 15 * 60_000;
 export const MEETING_GONE_MS = 30 * 60_000;
@@ -292,6 +293,8 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
   try { items.push(...learnedInboxItems(db, user, now)); } catch { /* sin preferencias */ }
   // «Teamit tiene N dudas»: un solo elemento, tuyo, informativo y tranquilo (nunca sube). Diario de aprendizaje.
   try { items.push(...dudasInboxItems(db, user, now)); } catch { /* sin dudas */ }
+  // «El equipo pide N mejoras para el hub de diseño»: uno solo, informativo y tranquilo (nunca sube). Solo administradores.
+  try { items.push(...toolRequestsInboxItems(db, user, access, now)); } catch { /* sin la tabla */ }
   // «Te esperan en Gestión»: un solo elemento tranquilo con lo que te toca decidir allí (no sube) y, aparte, lo tuyo urgente.
   // Lo de otras personas no entra. Solo administradores (usan el conector de Gestión de la empresa).
   if (uid && access?.admin) { try { items.push(...pendientesInboxItems(db, { id: uid, username: user.username }, now)); } catch { /* sin la tabla */ } }

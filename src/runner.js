@@ -28,6 +28,8 @@ import { createSubagents, expireIdleSubagents } from './subagents.js';
 import { brokerEndpoint, createBroker, writeTvmShim } from './vm-broker.js';
 import { hypothesisMethod } from './lab.js';
 import { hasOnDemand, withSkillDocs } from './skill_docs.js';
+import { designHubLines } from './design_hub.js';
+import { ingestToolRequests } from './hub_requests.js';
 import { skillVersionsUsed, skillsForRun, withSkills } from './skill_tool.js';
 import { applyToPlan, getSettings, restrictMcp } from './agent_settings.js';
 import { captureRun, pruneCaptures, versionTag } from './cerebro_versions.js';
@@ -600,7 +602,7 @@ export { RunError };
 const MAX_SUBTICKETS = 10;
 const MAX_DEPTH = 2;
 const MAX_HISTORY = 10; // comentarios que se envian al modelo (ahorra tokens)
-const BLOCK_RE = /```(?:delegar|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios|recordatorios)[ \t]*\r?\n[\s\S]*?```/gi;
+const BLOCK_RE = /```(?:delegar|mejora_herramienta|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios|recordatorios)[ \t]*\r?\n[\s\S]*?```/gi;
 
 /** Quita los bloques del protocolo del texto que se guarda como comentario. */
 export const stripBlocks = (text) => String(text ?? '').replace(BLOCK_RE, '').trim();
@@ -933,7 +935,7 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   }
   agent = withSkillDocs(db, agent, { tools: !!skills });
   const mcpLines = [...nativePromptLines(mcp, { first: mcp ? rankConnectors(db, mcp.servers, { text: query }) : null }), ...(browser?.promptLines ?? []), ...proposalPromptLines(proposable)];
-  const prompt = buildPrompt({ db, ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...workRules(db), ...panelPromptLines('ticket', db), ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
+  const prompt = buildPrompt({ db, ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...(audit ? [] : designHubLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: `${ticket.title} ${ticket.description ?? ''}`, settings })), ...workRules(db), ...panelPromptLines('ticket', db), ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
   const promptCalls = scope.calls.slice(); // los bloques con los que se ha montado este encargo
   db.prepare(
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)
@@ -1026,6 +1028,8 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
         if (rid) logEvent(db, { actor, type: 'secret_requested', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { secret: String(r.secret).slice(0, 80), agent: agent.id } });
       }
     }
+    // Lo que el agente echa en falta en el hub de diseño: a «Mejoras pedidas» (se juntan las parecidas y se cuentan).
+    made.toolRequests = ingestToolRequests(db, output, { agent_id: agent.id, ticket_id: ticketId, project_id: projectId });
     made.skills = learnSkills(db, agent.id, parseSkillsUsed(output));
     const used = parseSkillsUsed(output);
     if (used.length) {
@@ -1071,6 +1075,7 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   const notes = [];
   if (made.subtickets.length) notes.push(`Delegados ${made.subtickets.length} subtickets.`);
   if (made.improvements.length) notes.push(`Registradas ${made.improvements.length} solicitudes de mejora para las herramientas.`);
+  if (made.toolRequests?.length) notes.push(`Pide ${made.toolRequests.length} ${made.toolRequests.length === 1 ? 'mejora' : 'mejoras'} para el hub de diseño (Cerebro › Mejoras pedidas).`);
   if (made.messages.length) notes.push(`Mensajes enviados: ${made.messages.map((m) => `${m.kind} a ${m.to}`).join(', ')}.`);
   if (made.subagents.length) notes.push(`Subagentes creados: ${made.subagents.map((s) => s.agent_id).join(', ')}.`);
   if (made.memories.length) notes.push(`Memoria actualizada (${made.memories.length}).`);

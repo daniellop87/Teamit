@@ -633,7 +633,7 @@ export async function applyChatAssignment(db, action, payload, user, { caller })
 
 /* ---------- lo que saben los agentes ---------- */
 
-function personLine(p, { notes = true } = {}) {
+function personLine(p, { notes = true, now = Date.now() } = {}) {
   const sk = (p.skills ?? []).slice().sort((a, b) => (SKILL_WEIGHT[b.level] ?? 0) - (SKILL_WEIGHT[a.level] ?? 0)).slice(0, 4).map((s) => `${s.name} ${s.level === 'basico' ? 'básico' : s.level}`);
   const solves = (p.insights?.categories ?? []).slice(0, 2).map((c) => c.name);
   const bits = [
@@ -641,7 +641,7 @@ function personLine(p, { notes = true } = {}) {
     sk.length ? `sabe: ${sk.join(', ')}` : '',
     solves.length ? `resuelve sobre todo: ${solves.join(', ')}` : '',
     p.insights ? `${p.insights.open ?? 0} abiertas` : '',
-    `hoy: ${todayStatus(p).label.replace(/^Disponible hoy/, 'disponible').replace(/^Ausente hoy/, 'ausente').replace(/^Hoy no trabaja/, 'no trabaja')}`,
+    `hoy: ${todayStatus(p, now).label.replace(/^Disponible hoy/, 'disponible').replace(/^Ausente hoy/, 'ausente').replace(/^Hoy no trabaja/, 'no trabaja')}`,
     notes && p.notes ? `nota: ${p.notes.split('\n')[0].slice(0, 90)}` : '',
   ].filter(Boolean);
   return safe(`- ${p.name} [persona ${p.id}${p.gestion_id ? `; técnico de Gestión ${p.gestion_id}` : ''}]: ${bits.join(' · ')}`, 400);
@@ -685,7 +685,7 @@ export function peopleContextLines(db, { query = '', budget = CONTEXT_CHARS, now
   let used = head.join('\n').length;
   let left = 0;
   for (const p of people) {
-    const l = personLine(p);
+    const l = personLine(p, { now });
     if (used + l.length + 1 > budget) { left++; continue; }
     lines.push(l);
     used += l.length + 1;
