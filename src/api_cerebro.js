@@ -16,6 +16,7 @@ import { agentMap, fullPrompt } from './cerebro_map.js';
 import { listMcp, toolsOf } from './mcp/registry.js';
 import { skillReadCount } from './cerebro.js';
 import { DESIGN_AGENTS, findDesignHub, hubAllowedBy } from './design_hub.js';
+import { INFRA_AGENTS, INFRA_SOURCES, SOURCE_IDS, findInfraSources, sourceAllowedBy } from './infra_sources.js';
 
 /** Lo que el mapa añade a cada entrada desde la base real: instrucciones, habilidades, herramientas y ajustes. */
 export function mapExtras(db) {
@@ -23,6 +24,8 @@ export function mapExtras(db) {
   const agents = new Map(listAgents(db).map((a) => [a.id, a]));
   let hub = null;
   try { hub = findDesignHub(db); } catch { hub = null; }
+  let infra = {};
+  try { infra = findInfraSources(db); } catch { infra = {}; }
   return (e) => {
     const a = e.agent_id ? agents.get(e.agent_id) : null;
     const skills = e.agent_id ? attachedSkills(db, e.agent_id).map((s) => ({ id: s.id, title: s.title, mode: s.mode, reads: skillReadCount(db, s.id, e.agent_id) })) : [];
@@ -40,6 +43,11 @@ export function mapExtras(db) {
       design_hub: (e.kind === 'chat' || (e.kind === 'ticket' && DESIGN_AGENTS.includes(e.agent_id))) ? {
         connected: !!hub?.usable, name: hub?.name ?? null, channels: hub?.channels ?? [], reason: hub?.reason ?? 'No está en Integraciones',
         ...hubAllowedBy(db, hub, s), skill: skills.find((k) => k.id === 'hab-hub-diseno')?.mode ?? null, target: e.settings_key,
+      } : null,
+      // Las fuentes de infraestructura: a quién afectan (los que observan y el chat), cuáles hay y si sus ajustes le dejan usarlas.
+      infra_sources: (e.kind === 'chat' || (e.kind === 'ticket' && INFRA_AGENTS.includes(e.agent_id))) ? {
+        sources: SOURCE_IDS.map((id) => ({ id, label: INFRA_SOURCES[id].label, main: id === 'cmdb', present: !!infra[id], connected: !!infra[id]?.usable, allowed: !!infra[id]?.usable && sourceAllowedBy(db, infra[id], s), name: infra[id]?.name ?? null, reason: infra[id]?.reason ?? 'No está en Integraciones' })),
+        skill: skills.find((k) => k.id === 'hab-infra-cliente')?.mode ?? null,
       } : null,
     };
   };
