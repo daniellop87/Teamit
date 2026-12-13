@@ -3,7 +3,9 @@ import { dirname, join } from 'node:path';
 import { openDb, migrate } from './db.js';
 import { seedDefaultTeam } from './seed.js';
 import { backfillWork } from './work.js';
-import { getRuntime, recoverOrphans, startHeartbeat, startWatchdog } from './runner.js';
+import { canAct, getRuntime, recoverOrphans, startHeartbeat, startWatchdog } from './runner.js';
+import { repairStuckWork } from './rollup.js';
+import { startTickets } from './dispatch.js';
 import { guardRuntime, noteRuntimeAuthExpired } from './claude_auth.js';
 import { createApp } from './server.js';
 import { createWorker } from './queue.js';
@@ -136,6 +138,16 @@ if (vmsRecovered) console.log(`Maquinas: ${vmsRecovered} creaciones interrumpida
 
 const bus = new EventEmitter();
 const worker = createWorker(db, runtime, { bus, concurrency, vault, vms });
+
+// Una vez: tareas de proyectos de trabajo atascadas en «Por hacer» (planes aprobados solos que aquí no se podían ejecutar,
+// o padres que no avanzaron al terminar sus hijas). Lo ya hecho pasa a revisión; solo se relanza lo que no llegó a hacerse.
+try {
+  const fixed = repairStuckWork(db, { canAct: await canAct(runtime) });
+  if (fixed.settled.length || fixed.requeue.length) {
+    console.log(`Proyectos de trabajo: ${fixed.settled.length} tareas puestas al día y ${fixed.requeue.length} relanzadas.`);
+    startTickets(db, worker, fixed.requeue);
+  }
+} catch (err) { console.error('No se pudieron revisar las tareas atascadas:', err.message); }
 
 // Copias de seguridad automaticas (cada 24 h, se conservan 7). TEAMIT_BACKUP_EVERY_HOURS=0 las desactiva.
 const backups = startBackups(db, {

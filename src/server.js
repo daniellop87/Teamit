@@ -60,6 +60,7 @@ import { HABILIDADES_PATH, handleHabilidadesMcp } from './habilidades_mcp.js';
 import { slaHours } from './runner.js';
 import { parseRules } from './egress.js';
 import { createWorker } from './queue.js';
+import { rollupParents } from './rollup.js';
 import { onTicketStatusChange } from './learning.js';
 import { learningApi } from './api_learning.js';
 import { listSkills, setDeclaredSkills } from './skills.js';
@@ -851,6 +852,8 @@ export function createApp({
         db.prepare(`UPDATE tickets SET ${sets.join(', ')} WHERE id = ?`).run(...values);
         // El cambio de estado hecho por una persona es el veredicto con el que el sistema aprende.
         if ('status' in body) onTicketStatusChange(db, before, before.status, body.status, `user:${user.username}`);
+        // Una hija cerrada o lista para revisar: su padre se pone al día (en marcha mientras queden hijas abiertas).
+        if ('status' in body && before.parent_id && ['done', 'review'].includes(body.status)) { try { rollupParents(db, id); } catch { /* el padre se pondrá al día en otra vuelta */ } }
         if ('status' in body && body.status !== before.status) {
           recordUndo(db, { user, kind: 'ticket_status', entityId: id, title: before.title, data: { from: before.status, to: body.status }, projectId: before.project_id });
         }
