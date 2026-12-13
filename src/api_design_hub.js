@@ -7,9 +7,11 @@
 //   PATCH /api/tool-requests/:id         { status: nueva|aceptada|descartada|hecha }                       (administradores)
 //   GET  /api/tool-requests/:id/spec     «Copiar como petición»                                            (administradores)
 //   POST /api/tool-requests/seen         el elemento de la Bandeja, visto                                  (administradores)
+//   GET  /api/infra-sources              qué fuentes de infraestructura hay y cuáles se pueden usar         (cualquiera)
 import { DESIGN_AGENTS, allowHubReads, findDesignHub, hubAllowedBy, hubOverview, hubToolKeys, refreshHubStatus } from './design_hub.js';
 import { listToolRequests, markRequestsSeen, requestSpec, setRequestStatus } from './hub_requests.js';
 import { getSettings, saveSettings } from './agent_settings.js';
+import { infraOverview } from './infra_sources.js';
 
 /** Quién diseña y si sus ajustes de Cerebro le dejan usar el hub (para la pantalla Diseños y el mapa). */
 export function hubAgents(db) {
@@ -25,8 +27,15 @@ export function hubAgents(db) {
 
 export async function designHubApi({ db, vault, req, res, user, parts, h }) {
   const [resource, id, sub] = parts;
-  if (resource !== 'design-hub' && resource !== 'tool-requests') return false;
+  if (resource !== 'design-hub' && resource !== 'tool-requests' && resource !== 'infra-sources') return false;
   const admin = user?.role === 'admin';
+  if (resource === 'infra-sources') {
+    if (id || req.method !== 'GET') throw new h.HttpError(404, 'Ruta no encontrada');
+    const o = infraOverview(db);
+    if (admin) o.requests = db.prepare("SELECT COUNT(*) AS n FROM tool_requests WHERE status = 'nueva' AND hub = 'infra'").get().n;
+    h.send(res, 200, o);
+    return true;
+  }
   const needAdmin = () => { if (!admin) throw new h.HttpError(403, 'Solo para administradores'); };
   const run = async (fn) => {
     try { return await fn(); } catch (err) {

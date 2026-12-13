@@ -11,6 +11,7 @@ import { ensureBootstrapAdmin } from './auth.js';
 import { ensureAuditTeam } from './audit.js';
 import { ensureReviewTeam, recoverOrphanReviews } from './review/engine.js';
 import { ensureHubSkill } from './hub_skill.js';
+import { ensureInfraSkill } from './infra_skill.js';
 import { recoverOrphanChats } from './chat.js';
 import { recoverOrphanWatchRuns, startWatcher } from './watch.js';
 import { recoverOrphanActions } from './connector_actions.js';
@@ -51,6 +52,11 @@ try {
   const hubAgents = ensureHubSkill(db);
   if (hubAgents.length) console.log(`Cerebro: habilidad «Diseñar con el hub de diseño» asignada a ${hubAgents.join(', ')}.`);
 } catch (err) { console.warn(`Cerebro: no se pudo crear la habilidad del hub de diseño: ${err.message}`); }
+// La habilidad «Observar la infraestructura del cliente», a los agentes que la observan (una vez, igual que la del hub).
+try {
+  const infraAgents = ensureInfraSkill(db);
+  if (infraAgents.length) console.log(`Cerebro: habilidad «Observar la infraestructura del cliente» asignada a ${infraAgents.join(', ')}.`);
+} catch (err) { console.warn(`Cerebro: no se pudo crear la habilidad de infraestructura: ${err.message}`); }
 if (!setupToken) await ensureBootstrapAdmin(db);
 
 // Evaluaciones de disenos que quedaron a medias por un apagado: se cierran como fallidas.

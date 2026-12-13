@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { PromptError, getPrompt } from './prompts.js';
 import { activeVersionId, auditCerebro, draftOf, recordVersion, versionById, versionsOf } from './prompt_store.js';
 import { hubConnected } from './design_hub.js';
+import { connectedSources } from './infra_sources.js';
 
 export const SKILL_MAX_BODY = 20_000;
 export const SKILL_MAX_PER_AGENT = 30;
@@ -27,8 +28,18 @@ export const HUB_SKILL_ID = 'hab-hub-diseno';
 function hubSkillHidden(db) {
   try { return !hubConnected(db); } catch { return true; }
 }
-/** Las habilidades que le llegan al modelo: todas, menos la del hub si no está conectado. */
-const reaching = (db, list) => (list.some((s) => s.id === HUB_SKILL_ID) && hubSkillHidden(db) ? list.filter((s) => s.id !== HUB_SKILL_ID) : list);
+/** La habilidad de observar la infraestructura (src/infra_skill.js): solo llega con alguna fuente de infraestructura conectada. */
+export const INFRA_SKILL_ID = 'hab-infra-cliente';
+function infraSkillHidden(db) {
+  try { return connectedSources(db).length === 0; } catch { return true; }
+}
+/** Las habilidades que le llegan al modelo: todas, menos la del hub o la de infraestructura si no están conectados. */
+const reaching = (db, list) => {
+  let out = list;
+  if (out.some((s) => s.id === HUB_SKILL_ID) && hubSkillHidden(db)) out = out.filter((s) => s.id !== HUB_SKILL_ID);
+  if (out.some((s) => s.id === INFRA_SKILL_ID) && infraSkillHidden(db)) out = out.filter((s) => s.id !== INFRA_SKILL_ID);
+  return out;
+};
 
 const vid = (id) => `skill.${id}`;
 const clean = (v) => String(v ?? '').replace(/\r/g, '').trim();

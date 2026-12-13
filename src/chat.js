@@ -29,7 +29,8 @@ import { chatReminder, chatReminderBlock, reminderChatLines } from './reminders.
 import { chatPrefBlock, prefChatLines, recordSignal } from './userlearn.js';
 import { chatDudaBlock, dudaChatLines } from './aprendizaje.js';
 import { pendientesChatLines } from './pendientes.js';
-import { designHubLines } from './design_hub.js';
+import { designHubLines, hubConnected, isDesignRequest } from './design_hub.js';
+import { infraLines } from './infra_sources.js';
 import { ingestToolRequests, toolRequestChatLines } from './hub_requests.js';
 import { spokenVersion } from './voice_spoken.js';
 // Vistas (```vista): lo visual de una respuesta, con piezas del catálogo (vista_compose.js, vista_store.js).
@@ -491,6 +492,8 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     ...taskMemoryLines(db, { projectId, query: message }),
     // El hub de diseño: todo diseño se hace con sus herramientas (solo si está conectado; si no, y se pide un diseño, que lo diga).
     ...designHubLines(db, { kind: 'chat', agentId: MANAGER_ID, projectId, text: message, settings: getSettings(db, 'chat') }),
+    // Las fuentes de infraestructura (CMDB, Zabbix, NinjaOne, UniFi, phpIPAM, Plenit): observarla antes de suponer.
+    ...infraLines(db, { kind: 'chat', agentId: MANAGER_ID, projectId, text: message, settings: getSettings(db, 'chat'), design: isDesignRequest(message) && hubConnected(db, { projectId }) }),
     // Las mejoras que el equipo ha pedido para el hub: solo si la conversación va de diseño (y las menciona si viene al caso).
     ...toolRequestChatLines(db, { message, admin }),
   ];

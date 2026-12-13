@@ -42,13 +42,27 @@ const safe = (s, n) => clip(s, n).replace(/```/g, "'''");
 const list = (v, max, n = 40) => (Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[\n,;]/) : [])
   .map((x) => clip(typeof x === 'string' ? x : x?.name, max)).filter(Boolean).filter((x, i, a) => a.findIndex((y) => fold(y) === fold(x)) === i).slice(0, n);
 
-/** «Microsoft 365 avanzado», { name, level } o «Redes: intermedio» → { name, level, source }. */
+/** El nivel de 1 a 5 (el de «Teamit · Habilidades») en las palabras de siempre, y al revés. */
+export const NIVEL_TO_LEVEL = { 1: 'basico', 2: 'basico', 3: 'intermedio', 4: 'avanzado', 5: 'experto' };
+export const LEVEL_TO_NIVEL = { basico: 2, intermedio: 3, avanzado: 4, experto: 5 };
+const nivelOk = (n) => Number.isInteger(n) && n >= 1 && n <= 5;
+
+/**
+ * «Microsoft 365 avanzado», { name, level } o «Redes: intermedio» → { name, level, source }. Si trae un nivel de 1 a 5
+ * (`nivel`), evidencias o notas, se conservan (el nivel solo si cuadra con `level`).
+ */
 export function parseSkill(x) {
   if (x && typeof x === 'object') {
     const name = clip(x.name ?? x.skill, 60);
     if (!name) return null;
-    const level = SKILL_LEVELS.includes(x.level) ? x.level : SKILL_WORDS[fold(x.level)] ?? 'intermedio';
-    return { name, level, source: x.source === 'gestion' ? 'gestion' : 'manual' };
+    const nivel = nivelOk(x.nivel) ? x.nivel : null;
+    const level = SKILL_LEVELS.includes(x.level) ? x.level : nivel ? NIVEL_TO_LEVEL[nivel] : SKILL_WORDS[fold(x.level)] ?? 'intermedio';
+    const evidencia = clip(x.evidencia, 300);
+    const notas = clip(x.notas, 300);
+    return {
+      name, level, source: x.source === 'gestion' ? 'gestion' : 'manual',
+      ...(nivel && NIVEL_TO_LEVEL[nivel] === level ? { nivel } : {}), ...(evidencia ? { evidencia } : {}), ...(notas ? { notas } : {}),
+    };
   }
   const s = clip(x, 80).replace(/[:·-]\s*$/, '');
   if (!s) return null;
@@ -389,7 +403,8 @@ const ALIASES = [
   ['impresora', 'impresoras', 'printer', 'impresion'],
 ];
 const words = (s) => new Set(fold(s).split(/[^a-z0-9+#.]+/).filter((w) => w.length > 1));
-function related(skill, text) {
+/** ¿Una habilidad tiene que ver con un texto (una categoría, un asunto, un tema)? Con sinónimos (M365 y Exchange, Veeam y backup…). */
+export function related(skill, text) {
   const s = fold(skill), t = fold(text);
   if (!s || !t) return false;
   if (t.includes(s) || (s.length > 3 && s.includes(t))) return true;

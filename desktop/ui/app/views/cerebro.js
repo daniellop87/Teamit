@@ -390,7 +390,8 @@
             .map(([t, s]) => h('div', { class: 'cb-tool' }, h('span', { class: 'mono small' }, t), h('span', { class: 'muted small' }, s)))) }));
     };
     paint();
-    body.replaceChildren(box);
+    // «Teamit · Habilidades» en Claude Desktop: con un botón, sin enseñar el código (habilidades_desktop.js).
+    body.replaceChildren(h('div', { class: 'col', style: 'gap:14px' }, TM.habilidadesDesktop ? TM.habilidadesDesktop.card() : null, box));
   }
 
   TM.view('cerebro', {

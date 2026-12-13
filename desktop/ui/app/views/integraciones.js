@@ -202,7 +202,7 @@ TM.view('integraciones', {
           tile('Activas', String(on), on === 1 ? 'la usa el equipo' : 'las usa el equipo', 'on', on ? 'var(--ok)' : null),
           tile('Necesitan atención', String(attn), attn ? 'Pulsa para verlas' : 'Todo en orden', 'attn', attn ? 'var(--warn)' : null),
           tile('Herramientas en uso', used + ' / ' + tools, tools ? Math.round((used / tools) * 100) + '% del total' : 'Ninguna todavía')),
-        write, webCard);
+        write, webCard, TM.infraFuentes ? TM.infraFuentes.card() : null);
     }
     function paintFilter() {
       parts.filter.replaceChildren(ui.chips([{ id: 'all', label: 'Todas' }, { id: 'on', label: 'Activas' }, { id: 'attn', label: 'Requieren atención' }, { id: 'off', label: 'Inactivas' }],

@@ -9,11 +9,18 @@ import { randomUUID } from 'node:crypto';
 import { parseBlock } from './protocol.js';
 import { getPrompt } from './prompts.js';
 import { CHANNEL_INFO, HUB_CHANNELS, HUB_NAME, findDesignHub, isDesignRequest } from './design_hub.js';
+import { INFRA_SOURCES, SOURCE_IDS, findInfraSources } from './infra_sources.js';
 import { logEvent } from './events.js';
 
 export const REQUEST_STATUSES = ['nueva', 'aceptada', 'descartada', 'hecha'];
 export const REQUEST_KINDS = { herramienta: 'Herramienta nueva', campo: 'Campo que falta', valor: 'Valor que falta en una lista', analisis: 'Análisis que falta', limite: 'Límite', respuesta: 'Respuesta confusa' };
 const CHANNELS = [...HUB_CHANNELS, 'general'];
+// Las fuentes de infraestructura (campo «conector»): van con hub = 'infra' y su id como canal.
+const CONNECTOR_ALIASES = { cmdb: 'cmdb', banditcmdb: 'cmdb', zabbix: 'zabbix', ninja: 'ninjaone', ninjaone: 'ninjaone', ninjaonedirecto: 'ninjaone', unifi: 'unifi', unifisitemanager: 'unifi', phpipam: 'phpipam', ipam: 'phpipam', plenit: 'plenit' };
+/** La fuente de infraestructura que nombra el campo «conector» (cmdb, zabbix, ninjaone, unifi, phpipam, plenit), o null. */
+export const infraConnectorOf = (v) => CONNECTOR_ALIASES[deaccent(v).replace(/[^a-z]/g, '')] ?? null;
+/** El nombre que se enseña de un canal: el del hub de diseño o el de la fuente de infraestructura. */
+export const channelLabel = (ch) => CHANNEL_INFO[ch]?.label ?? INFRA_SOURCES[ch]?.label ?? 'General';
 export const MAX_PER_OUTPUT = 3;
 const MAX_SIGHTINGS = 20;
 const SIMILAR = 0.5;
@@ -50,8 +57,9 @@ export function parseToolRequests(output) {
     const missing = clean(r.falta ?? r.missing, 300);
     const why = clean(r.por_que ?? r.porque ?? r.why, 600);
     if (missing.length < 5 || why.length < 5) continue;
+    const infra = infraConnectorOf(clean(r.conector ?? r.connector, 40));
     const ch = deaccent(clean(r.canal ?? r.channel, 20));
-    const channel = CHANNELS.includes(ch) ? ch : 'general';
+    const channel = infra ?? (CHANNELS.includes(ch) ? ch : 'general');
     const k = deaccent(clean(r.tipo ?? r.kind, 20)).replace('analysis', 'analisis');
     const kind = Object.hasOwn(REQUEST_KINDS, k) ? k : 'herramienta';
     const p = r.propuesta && typeof r.propuesta === 'object' ? r.propuesta : {};
@@ -61,7 +69,7 @@ export function parseToolRequests(output) {
       ...(clean(p.entrada ?? p.input, 500) ? { entrada: clean(p.entrada ?? p.input, 500) } : {}),
       ...(clean(p.salida ?? p.output, 500) ? { salida: clean(p.salida ?? p.output, 500) } : {}),
     };
-    out.push({ channel, kind, missing, why, suggestion, example: clean(r.ejemplo ?? r.example, 600) });
+    out.push({ hub: infra ? 'infra' : 'diseno', channel, kind, missing, why, suggestion, example: clean(r.ejemplo ?? r.example, 600) });
   }
   return out;
 }
@@ -88,8 +96,11 @@ function findSimilar(db, req, words) {
 export function recordToolRequests(db, requests, from = {}, now = Date.now()) {
   const out = [];
   let hub = null;
+  let infra = null;
   try { hub = findDesignHub(db); } catch { hub = null; }
   for (const req of requests.slice(0, MAX_PER_OUTPUT)) {
+    const isInfra = req.hub === 'infra' && SOURCE_IDS.includes(req.channel);
+    if (isInfra && !infra) { try { infra = findInfraSources(db); } catch { infra = {}; } }
     const words = wordsOf(`${req.missing} ${req.suggestion.nombre ?? ''}`);
     const same = findSimilar(db, req, words);
     let id;
@@ -102,8 +113,8 @@ export function recordToolRequests(db, requests, from = {}, now = Date.now()) {
     } else {
       id = randomUUID();
       db.prepare(`INSERT INTO tool_requests (id, hub, connector_id, channel, kind, missing, why, suggestion, example, words, occurrences, status, first_at, last_at, updated_at)
-        VALUES (?, 'diseno', ?, ?, ?, ?, ?, ?, ?, ?, 1, 'nueva', ?, ?, ?)`)
-        .run(id, hub?.id ?? null, req.channel, req.kind, req.missing, req.why, JSON.stringify(req.suggestion), req.example, words.join(' '), now, now, now);
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'nueva', ?, ?, ?)`)
+        .run(id, isInfra ? 'infra' : 'diseno', isInfra ? infra?.[req.channel]?.id ?? null : hub?.id ?? null, req.channel, req.kind, req.missing, req.why, JSON.stringify(req.suggestion), req.example, words.join(' '), now, now, now);
     }
     db.prepare('INSERT INTO tool_request_sightings (id, request_id, agent_id, ticket_id, conversation_id, project_id, why, example, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(randomUUID(), id, from.agent_id ?? null, from.ticket_id ?? null, from.conversation_id ?? null, from.project_id ?? null, req.why, req.example, now);
@@ -135,7 +146,7 @@ export function publicRequest(db, r) {
     why: s.why, example: s.example, created_at: s.created_at,
   }));
   return {
-    id: r.id, hub: r.hub, connector_id: r.connector_id, channel: r.channel, channel_label: CHANNEL_INFO[r.channel]?.label ?? 'General',
+    id: r.id, hub: r.hub, connector_id: r.connector_id, channel: r.channel, channel_label: channelLabel(r.channel),
     kind: r.kind, kind_label: REQUEST_KINDS[r.kind] ?? r.kind, missing: r.missing, why: r.why, suggestion: JSON.parse(r.suggestion || '{}'), example: r.example,
     occurrences: r.occurrences, status: r.status, first_at: r.first_at, last_at: r.last_at, updated_at: r.updated_at, updated_by: r.updated_by,
     agents: [...new Set(sightings.map((s) => s.agent).filter(Boolean))], sightings,
@@ -176,8 +187,12 @@ const day = (t) => new Date(t).toISOString().slice(0, 10);
 export function requestSpec(db, id) {
   const p = publicRequest(db, getToolRequest(db, id));
   const L = [];
-  L.push(`Petición de mejora para el hub de diseño («${HUB_NAME}»).`, '');
-  L.push(`Canal: ${p.channel}${p.channel !== 'general' ? ` (${p.channel_label})` : ''}`);
+  const infra = p.hub === 'infra';
+  if (infra) L.push(`Petición de mejora para el conector «${p.channel_label}» (fuente de infraestructura de Teamit).`, '');
+  else {
+    L.push(`Petición de mejora para el hub de diseño («${HUB_NAME}»).`, '');
+    L.push(`Canal: ${p.channel}${p.channel !== 'general' ? ` (${p.channel_label})` : ''}`);
+  }
   L.push(`Tipo: ${p.kind_label}`);
   L.push(`Qué falta: ${p.missing}`);
   L.push(`Por qué importa: ${p.why}`);
@@ -191,7 +206,7 @@ export function requestSpec(db, id) {
   L.push('', `Pedida ${p.occurrences} ${p.occurrences === 1 ? 'vez' : 'veces'}${p.occurrences > 1 ? ` (del ${day(p.first_at)} al ${day(p.last_at)})` : ` (el ${day(p.first_at)})`}${p.agents.length ? ` por: ${p.agents.join(', ')}` : ''}.`);
   const other = p.sightings.filter((x) => x.why && x.why !== p.why).slice(0, 3);
   if (other.length) L.push('', 'Otros casos en los que hizo falta:', ...other.map((x) => `- ${x.why}${x.example ? ` (p. ej. ${x.example})` : ''}`));
-  L.push('', 'Mantén el patrón de nombres del hub (<canal>_<acción>) y añade el valor nuevo a <canal>_enums si hace falta.');
+  L.push('', infra ? 'Mantén el patrón de nombres del conector y que sea de solo lectura si solo consulta.' : 'Mantén el patrón de nombres del hub (<canal>_<acción>) y añade el valor nuevo a <canal>_enums si hace falta.');
   return { id: p.id, text: L.join('\n') };
 }
 
@@ -213,7 +228,7 @@ export function markRequestsSeen(db, user, now = Date.now()) {
 export function toolRequestsInboxItems(db, user, access, now = Date.now()) {
   if (!user?.id || !access?.admin) return [];
   let rows = [];
-  try { rows = db.prepare("SELECT id, channel, missing, occurrences, last_at FROM tool_requests WHERE status = 'nueva' ORDER BY last_at DESC").all(); } catch { return []; }
+  try { rows = db.prepare("SELECT id, hub, channel, missing, occurrences, last_at FROM tool_requests WHERE status = 'nueva' ORDER BY last_at DESC").all(); } catch { return []; }
   if (!rows.length) return [];
   const seen = seenAt(db, user.id);
   if (!rows.some((r) => r.last_at > seen)) return [];
@@ -222,7 +237,7 @@ export function toolRequestsInboxItems(db, user, access, now = Date.now()) {
   return [{
     key: `mejoras_hub:${rows[0].last_at}`, kind: 'mejoras_hub', id: 'hub-diseno', severity: 'info', quiet: true, interrupt: false, scope: 'mine', belongs_to: 'Tú',
     who: { id: 'teamit', name: 'Teamit', title: '' },
-    title: n === 1 ? 'El equipo pide 1 mejora para el hub de diseño' : `El equipo pide ${n} mejoras para el hub de diseño`,
+    title: `El equipo pide ${n === 1 ? '1 mejora' : `${n} mejoras`} ${rows.every((r) => r.hub !== 'infra') ? 'para el hub de diseño' : rows.every((r) => r.hub === 'infra') ? 'para las fuentes de infraestructura' : 'para sus herramientas'}`,
     tldr: `La más pedida: ${top.missing} (${top.channel}, ${top.occurrences} ${top.occurrences === 1 ? 'vez' : 'veces'}).`,
     ask: '', body: rows.slice(0, 5).map((r) => `- ${r.missing} (${r.channel})`).join('\n'),
     link: '#/cerebro/mejoras', created_at: rows[0].last_at,

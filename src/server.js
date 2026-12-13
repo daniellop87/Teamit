@@ -55,6 +55,7 @@ import { backupName, backupTo } from './backups.js';
 import { logEvent } from './events.js';
 import { cerebroApi } from './api_cerebro.js';
 import { handleCerebroMcp } from './cerebro_mcp.js';
+import { HABILIDADES_PATH, handleHabilidadesMcp } from './habilidades_mcp.js';
 import { slaHours } from './runner.js';
 import { parseRules } from './egress.js';
 import { createWorker } from './queue.js';
@@ -916,6 +917,8 @@ export function createApp({
       if (url.pathname === '/api/health' && req.method === 'GET') return send(res, 200, { ok: true, app: 'teamit', version: VERSION, ...(setupNeeded(db, app) ? { setup: true } : {}) });
       // MCP de «Cerebro» para Claude: solo desde este equipo y con su propio código (ver src/cerebro_mcp.js).
       if (url.pathname === '/mcp/cerebro') return void (await handleCerebroMcp(db, req, res, url));
+      // MCP «Teamit · Habilidades» (Claude Desktop, por el puente): igual de cerrado, con su propio código (src/habilidades_mcp.js).
+      if (url.pathname === HABILIDADES_PATH) return void (await handleHabilidadesMcp(db, req, res, url));
       if (url.pathname.startsWith('/api/')) {
         // Defensa extra contra CSRF (ademas de SameSite=Strict): en peticiones que cambian datos, el Origin debe ser este servidor.
         const origin = req.headers.origin;

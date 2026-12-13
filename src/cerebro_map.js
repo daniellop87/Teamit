@@ -13,6 +13,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PROMPTS, defaultText, promptEntry, promptScope } from './prompts.js';
 import { findDesignHub } from './design_hub.js';
+import { connectedSources } from './infra_sources.js';
 import { toolsOf } from './mcp/registry.js';
 
 const WORKER = fileURLToPath(import.meta.url);
@@ -89,6 +90,13 @@ export const CONDITIONAL_BLOCKS = {
   'hub.mejoras.formato': 'Solo con el hub de diseño conectado.',
   'hub.no_conectado': 'Solo cuando se pide un diseño y el hub de diseño no se puede usar.',
   'hub.mejoras.chat': 'Solo cuando la conversación va de diseño y el equipo ha pedido mejoras nuevas para el hub.',
+  'infra.enrutar.chat': 'Solo con alguna fuente de infraestructura conectada (CMDB, Zabbix, NinjaOne, UniFi, phpIPAM o Plenit).',
+  'infra.enrutar.tickets': 'Solo con alguna fuente de infraestructura conectada: los agentes que la observan, y cualquiera con un encargo que la toque.',
+  'infra.disciplina': 'Solo con alguna fuente de infraestructura conectada.',
+  'infra.escrituras': 'Solo con alguna fuente de infraestructura conectada.',
+  'infra.mejoras.formato': 'Solo con alguna fuente de infraestructura conectada.',
+  'infra.diseno': 'Solo en un encargo de diseño con la CMDB y el hub de diseño conectados.',
+  'infra.cmdb_no_conectada': 'Solo cuando hay que observar la infraestructura de un cliente y la CMDB no se puede usar.',
 };
 
 /* ================================================================ en el proceso aparte */
@@ -147,6 +155,14 @@ async function build(snapshot) {
   copy('prompt_versions', snapshot.prompt_versions);
   copy('skill_docs', snapshot.skill_docs);
   copy('agent_skill_docs', snapshot.agent_skill_docs);
+  // Las fuentes de infraestructura conectadas de verdad: conectores de ejemplo con sus mismas herramientas (no se arranca nada).
+  for (const [i, src] of (snapshot.infra ?? []).entries()) {
+    const cid = `map-infra-${i}`;
+    db.prepare("INSERT INTO connectors (id, name, type, scope, project_id, config, secret_env, enabled, created_at) VALUES (?, ?, 'mcp', 'shared', NULL, ?, NULL, 1, 1)")
+      .run(cid, src.name, JSON.stringify({ mcp: { native: true, server: src.slug, slug: src.slug } }));
+    const insT = db.prepare("INSERT INTO mcp_tools (connector_id, name, description, read_only, destructive, input_schema, policy, decided, discovered_at) VALUES (?, ?, '', 1, 0, '{}', 'allow', 1, 1)");
+    for (const t of src.tools) { try { insT.run(cid, t); } catch { /* repetida */ } }
+  }
   // El hub de diseño, si está conectado de verdad: un conector de ejemplo con sus mismas herramientas (no se arranca nada).
   if (snapshot.design_hub) {
     const h = snapshot.design_hub;
@@ -243,6 +259,13 @@ function hubSnapshot(db) {
   } catch { return null; }
 }
 
+/** Las fuentes de infraestructura conectadas (nombre y nombres de sus herramientas), para que el mapa las enseñe como las reciben. */
+function infraSnapshot(db) {
+  try {
+    return connectedSources(db).map((s) => ({ name: s.name, slug: `infra-${s.source}`, tools: toolsOf(db, s.id).filter((t) => t.policy !== 'off').map((t) => t.name).slice(0, 300) }));
+  } catch { return []; }
+}
+
 /** Lo que el proceso aparte necesita de la base real (sin credenciales ni datos de clientes). */
 export function snapshotFor(db) {
   const all = (sql) => { try { return db.prepare(sql).all(); } catch { return []; } };
@@ -253,6 +276,7 @@ export function snapshotFor(db) {
     agent_skill_docs: all('SELECT * FROM agent_skill_docs'),
     watches: all('SELECT id, name FROM watches ORDER BY name LIMIT 100'),
     design_hub: hubSnapshot(db),
+    infra: infraSnapshot(db),
   };
 }
 
@@ -312,7 +336,7 @@ let cache = null;
 const fingerprint = (db) => {
   const one = (sql) => { try { return JSON.stringify(db.prepare(sql).get()); } catch { return ''; } };
   return [one('SELECT COUNT(*) AS n, MAX(created_at) AS t, MAX(activated_at) AS a FROM prompt_versions'), one('SELECT COUNT(*) AS n, MAX(attached_at) AS t FROM agent_skill_docs'),
-    one('SELECT COUNT(*) AS n, MAX(updated_at) AS t FROM skill_docs'), one("SELECT COUNT(*) AS n FROM agents WHERE retired_at IS NULL AND kind != 'sub'"), one('SELECT COUNT(*) AS n FROM watches'), JSON.stringify(hubSnapshot(db))].join('|');
+    one('SELECT COUNT(*) AS n, MAX(updated_at) AS t FROM skill_docs'), one("SELECT COUNT(*) AS n FROM agents WHERE retired_at IS NULL AND kind != 'sub'"), one('SELECT COUNT(*) AS n FROM watches'), JSON.stringify(hubSnapshot(db)), JSON.stringify(infraSnapshot(db))].join('|');
 };
 
 /** Las entradas del mapa tal como salen del proceso aparte (con caché mientras no cambie nada de lo que las forma). */
