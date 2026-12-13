@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { dirname, join } from 'node:path';
 import { openDb, migrate } from './db.js';
 import { seedDefaultTeam } from './seed.js';
+import { backfillWork } from './work.js';
 import { getRuntime, recoverOrphans, startHeartbeat, startWatchdog } from './runner.js';
 import { guardRuntime, noteRuntimeAuthExpired } from './claude_auth.js';
 import { createApp } from './server.js';
@@ -43,6 +44,8 @@ const supervised = process.env.TEAMIT_SUPERVISED === '1';
 const setupToken = process.env.TEAMIT_SETUP_TOKEN || null;
 const db = openDb(dbPath);
 migrate(db);
+// Una vez: los encargos de equipo que ya había en el chat pasan a tener su proyecto de trabajo (Proyecto).
+try { backfillWork(db); } catch (err) { console.error('No se pudieron preparar los proyectos de trabajo:', err.message); }
 const created = seedDefaultTeam(db);
 if (created) console.log(`Equipo IT creado: ${created} agentes.`);
 
