@@ -1,4 +1,10 @@
 import { WorkError, listWork, updateWork, workDetail, workDocument } from './work.js';
+import { ConnectorsError, setWorkConnectors, workConnectorsView } from './work_connectors.js';
+import { acceptTask, answerItem, canAct, decideItem, moveTask, recordQuestionAnswer, returnTask, workCockpit } from './work_cockpit.js';
+import { listMessages, postMessage, chatTeam } from './work_chat.js';
+import { linksText, workLinks } from './work_links.js';
+import { CHANNEL_INFO } from './design_hub.js';
+import { answerQuestion } from './messaging.js';
 import { FeedbackError, agentFeedback, deleteFeedback, giveFeedback, updateFeedback } from './agent_feedback.js';
 
 /**
@@ -15,11 +21,69 @@ import { FeedbackError, agentFeedback, deleteFeedback, giveFeedback, updateFeedb
  *   PATCH  /api/feedback/:id  · DELETE         cambiarlo u olvidarlo. Quien lo dijo o un administrador.
  * Un miembro solo llega a los encargos de sus proyectos (lo demás responde 404, como el resto de Teamit).
  */
-export async function workApi({ db, req, res, url, user, parts, h, access }) {
+export async function workApi({ db, req, res, url, user, parts, h, access, runtime = null }) {
   const [resource, id, sub, sub2] = parts;
   if (resource !== 'work' && resource !== 'feedback') return false;
   const m = req.method;
   const send = (status, body) => (h.send(res, status, body), true);
+  /** El panel de control: conectores, conversación, contestar lo pendiente, tablero y enlaces. Leer, cualquiera del proyecto; actuar, quien lo pidió o un administrador. */
+  async function cockpitRoutes({ id, sub, sub2 }) {
+    const work = db.prepare('SELECT * FROM work_projects WHERE id = ?').get(id);
+    if (!work || !access.can(work.project_id)) throw new WorkError('Proyecto no encontrado', 404);
+    const act = () => { if (!canAct(user, work)) throw new WorkError('Solo quien pidió el proyecto o un administrador lo cambia', 403); };
+    const ctx = { db, runtime, worker: h.jobs };
+    const [, , , , sub3] = parts;
+    if (sub === 'links' && m === 'GET') {
+      const links = workLinks(db, id, { channelLabel: Object.fromEntries(Object.entries(CHANNEL_INFO).map(([k, v]) => [k, v.label])) });
+      return send(200, { links, text: linksText(links) });
+    }
+    if (sub === 'connectors') {
+      if (m === 'GET') return send(200, workConnectorsView(db, id));
+      if (m === 'PUT') {
+        act();
+        const body = await h.readJson(req);
+        setWorkConnectors(db, id, body.connectors ?? null);
+        return send(200, workConnectorsView(db, id));
+      }
+    }
+    if (sub === 'chat') {
+      if (m === 'GET') return send(200, { messages: listMessages(db, id, { since: Number(url.searchParams.get('since') ?? 0) || 0 }), team: chatTeam(db, id), can_post: canAct(user, work) });
+      if (m === 'POST') { act(); const b = await h.readJson(req); return send(201, postMessage(ctx, work, { user, body: b.body, replyTo: b.reply_to ?? null, as: b.as ?? null, itemId: b.item_id ?? null })); }
+    }
+    if (sub === 'items' && sub2 && m === 'POST') {
+      act();
+      const b = await h.readJson(req);
+      if (sub3 === 'decide') return send(200, decideItem(db, h.jobs, work, sub2, { option: Number.isInteger(b.option) ? b.option : null, custom: b.custom, note: b.note }, { user }));
+      if (sub3 === 'answer') {
+        const r = answerItem(db, h.jobs, work, sub2, { mode: b.mode, text: b.text, to: b.to }, { user });
+        if (r.mode === 'derivar') {
+          const posted = postMessage(ctx, work, { user, body: `@${r.agent.id} sobre «${r.note.title}»${r.note.body ? ` (${r.note.body})` : ''}: ¿tú sabes algo de esto o dónde encontrarlo?`, as: 'none' });
+          return send(200, { mode: 'derivar', agent: r.agent.id, message: posted.message });
+        }
+        return send(200, { mode: r.mode, delivered: r.delivered });
+      }
+    }
+    if (sub === 'questions' && sub2 && sub3 === 'answer' && m === 'POST') {
+      act();
+      const b = await h.readJson(req);
+      const q = db.prepare("SELECT m.* FROM messages m JOIN tickets t ON t.id = m.ticket_id WHERE m.id = ? AND m.kind = 'pregunta' AND t.work_id = ?").get(sub2, id);
+      if (!q) throw new WorkError('Pregunta no encontrada', 404);
+      const r = answerQuestion(db, sub2, { answer: b.answer, by: user.username });
+      if (r.error) throw new WorkError(r.error, r.status);
+      recordQuestionAnswer(db, h.jobs, work, { question: q, answer: r.question.answer, by: user.username });
+      if (r.resumed) { try { h.jobs?.enqueue(r.ticketId, `user:${user.username}`); } catch { /* ya en cola */ } }
+      return send(200, { resumed: r.resumed });
+    }
+    if (sub === 'tasks' && sub2 && m === 'POST') {
+      act();
+      const b = await h.readJson(req);
+      const c = { user, comment: b.comment };
+      if (sub3 === 'accept') return send(200, acceptTask(db, h.jobs, work, sub2, c));
+      if (sub3 === 'return') return send(200, returnTask(db, h.jobs, work, sub2, { comment: b.comment }, { user }));
+      if (sub3 === 'move') return send(200, moveTask(db, h.jobs, work, sub2, b.column, c));
+    }
+    return false;
+  }
   try {
     if (resource === 'work') {
       if (!id && m === 'GET') {
@@ -27,7 +91,11 @@ export async function workApi({ db, req, res, url, user, parts, h, access }) {
         if (pid && !access.can(pid)) throw new h.HttpError(404, 'Proyecto no encontrado');
         return send(200, listWork(db, access, { projectId: pid, archived: url.searchParams.get('archived') === '1' }));
       }
-      if (id && !sub && m === 'GET') return send(200, workDetail(db, id, { user, access }));
+      if (id && !sub && m === 'GET') {
+        const d = workDetail(db, id, { user, access });
+        return send(200, { ...d, ...workCockpit(db, d), channels: Object.fromEntries(Object.entries(CHANNEL_INFO).map(([k, v]) => [k, v.label])) });
+      }
+      if (id && sub && ['connectors', 'chat', 'items', 'questions', 'tasks', 'links'].includes(sub)) return await cockpitRoutes({ id, sub, sub2, parts });
       if (id && !sub && m === 'PATCH') {
         updateWork(db, id, await h.readJson(req), { user, access });
         return send(200, workDetail(db, id, { user, access }));
@@ -61,7 +129,7 @@ export async function workApi({ db, req, res, url, user, parts, h, access }) {
     if (id && !sub && m === 'PATCH') return send(200, updateFeedback(db, user, id, await h.readJson(req)));
     if (id && !sub && m === 'DELETE') return send(200, deleteFeedback(db, user, id));
   } catch (err) {
-    if (err instanceof WorkError || err instanceof FeedbackError) return send(err.status, { error: err.message });
+    if (err instanceof WorkError || err instanceof FeedbackError || err instanceof ConnectorsError) return send(err.status, { error: err.message });
     throw err;
   }
   return false;

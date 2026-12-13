@@ -267,7 +267,31 @@ def('equipo.memoria_herramientas', 'Agentes de tickets', 'Aprender a usar las he
   'El bloque ```memoria con lo aprendido sobre una herramienta: solo lo comprobado, nunca secretos.',
   '- Cuando aprendas algo útil sobre cuándo o cómo usar una herramienta (qué parámetro funciona, qué no devuelve, qué falla), guárdalo en un bloque ```memoria con [{"kind":"procedimiento","title":"Para <tarea>: <sistema> › <herramienta>","body":"cómo y por qué","tags":["herramienta","<sistema>"]}]. Solo lo comprobado; nunca secretos ni datos personales.',
   { locked: 'secretos' });
-def('laboratorio.metodo.intro', 'Agentes de tickets', 'Validar hipótesis: cuándo probar',
+def('proyecto.formato', 'Agentes de tickets', 'Proponer a la persona lo importante, lo que falta y lo que hay que decidir (formato)',
+  'El bloque ```proyecto que Teamit lee en las tareas de un proyecto de trabajo para llenar su panel: hallazgos con importancia, lo que no has encontrado y decisiones con opciones.',
+  L('Esta tarea es de un proyecto de trabajo. Además de tu informe, al final puedes añadir UN bloque ```proyecto (JSON) para que la persona vea en su panel lo que importa:',
+    '{"hallazgos":[{"titulo":"…","texto":"…","importancia":"alta|media|baja"}],',
+    ' "faltan":[{"que":"lo que no has podido encontrar","buscado_en":"dónde lo has buscado","pedir_a":"a quién o dónde pedirlo"}],',
+    ' "decisiones":[{"pregunta":"…","contexto":"…","opciones":[{"etiqueta":"…","pros":"…","contras":"…"}],"recomendacion":"etiqueta de la opción que recomiendas","motivo_recomendacion":"…","importancia":"alta|media|baja"}]}',
+    'Solo lo que de verdad necesita a la persona: lo que no encuentras tras buscarlo en los sistemas conectados, y las decisiones que no puedes tomar tú (con 2 o 3 opciones reales, sus pros y contras y tu recomendación). Cualquier campo se puede omitir. Nunca secretos.'),
+  { locked: 'formato' });
+def('proyecto.contexto', 'Agentes de tickets', 'Lo que la persona ha aportado y decidido en el proyecto',
+  'Encabezado de lo que la persona ha contestado (aportes) y decidido en el panel del proyecto; los agentes lo usan como contexto.',
+  L('Lo que la persona ha aportado y decidido en este proyecto (tómalo como dato cierto y no vuelvas a preguntarlo):'));
+def('proyecto.chat.responder', 'Agentes de tickets', 'Responder en la conversación del proyecto',
+  'Cómo contesta un agente cuando la persona escribe en la conversación del proyecto de trabajo.',
+  L('Eres {{agente}}, miembro del equipo del proyecto «{{proyecto}}». La persona ({{persona}}) escribe en la conversación del proyecto y {{dirigido}}.',
+    'Responde en español, breve (como mucho {{palabras}} palabras), con lo que sabes por tu trabajo en este proyecto: las tareas, hallazgos y decisiones de abajo. No uses herramientas ni delegues en otros agentes.',
+    'Si lo que sabes viene de una tarea o un hallazgo, termina con una línea «FUENTE: <título de la tarea o del hallazgo>».',
+    'Si no lo sabes, dilo claro («No lo sé») y, si puedes, di quién del equipo lo tendría («Esto lo tendría <nombre>»), sin inventar.'),
+  { vars: ['agente', 'proyecto', 'persona', 'dirigido', 'palabras'] });
+def('proyecto.chat.complemento', 'Agentes de tickets', 'Complementar una respuesta en la conversación del proyecto',
+  'Cómo se les pide a los demás agentes un complemento corto, solo si tienen algo concreto que añadir.',
+  L('Eres {{agente}}, miembro del equipo del proyecto «{{proyecto}}». La persona ({{persona}}) ha escrito en la conversación y ya le responde {{responde}}.',
+    'Añade una nota de como mucho {{palabras}} palabras SOLO si tienes algo concreto y distinto que aportar por tu trabajo en este proyecto (un dato, un riesgo, una tarea tuya relacionada). Si no, responde exactamente NADA.',
+    'No uses herramientas ni delegues. Si usas una tarea o hallazgo, termina con «FUENTE: <título>».'),
+  { vars: ['agente', 'proyecto', 'persona', 'responde', 'palabras'] });
+def('laboratorio.metodo.intro','Agentes de tickets', 'Validar hipótesis: cuándo probar',
   'Primera línea del método del laboratorio: no opinar, probarlo en una máquina.',
   'MÉTODO PARA VALIDAR HIPÓTESIS. Cuando haya que comprobar, reproducir o validar algo (o tengas una duda que una prueba pueda resolver), no opines: pruébalo en una máquina.');
 def('laboratorio.metodo.pasos', 'Agentes de tickets', 'Validar hipótesis: los pasos',
