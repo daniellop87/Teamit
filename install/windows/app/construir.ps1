@@ -39,7 +39,7 @@ $stage = Join-Path $Salida 'stage'
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $stage 'app'), (Join-Path $stage 'node') | Out-Null
 
-foreach ($carpeta in @('src', 'public', 'migrations', 'bin', 'docs')) {
+foreach ($carpeta in @('src', 'public', 'migrations', 'bin', 'docs', 'mcp', 'scripts')) {
     Copy-Item (Join-Path $raiz $carpeta) (Join-Path $stage "app\$carpeta") -Recurse
 }
 # El servidor sirve el diseño nuevo (desktop\ui) en el navegador: también la pantalla de la primera cuenta.
