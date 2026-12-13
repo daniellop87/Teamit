@@ -60,7 +60,7 @@
   }
   $('#projectPick').onclick = (e) => {
     const items = [{ group: 'Proyectos' }, ...state.projects.map((p) => ({ label: p.name, on: p.id === state.project, icon: p.id === state.project ? 'check' : null, run: () => TM.setProject(p.id) }))];
-    items.push('-', { label: 'Ajustes del proyecto', icon: 'gear', run: () => TM.go('proyecto') });
+    items.push('-', { label: 'Ajustes del proyecto', icon: 'gear', run: () => TM.go('proyecto', 'ajustes') });
     if (TM.isAdmin()) items.push({ label: 'Nuevo proyecto', icon: 'plus', run: () => TM.go('proyecto', 'nuevo') });
     ui.menu(e.currentTarget, items);
   };

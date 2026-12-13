@@ -1,4 +1,5 @@
-// Proyecto: los ajustes del proyecto actual. Lo principal es cuánto deja hacer al equipo sin preguntar (autonomía);
+// Proyecto: los encargos del equipo en el proyecto actual (proyecto_trabajo.js) y, en #/proyecto/ajustes, sus ajustes.
+// Ajustes: lo principal es cuánto deja hacer al equipo sin preguntar (autonomía); Lo principal es cuánto deja hacer al equipo sin preguntar (autonomía);
 // debajo, los datos, la red que pueden usar sus agentes, quién entra y el estado de la auditoría.
 // Con el parámetro «nuevo» enseña el alta de un proyecto (administradores).
 (function () {
@@ -106,7 +107,7 @@
       const p = await api('projects', { method: 'POST', body });
       await TM.loadBase();
       TM.toast('Proyecto creado. Antes de trabajar, el equipo lo auditará.', { kind: 'ok' });
-      TM.go('proyecto');
+      TM.go('proyecto', 'ajustes');
       TM.setProject(p.id);
     }
     const createBtn = ui.btn('Crear proyecto', { primary: true, large: true, icon: 'plus', onclick: () => create().catch((e) => { err.textContent = e.message; err.hidden = false; }) });
@@ -287,7 +288,7 @@
 
     root.replaceChildren(
       ui.head(p.name, p.description ? h('span', { class: 'ellipsis', style: 'display:block;max-width:70ch' }, p.description) : 'Ajustes del proyecto',
-        [ui.badge(p.my_role === 'manager' ? (admin ? 'Administrador' : 'Responsable') : 'Miembro', 'blue'),
+        [ui.btn('Encargos del equipo', { icon: 'team', onclick: () => TM.go('proyecto') }), ui.badge(p.my_role === 'manager' ? (admin ? 'Administrador' : 'Responsable') : 'Miembro', 'blue'),
           admin ? ui.btn('Nuevo proyecto', { icon: 'plus', onclick: () => TM.go('proyecto', 'nuevo') }) : null]),
       h('div', { class: 'proj' },
         autoCard,
@@ -302,9 +303,13 @@
 
   TM.view('proyecto', {
     title: 'Proyecto', icon: 'flag', group: 'Trabajo', order: 30,
+    // Sin parámetro: los encargos del equipo en este proyecto (proyecto_trabajo.js). «ajustes»: los ajustes de siempre.
+    // Cualquier otro parámetro es un encargo: su ficha viva.
     async render(root, param, ctx) {
       if (param === 'nuevo') return renderNew(root);
-      return renderSettings(root, ctx);
+      if (param === 'ajustes' || !TM.workView) return renderSettings(root, ctx);
+      if (param) return TM.workView.detail(root, param, ctx);
+      return TM.workView.list(root, ctx, renderSettings);
     },
   });
 })();

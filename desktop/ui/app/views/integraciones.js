@@ -188,7 +188,7 @@ TM.view('integraciones', {
         h('div', { class: 'grow' },
           h('b', null, 'Navegador de los agentes'),
           h('div', { class: 'muted small' }, webSub)),
-        p ? ui.btn('Destinos', { small: true, ghost: true, onclick: () => TM.go('proyecto') }) : null,
+        p ? ui.btn('Destinos', { small: true, ghost: true, onclick: () => TM.go('proyecto', 'ajustes') }) : null,
         wp ? ui.toggle(!!wp.enabled, async (next) => {
           await api('projects/' + p.id, { method: 'PATCH', body: { browser_enabled: next } });
           await TM.loadBase();
