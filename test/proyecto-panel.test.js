@@ -637,3 +637,12 @@ test('conversación: con la sesión de Claude caducada sale la tarjeta de recone
   spy.chat = (id) => `Respuesta de ${id}.`;
   resetRuntimeAuth({ log: () => {} });
 });
+
+test('conversación: una pregunta no se guarda como aporte', async () => {
+  const { w } = seedWork('Agora · pregunta no es aporte');
+  spy.chat = (id) => `Respuesta de ${id}.`;
+  const r = await chat(w, '@sysadmin ¿qué has encontrado del inventario de impresoras de la sede?');
+  assert.equal(r.data.recorded ?? null, null);
+  assert.equal(notesOf(w.id, 'aporte').length, 0);
+  assert.equal(db.prepare("SELECT status FROM work_notes WHERE work_id = ? AND kind = 'faltante' ORDER BY created_at LIMIT 1").get(w.id).status, 'open');
+});

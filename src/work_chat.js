@@ -192,6 +192,8 @@ export function detectItem(db, workId, text, { team, mentions }) {
     return { kind: 'decision', note: n, option: option >= 0 && option < options.length ? option : null };
   }
   if (text.trim().split(/\s+/).length < 4) return null;
+  // Una pregunta no aporta nada: se contesta, no se guarda como dato.
+  if (/^\s*¿/.test(text) || /\?\s*$/.test(text.trim())) return null;
   return { kind: 'aporte', note: n };
 }
 

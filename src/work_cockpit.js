@@ -129,13 +129,13 @@ export function workCockpit(db, detail, { now = Date.now() } = {}) {
 
   const state = summaryState({ state: detail.state, progress: detail.progress, depends, blocked });
   const connectors = workConnectorsView(db, detail.id);
-  const links = workLinks(db, detail.id, { channelLabel: CHANNEL_LABELS });
+  const links = workLinks(db, detail.id);
 
   // Panel
   const item = (n) => {
     const meta = parse(n.meta, {});
     const task = n.ticket_id ? detail.tasks.find((t) => t.id === n.ticket_id) : null;
-    return { id: n.id, kind: n.kind, title: n.title, body: n.body, level: n.level, importance: n.importance, importance_label: levelOf(n.importance), agent_id: n.agent_id, agent: nameOf(detail, n.agent_id), ticket_id: n.ticket_id, task: task ? clip(task.title, 90) : '', at: n.created_at, liked: liked.get(n.id) ?? false, asked: meta.asked ?? [], options: meta.options ?? [], recommendation: meta.recommendation ?? '', why: meta.why ?? '' };
+    return { id: n.id, kind: n.kind, title: n.title, body: n.body, level: n.level, importance: n.importance, importance_label: levelOf(n.importance), agent_id: n.agent_id, agent: nameOf(detail, n.agent_id), ticket_id: n.ticket_id, task: task ? clip(task.title, 90) : '', at: n.created_at, liked: liked.get(n.id) ?? false, asked: meta.asked ?? [], options: meta.options ?? [], recommendation: meta.recommendation ?? '', why: meta.why ?? '', decided_by: meta.decided_by ?? '' };
   };
   const resolved = notes.filter((n) => n.status === 'resolved' && ['pregunta', 'faltante', 'por_decidir'].includes(n.kind)).sort((a, b) => (b.resolved_at ?? 0) - (a.resolved_at ?? 0)).slice(0, 40).map((n) => {
     const r = parse(n.resolution, {});
@@ -161,7 +161,6 @@ export function workCockpit(db, detail, { now = Date.now() } = {}) {
 }
 
 /** Etiquetas de los canales del hub para los enlaces (se rellenan al importar design_hub para no crear un ciclo). */
-export const CHANNEL_LABELS = {};
 
 /* ---------------------------------------------------------------- lo que sabe cada agente: contexto de sus tareas */
 
