@@ -20,7 +20,7 @@
           h('div', null, 'Teamit va a:'),
           h('ul', { style: 'margin:0 0 0 18px;padding:0' },
             h('li', null, 'crear un código nuevo para «Teamit · Habilidades» (el anterior deja de valer) y guardarlo en un fichero suyo, sin enseñarlo;'),
-            h('li', null, 'hacer una copia de seguridad con fecha de ', h('span', { class: 'mono small' }, info.config_file), ';'),
+            h('li', null, 'hacer una copia de seguridad con fecha de ', h('span', { class: 'mono small', style: 'word-break:break-all' }, info.config_file), ';'),
             h('li', null, 'añadir o actualizar solo la entrada «' + info.server + '» dentro de «mcpServers». Las demás no se tocan.')),
           h('div', { class: 'muted small' }, 'Después hay que reiniciar Claude Desktop.')), { title: 'Conectar con Claude Desktop', ok: 'Conectar' });
         if (!ok) return;
@@ -43,12 +43,12 @@
         sub: 'Para rellenar y analizar desde Claude Desktop las habilidades de todas las personas del equipo y de los agentes. Solo administradores, solo desde este equipo y sin enseñar nunca el código.',
         body: h('div', { class: 'col', style: 'gap:8px' },
           ui.kv([
-            ['Configuración de Claude Desktop', h('span', { class: 'mono small selectable' }, info.config_file)],
+            ['Configuración de Claude Desktop', h('span', { class: 'mono small selectable', style: 'word-break:break-all' }, info.config_file)],
             ['Servidor', h('span', { class: 'mono small' }, info.server + ' → ' + info.url)],
             ['Código', info.token.active ? 'Activo, creado por ' + info.token.created_by + ' el ' + when(info.token.created_at) + (info.token.last_used_at ? ' · último uso ' + TM.ago(info.token.last_used_at) : ' · sin usar todavía') : 'Ninguno'],
           ]),
           last ? ui.notice(h('span', null, last.changed ? (last.created ? 'Configuración creada. ' : 'Configuración actualizada. ') : 'La configuración ya estaba así: no se ha tocado. ',
-            last.backup ? h('span', null, 'Copia de seguridad: ', h('span', { class: 'mono small selectable' }, last.backup), '. ') : null,
+            last.backup ? h('span', null, 'Copia de seguridad: ', h('span', { class: 'mono small selectable', style: 'word-break:break-all' }, last.backup), '. ') : null,
             h('b', null, 'Reinicia Claude Desktop'), ' (ciérralo del todo desde la bandeja del sistema y ábrelo) para que vea «Teamit · Habilidades».'), 'ok', { icon: 'check' }) : null,
           !info.config_readable ? ui.notice('No entiendo la configuración de Claude Desktop (no es JSON válido): no la voy a tocar hasta que se arregle.', 'bad', { icon: 'x' }) : null,
           h('details', null, h('summary', { class: 'small' }, 'Lo que puede hacer Claude (' + info.tools.length + ' herramientas)'),
