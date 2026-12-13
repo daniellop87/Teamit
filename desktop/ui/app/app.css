@@ -208,3 +208,16 @@ hr.sep { border: 0; height: 1px; background: var(--line); margin: 16px 0; }
 /* navegador de los agentes */
 .web-shot { width: 100%; max-height: 420px; object-fit: contain; object-position: top left; border: 1px solid var(--line); border-radius: 8px; background: #fff; margin-top: 6px; }
 .web-step.write { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+
+/* La sesión de Claude ha caducado / la conexión con un conector ha caducado (app/claude_auth.js) */
+.ca-card { border-radius: var(--r); padding: 14px 16px; background: var(--warnbg); border: 1px solid rgba(245,181,68,.3); color: var(--tx2); display: flex; gap: 12px; align-items: flex-start; max-width: 720px; }
+.ca-card b { color: #F4D28E; font-size: 14px; }
+.ca-card .ca-ic { color: #F4D28E; display: grid; padding-top: 1px; }
+.ca-card .ca-acts { gap: 8px; margin-top: 4px; }
+.ca-card .ca-note:empty { display: none; }
+.ca-card .ca-note { color: var(--tx2); }
+.ca-card.compact { padding: 10px 14px; max-width: none; }
+.ca-card.conn { background: var(--s2); border-color: var(--line); margin-top: 8px; }
+.ca-card.conn b, .ca-card.conn .ca-ic { color: var(--tx); }
+.ca-slot:empty { display: none; }
+.ca-slot { margin: 14px 0; }

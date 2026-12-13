@@ -105,7 +105,10 @@ export async function systemApi({ db, app, req, res, user, parts, env, h }) {
   if (sub === 'claude-auth' && req.method === 'GET') {
     const admin = user.role === 'admin';
     const wantCheck = admin && /[?&]check=1(&|$)/.test(req.url || '');
-    const auth = wantCheck ? await checkRuntimeAuth({ probe: app?.probeAuth ?? probeAuth }) : runtimeAuth();
+    // Mientras alguien está entrando (se abrió la ventana hace poco) o pulsa «Ya he entrado», se mira cada pocos segundos;
+    // si no, como mucho una vez por minuto.
+    const entering = (app?.claudeLoginAt && Date.now() - app.claudeLoginAt < 10 * 60_000) || /[?&]force=1(&|$)/.test(req.url || '');
+    const auth = wantCheck ? await checkRuntimeAuth({ probe: app?.probeAuth ?? probeAuth, minMs: entering ? 4_000 : 60_000 }) : runtimeAuth();
     h.send(res, 200, {
       status: auth.status, since: auth.since, checked_at: auth.checked_at, recovered_at: auth.recovered_at,
       paused: auth.status === 'expired', can_fix: admin, login_started_at: admin ? (app?.claudeLoginAt ?? null) : null,
