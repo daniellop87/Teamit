@@ -495,7 +495,11 @@ export function workDocument(db, workId, runId, access = null) {
   const r = db.prepare('SELECT r.id, r.agent_id, r.output, r.finished_at, t.title FROM runs r JOIN tickets t ON t.id = r.ticket_id WHERE r.id = ? AND t.work_id = ?').get(runId, workId);
   if (!r) throw new WorkError('Documento no encontrado', 404);
   const body = stripPanel(String(r.output ?? '')).replace(/```(?:delegar|mejora_herramienta|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios|recordatorios|acciones)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
-  return { run_id: r.id, agent_id: r.agent_id, title: docTitle(r.output) || r.title, task: r.title, at: r.finished_at, body };
+  const title = docTitle(r.output) || r.title;
+  // El título ya va en la cabecera de la ventana: fuera el encabezado que lo repite al principio del documento.
+  const top = body.match(/^#{1,3}[ \t]+(.+)\r?\n+/);
+  const clean = top && top[1].trim() === title ? body.slice(top[0].length).trim() : body;
+  return { run_id: r.id, agent_id: r.agent_id, title, task: r.title, at: r.finished_at, body: clean };
 }
 
 /** Cambia nombre, cliente u objetivo, o lo archiva. Quien lo pidió o un administrador. */

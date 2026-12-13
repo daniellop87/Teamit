@@ -67,8 +67,8 @@ function resolveTarget(db, { agentId, targetKind, targetId, targetTitle, workId 
 
 /** La línea con la que el agente lo agradece en la actividad del proyecto (sin modelo: corta y sin ruido). */
 export function ackText(kind, username, note) {
-  const n = clip(note, 160);
-  if (kind === 'ajuste') return `Entendido, ${username}. A partir de ahora: ${n}`;
+  const n = clip(note, 160).replace(/[.\s]+$/, ''); // sin punto final: lo pone la frase
+  if (kind === 'ajuste') return `Entendido, ${username}. A partir de ahora: ${n}.`;
   if (kind === 'sigue_asi') return `Gracias, ${username}. Seguiré así${n ? `: ${n}` : ''}.`;
   return `Gracias, ${username}.${n ? ` Me quedo con esto: «${n}».` : ''} Lo seguiré haciendo así.`;
 }
