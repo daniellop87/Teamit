@@ -8,6 +8,7 @@ import { parseBlock } from './protocol.js';
 import { assertCallable, checkArgs, createMcpPool, mcpCatalog } from './mcp/registry.js';
 import { BROWSER_ID, applyBrowserAction, browserCatalog } from './browser/index.js';
 import { describeChange } from './change_glance.js';
+import { describeChangeRow } from './permission_requests.js';
 
 /**
  * Cambios en sistemas externos que propone un agente mientras trabaja en un ticket (bloque ```cambios).
@@ -56,6 +57,14 @@ export function recordProposals(db, { output, ticket, agent, projectId }) {
     const tool = conn?.tools.find((t) => t.name === raw.tool);
     const args = raw.arguments && typeof raw.arguments === 'object' && !Array.isArray(raw.arguments) ? raw.arguments : {};
     if (!conn || !tool || checkArgs(tool.raw_schema, args)) continue;
+    // La misma propuesta ya pendiente (mismo agente, conector, herramienta y argumentos) no abre otra tarjeta: se cuenta.
+    const twin = db.prepare("SELECT id FROM connector_actions WHERE status = 'proposed' AND agent_id IS ? AND connector_id = ? AND tool = ? AND arguments = ? AND project_id IS ?")
+      .get(agent.id, conn.id, tool.name, JSON.stringify(args), ticket.project_id ?? null);
+    if (twin) {
+      db.prepare('UPDATE connector_actions SET repeats = repeats + 1 WHERE id = ?').run(twin.id);
+      ids.push(twin.id);
+      continue;
+    }
     const id = randomUUID();
     db.prepare(
       `INSERT INTO connector_actions (id, source_type, source_id, project_id, agent_id, connector_id, connector_name, tool, arguments, title, reason, for_whom, created_at)
@@ -77,7 +86,7 @@ export function listActions(db, access, { status = null, sourceId = null } = {})
   const cache = new Map();
   return rows.filter((a) => (a.project_id ? access.can(a.project_id) : access.admin)).map((a) => {
     const p = publicAction(a);
-    return { ...p, ...describeChange(db, p, cache) };
+    return { ...p, ...describeChange(db, p, cache), ...(a.status === 'proposed' ? { perm: describeChangeRow(db, p, access, cache) } : {}) };
   });
 }
 
