@@ -95,10 +95,19 @@
 
   async function detail(root, id, ctx) {
     const { h, ui, api, icon } = TM;
-    let d = null, tab = sessionStorage.getItem('teamit.wk.tab') || 'equipo', taskView = sessionStorage.getItem('teamit.wk.tasks') || 'lista';
+    let d = null, tab = 'resumen', taskView = sessionStorage.getItem('teamit.wk.tasks') || 'lista';
     let noteFilter = 'todo', noteAgent = '';
     root.replaceChildren(ui.loading());
     const box = h('div', { class: 'wk' });
+    const P = () => TM.workPanel;
+    // Contexto que comparten las pestañas del panel (proyecto_panel.js): el detalle vivo, acciones y estado de la pantalla.
+    const c = {
+      get d() { return d; }, get canAct() { return !!d.can_edit; }, get canFeedback() { return !!d.can_feedback; },
+      reload: () => reload(), repaint: () => paint(), openTask: (tid) => openTask(tid), openDoc: (x) => openDoc(x),
+      setTab: (id) => { tab = id; paint(); if (document.getElementById('main')) document.getElementById('main').scrollTop = 0; },
+      fbButtons, fbBase: (a, e) => fbBase(a, e), ui: { open: new Set(), sel: {}, impFilter: 'todas', boardFilter: 'todas', boardAgent: '', dockOpen: false },
+    };
+    let dock = null;
 
     async function load() {
       try { d = await api('work/' + encodeURIComponent(id)); } catch (e) {
@@ -118,7 +127,7 @@
         ['Lo pidió', d.created_by || '—'],
         ['En', d.project.name],
       ];
-      const waiting = d.waiting.length
+      const waiting = d.waiting.length && tab !== 'resumen' && tab !== 'panel'
         ? h('div', { class: 'wk-wait' }, h('div', { class: 'wk-wait-h' }, icon('bell', 15), h('b', null, d.waiting.length === 1 ? 'Te espera 1 cosa' : 'Te esperan ' + d.waiting.length + ' cosas')),
           h('div', { class: 'list' }, d.waiting.map((x) => h('div', { class: 'li click', onclick: () => { location.hash = x.link; } },
             icon(x.kind === 'aprobacion' ? 'check' : 'chat', 14), h('div', { class: 'grow ellipsis' }, x.title), h('span', { class: 'muted small' }, x.agent), icon('chev', 13)))))
@@ -260,14 +269,15 @@
     function deliverables() {
       const IC = { documento: 'doc', diseno: 'design', cambio: 'refresh' };
       const LB = { documento: 'Documento', diseno: 'Diseño (hub)', cambio: 'Cambio hecho' };
-      if (!d.deliverables.length) return ui.empty('Todavía no hay entregables', 'Los documentos que escriban, los diseños del hub y los cambios que hagan aparecerán aquí.', { icon: 'doc' });
-      return h('div', { class: 'list wk-dels' }, d.deliverables.map((x) => h('div', { class: 'li wk-del' },
+      const links = P().linksSection(c);
+      if (!d.deliverables.length) return h('div', { class: 'col' }, ui.empty('Todavía no hay entregables', 'Los documentos que escriban, los diseños del hub y los cambios que hagan aparecerán aquí.', { icon: 'doc' }), links);
+      return h('div', { class: 'col' }, links, h('div', { class: 'list wk-dels' }, d.deliverables.map((x) => h('div', { class: 'li wk-del' },
         h('span', { class: 'wk-nicon' }, icon(IC[x.kind] || 'doc', 15)),
         h('div', { class: 'grow', style: 'min-width:0' }, h('div', { class: 'ellipsis', style: 'font-weight:600' }, x.title),
           h('div', { class: 'muted small ellipsis' }, [LB[x.kind], x.sub, x.agent, when(x.at)].filter(Boolean).join(' · '))),
         x.liked ? h('span', { class: 'wk-liked', title: 'Le has dado las gracias' }, icon('heart', 12)) : null,
         x.kind === 'documento' ? ui.btn('Abrir', { small: true, icon: 'eye', onclick: () => openDoc(x) }) : x.link ? ui.btn('Ver', { small: true, ghost: true, icon: 'chev', onclick: () => { location.hash = x.link; } }) : null,
-        d.can_feedback && x.agent_id ? fbButtons(fbBase(x.agent_id, { target_kind: 'deliverable', target_id: x.id, target_title: x.title }), { liked: x.liked, onDone: reload }) : null)));
+        d.can_feedback && x.agent_id ? fbButtons(fbBase(x.agent_id, { target_kind: 'deliverable', target_id: x.id, target_title: x.title }), { liked: x.liked, onDone: reload }) : null))));
     }
 
     /* actividad */
@@ -279,28 +289,61 @@
         h('span', { class: 'muted small wk-ftime', title: TM.datetime(x.at) }, TM.ago(x.at)))));
     }
 
+    /** Lo que la persona estaba escribiendo (campos data-keep) y dónde tenía el cursor: se conserva al repintar. */
+    function snapshot() {
+      const out = { vals: {}, focus: null };
+      for (const el of box.querySelectorAll('[data-keep]')) {
+        if (el.closest('.wp-dock')) continue;
+        out.vals[el.dataset.keep] = el.value;
+        if (el === document.activeElement) out.focus = { key: el.dataset.keep, s: el.selectionStart, e: el.selectionEnd };
+      }
+      return out;
+    }
+    function restore(snap) {
+      for (const el of box.querySelectorAll('[data-keep]')) {
+        if (el.closest('.wp-dock')) continue;
+        const v = snap.vals[el.dataset.keep];
+        if (v != null && v !== '' && !el.value) el.value = v;
+        if (snap.focus && snap.focus.key === el.dataset.keep) { try { el.focus(); el.setSelectionRange(snap.focus.s, snap.focus.e); } catch (e) { /* sin selección */ } }
+      }
+    }
+    const typing = () => { const a = document.activeElement; return !!(a && box.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !a.closest('.wp-dock') && (a.value || '').length); };
+
     function paint() {
       if (!d) return;
+      const wait = d.summary.depends.length;
       const tabs = [
-        { id: 'equipo', label: 'Equipo', count: d.team.length + d.people.length },
+        { id: 'resumen', label: 'Resumen', count: wait || '' },
+        { id: 'panel', label: 'Hallazgos y decisiones', count: d.panel.decisiones.length + d.panel.necesitan.length || '' },
+        { id: 'tablero', label: 'Tablero', count: d.tasks.length },
         { id: 'tareas', label: 'Tareas', count: d.tasks.length },
-        { id: 'hallazgos', label: 'Reflexiones y hallazgos', count: d.insights.length },
+        { id: 'conversacion', label: 'Conversación', count: '' },
+        { id: 'equipo', label: 'Equipo', count: d.team.length + d.people.length },
         { id: 'entregables', label: 'Entregables', count: d.deliverables.length },
+        { id: 'conectores', label: 'Conectores', count: '' },
+        { id: 'hallazgos', label: 'Reflexiones', count: d.insights.length },
         { id: 'actividad', label: 'Actividad', count: '' },
       ];
-      const content = tab === 'tareas' ? tasks() : tab === 'hallazgos' ? insights() : tab === 'entregables' ? deliverables() : tab === 'actividad' ? activity() : team();
       const scroller = document.getElementById('main');
       const y = scroller ? scroller.scrollTop : 0;
-      box.replaceChildren(header(), ui.tabs(tabs, tab, (v) => { tab = v; sessionStorage.setItem('teamit.wk.tab', v); paint(); }), h('div', { class: 'wk-body' }, content));
+      const snap = snapshot();
+      const body = h('div', { class: 'wk-body' });
+      const seq = (paint.n = (paint.n || 0) + 1);
+      const put = (node) => { if (seq === paint.n) { body.replaceChildren(node); restore(snap); if (scroller) scroller.scrollTop = y; } };
+      if (!c.chat) c.chat = P().chatState(c), c.chat.load();
+      if (!dock) dock = P().dock(c);
+      const sync = () => (tab === 'resumen' ? P().resumen(c) : tab === 'panel' ? P().panel(c) : tab === 'tablero' ? P().board(c) : tab === 'tareas' ? tasks() : tab === 'conversacion' ? P().chat(c)
+        : tab === 'hallazgos' ? insights() : tab === 'entregables' ? deliverables() : tab === 'actividad' ? activity() : tab === 'conectores' ? null : team());
+      box.replaceChildren(header(), ui.tabs(tabs, tab, (v) => { tab = v; paint(); }), body, tab === 'conversacion' ? null : dock);
       if (!root.contains(box)) root.replaceChildren(box);
-      if (scroller) scroller.scrollTop = y;
+      if (tab === 'conectores') { body.replaceChildren(ui.loading()); P().connectors(c).then(put); } else put(sync());
     }
 
     if (!(await load())) return;
     paint();
     // En vivo: cada cambio en Teamit (y cada 15 s por si acaso) vuelve a leer el encargo, sin perder la pestaña ni el scroll.
     let t = null;
-    const soon = () => { clearTimeout(t); t = setTimeout(() => { if (!document.querySelector('.modal-wrap') && !box.querySelector('.wk-task.open')) reload(); }, 600); };
+    const soon = () => { clearTimeout(t); t = setTimeout(() => { if (!document.querySelector('.modal-wrap') && !box.querySelector('.wk-task.open') && !typing() && !(c.chat && c.chat.busy)) reload(); }, 600); };
     ctx.onChange(soon);
     ctx.poll(soon, 15000);
   }
