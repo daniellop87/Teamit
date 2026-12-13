@@ -227,8 +227,8 @@ export function createRule(db, input, { actor, access, critical = [], now = Date
   // La misma regla vigente no se duplica: se devuelve la que ya hay (con la duración nueva).
   const twin = db.prepare(
     `SELECT * FROM permission_rules WHERE revoked_at IS NULL AND kind = ? AND effect = ? AND agent_id IS ? AND project_id IS ? AND connector_id IS ? AND tool IS ? AND target IS ?`,
-  ).get(r.kind, r.effect, r.agent_id, r.project_id, r.connector_id, r.tool, r.target);
-  if (twin && ruleActive(db, twin, now)) {
+  ).all(r.kind, r.effect, r.agent_id, r.project_id, r.connector_id, r.tool, r.target).find((x) => ruleActive(db, x, now));
+  if (twin) {
     db.prepare('UPDATE permission_rules SET expires_at = ?, work_id = ?, updated_at = ? WHERE id = ?').run(expires_at, work_id, now, twin.id);
     return get(db, twin.id);
   }

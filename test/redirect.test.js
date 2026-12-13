@@ -119,7 +119,7 @@ test('el cambio propuesto se explica en castellano llano, con de dónde viene y 
   assert.equal(item.tldr, ch.sentence);
   assert.equal(item.group, t.id);
   assert.deepEqual(item.actions.map((a) => a.id), ['apply', 'always', 'redirect', 'dismiss', 'never']); // + las respuestas de permisos recordados
-  assert.equal(item.actions[1].path, `/api/changes/${ch.id}/redirect`);
+  assert.equal(item.actions.find((a) => a.id === 'redirect').path, `/api/changes/${ch.id}/redirect`);
   // Sin nombre, no hay «para»: un id nunca se enseña.
   assert.equal(forWhom({ assignee_id: 42 }), '');
   assert.equal(forWhom({ assignee: 'u-12ab9' }), '');
