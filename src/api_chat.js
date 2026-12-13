@@ -1,10 +1,11 @@
 import {
   ChatError, applyAction, canUseConversation, clearNow, compactNow, contextReport, createConversation, deleteConversation, dismissAction, editQueued,
-  getConversation, listConversations, redirectAction, removeQueued, resumeQueue, sendMessage, sendQueuedNow, setConversationModel, stopTurn, waitLive, MANAGER_ID,
+  getConversation, listConversations, redirectAction, removeQueued, resumeQueue, retryLast, sendMessage, sendQueuedNow, setConversationModel, stopTurn, waitLive, MANAGER_ID,
 } from './chat.js';
 import { MODEL_CHOICES } from './chat_context.js';
 import { autoWrite, usableConnectors } from './mcp/registry.js';
 import { billingView } from './billing.js';
+import { runtimeAuth } from './claude_auth.js';
 
 /**
  * Rutas del chat con el IT Manager. Cada conversación es privada de quien la crea (los demás reciben 404).
@@ -28,7 +29,8 @@ export async function chatApi({ db, runtime, vault, settings, worker = null, req
     const connectors = access.can(pid) ? usableConnectors(db, pid).map((c) => ({ slug: c.slug, name: c.name })) : [];
     const real = (settings?.runtime ?? 'mock') === 'claude';
     // Si Claude Code dijo que no tiene sesión, el chat lo avisa con un botón para entrar (en vez de fallar en cada mensaje).
-    const loginNeeded = real && billingView(env).auth?.logged_in === false;
+    // También si una llamada dijo que la sesión ha caducado (aunque `claude auth status` siga viendo credenciales).
+    const loginNeeded = real && (billingView(env).auth?.logged_in === false || runtimeAuth().status === 'expired');
     // /model: con agentes reales se puede elegir el modelo de cada conversación (en demostración no cambia nada).
     h.send(res, 200, { manager: manager ?? null, demo: !real, login_needed: loginNeeded, connectors, auto_write: connectors.length > 0 && autoWrite(db), models: MODEL_CHOICES, models_enabled: real });
     return true;
@@ -87,6 +89,14 @@ export async function chatApi({ db, runtime, vault, settings, worker = null, req
     const wait = Math.max(0, Math.min(Number(url.searchParams.get('wait')) || 0, 20_000));
     const view = await waitLive(db, id, since, wait, (stop) => req.on('close', stop));
     if (!res.writableEnded && !res.destroyed) h.send(res, 200, view);
+    return true;
+  }
+
+  // «Reintentar»: vuelve a responder a la última pregunta (la respuesta fallida se quita; la pregunta no se repite).
+  if (id && id !== 'actions' && sub === 'retry' && !subId && req.method === 'POST') {
+    own(id);
+    retryLast(db, runtime, id, env, vault);
+    h.send(res, 202, getConversation(db, id));
     return true;
   }
 
