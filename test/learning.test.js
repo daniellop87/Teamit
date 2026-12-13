@@ -419,9 +419,20 @@ test('mensajes: avisos sin espera, limites, destinatarios invalidos y sin bucles
   await run((await mk('Documentar 2', 'docs')).id);
   assert.doesNotMatch(lastCall().prompt, /Avisos de otros agentes/, 'el aviso se entrega una sola vez');
   // maximo de rondas de consulta por ticket
+  // la misma pregunta repetida mientras sigue abierta no abre otra consulta
   script = async () => 'otra' + block('mensaje', [{ to: 'redes', body: 'pregunta' }]);
+  const same = await mk('Bucle repetido', 'sysadmin');
+  for (let i = 0; i < 3; i++) {
+    await call('PATCH', `/api/tickets/${same.id}`, { status: 'todo' });
+    await run(same.id);
+  }
+  assert.equal((await call('GET', `/api/tickets/${same.id}`)).data.messages.filter((m) => m.kind === 'consulta').length, 1);
+  // preguntas distintas: como mucho 3 por ticket
+  const topics = ['vlan servidores', 'dns interno', 'dhcp oficinas', 'firewall perimetral', 'proxy salida'];
+  let i = 0;
+  script = async () => 'otra' + block('mensaje', [{ to: 'redes', body: `configuracion ${topics[i++]}` }]);
   const loop = await mk('Bucle', 'sysadmin');
-  for (let i = 0; i < 5; i++) {
+  for (let k = 0; k < 5; k++) {
     await call('PATCH', `/api/tickets/${loop.id}`, { status: 'todo' });
     await run(loop.id);
   }
