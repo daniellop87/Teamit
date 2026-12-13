@@ -72,7 +72,7 @@
             ui.stat('Administradores', String(admins), admins === 1 ? 'Debe quedar al menos uno activo' : null),
             ui.stat('Desactivados', String(users.filter((u) => u.disabled).length))),
           ui.card({ class: 'adm-table', body: table }),
-          ui.notice('El acceso a cada proyecto, y quién es su responsable, se da en Proyecto → Quién entra.', '', { icon: 'flag', action: ui.btn('Ir a Proyecto', { small: true, ghost: true, onclick: () => TM.go('proyecto') }) })),
+          ui.notice('El acceso a cada proyecto, y quién es su responsable, se da en Proyecto → Quién entra.', '', { icon: 'flag', action: ui.btn('Ir a Proyecto', { small: true, ghost: true, onclick: () => TM.go('proyecto', 'ajustes') }) })),
       );
       ctx.onChange(() => { if (!document.querySelector('.modal-wrap')) TM.refresh(); });
     },

@@ -21,6 +21,7 @@ import { timeApi } from './api_time.js';
 import { setTimeDeps } from './timeassist.js';
 import { peopleApi } from './api_people.js';
 import { teamApi } from './api_team.js';
+import { workApi } from './api_work.js';
 import { pendientesApi } from './api_pendientes.js';
 import { remindersApi } from './api_reminders.js';
 import { userPrefsApi } from './api_userprefs.js';
@@ -372,6 +373,8 @@ export function createApp({
       if (await watchApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access, caller: timeCaller })) return undefined;
       if (await chatApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access, caller: timeCaller })) return undefined;
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      // Proyectos de trabajo (encargos del equipo) y reconocimientos a los agentes.
+      if (await workApi({ db, req, res, url, user, parts, h: helpers, access })) return undefined;
       // Hoy pide la bandeja con ?open=1 al abrirse: los avisos pendientes se vuelven a comprobar si hace más de 10 min.
       if (parts[0] === 'inbox' && !parts[1] && req.method === 'GET' && url.searchParams.get('open') === '1') openedScreen({ db, runtime, vault, settings, env: process.env, user, caller: timeCaller });
       if (await inboxApi({ db, req, res, url, user, parts, h: helpers, access, worker: jobs, vault })) return undefined;

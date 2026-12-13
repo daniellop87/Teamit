@@ -11,6 +11,8 @@ import { createImprovementsFromPlan, deliverImprovement } from './improvements.j
 import { actionMode, consumeApproval, findUsableApproval, needsApproval, requestApproval } from './approvals.js';
 import { assertCanRun, auditDigest, ingestAuditBlocks, isAuditKind, isAuditTicket, saveReport } from './audit.js';
 import { logEvent } from './events.js';
+import { afterRun as workAfterRun } from './work.js';
+import { feedbackPromptLines } from './agent_feedback.js';
 import { aiPaused, classifyAuthError } from './claude_auth.js';
 import { noteToolHealth } from './mcp/registry.js';
 import { createMemory, maintainMemory, memoryLines, retrieve, touch } from './memory.js';
@@ -711,6 +713,8 @@ function buildPrompt({ db = null, ticket, comments, reports, project, connectors
     ...connectorLines,
     '',
     ...memoryLines(memories),
+    // Lo que las personas le han reconocido o pedido ajustar (Proyecto y su ficha en Equipo): solo si le han dicho algo.
+    ...feedbackPromptLines(db, agent.id),
     ...peopleLines,
     ...auditLines,
     ...actionLines,
@@ -1127,6 +1131,8 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   // Si este ticket era una consulta de otro agente, su respuesta vuelve al ticket origen.
   const resolved = resolveConsulta(db, ticketId, ok, output);
   if (resolved) logEvent(db, { actor, type: ok ? 'consulta_answered' : 'consulta_failed', entity_type: 'ticket', entity_id: resolved.parentId, project_id: projectId });
+  // Proyecto de trabajo (Proyecto): lo que creó cuelga del encargo y lo que cuenta pasa a «Reflexiones y hallazgos».
+  workAfterRun(db, { ticketId, runId, agentId: agent.id, output, ok });
 
   if (made.improvements.length) {
     await Promise.allSettled(made.improvements.map((id) => deliverImprovement(db, id, { fetchImpl: opts.fetch })));

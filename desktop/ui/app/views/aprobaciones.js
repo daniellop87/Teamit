@@ -256,7 +256,7 @@ TM.view('aprobaciones', {
       h('div', { class: 'col', style: 'gap:10px;margin-bottom:18px' },
         ui.notice(h('div', null, h('b', null, 'Autonomía del proyecto: ' + lt.toLowerCase() + '. '), lx,
           level === 'confiar' || level === 'autonomo' ? h('div', { class: 'small', style: 'margin-top:4px;opacity:.85' }, 'Lo que se aprueba solo aparece en «Decididas» como «Aprobado solo por la autonomía del proyecto».') : null),
-        tone, { icon: 'shield', action: ui.btn('Cambiar', { small: true, onclick: () => TM.go('proyecto') }) }),
+        tone, { icon: 'shield', action: ui.btn('Cambiar', { small: true, onclick: () => TM.go('proyecto', 'ajustes') }) }),
         canDecide() ? null : ui.notice('Puedes ver los planes, pero solo un administrador o el responsable del proyecto puede decidir.', '', { icon: 'lock' })),
       tabsWrap, body);
     paint();

@@ -297,6 +297,13 @@ def('agentes.consulta', 'Agentes de tickets', 'Consulta a otro agente',
   'Nota que acompaña a la pregunta que un agente hace a otro. {{ticket}} es el ticket de origen y {{agente}} quien pregunta.',
   '(Contexto: ticket "{{ticket}}". Responde de forma concreta y breve; tu respuesta se devuelve a {{agente}}.)',
   { vars: ['ticket', 'agente'] });
+def('agentes.reconocimientos', 'Agentes de tickets', 'Lo que valoran de su trabajo y los ajustes que le piden',
+  'Lo que las personas han reconocido de este agente («Dar las gracias», «Esto me gusta, sigue así») y los ajustes que le han pedido («Ajustar») desde Proyecto o su ficha en Equipo. Solo aparece si le han dicho algo. {{persona}} es quién lo dijo; {{gusta}} y {{ajustes}} son las listas (lo más reciente primero).',
+  L('Lo que {{persona}} valora de tu trabajo (sigue haciéndolo así):',
+    '{{gusta}}',
+    'Ajustes que te ha pedido {{persona}} (aplícalos a partir de ahora; si alguno choca con una barrera de seguridad, manda la barrera):',
+    '{{ajustes}}'),
+  { vars: ['persona', 'gusta', 'ajustes'] });
 def('auditoria.reglas', 'Agentes de tickets', 'Reglas de los auditores',
   'Se incluye en el papel de los auditores al crearlos: independientes y siempre en solo lectura.',
   'Eres auditor: independiente, objetivo y riguroso. Trabajas SIEMPRE en solo lectura (no modificas nada), no das nada por sentado, y toda afirmacion lleva su evidencia (que has mirado: fichero, salida de un comando de solo lectura, pagina oficial). Si no puedes comprobar algo, lo registras como laguna, no como hecho. Sigues buenas practicas reconocidas (CIS Controls, NIST CSF, ISO 27001) y senalas tambien lo que FALTA, no solo lo que hay.',

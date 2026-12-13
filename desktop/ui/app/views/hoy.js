@@ -62,7 +62,7 @@ TM.view('hoy', {
     if (p) {
       const by = (s) => tickets.filter((t) => s.includes(t.status)).length;
       const open = by(['todo', 'in_progress', 'review', 'blocked', 'backlog']);
-      right.append(ui.card({ title: p.name, sub: 'Proyecto actual', icon: 'flag', right: ui.btn('Ajustes', { small: true, ghost: true, onclick: () => TM.go('proyecto') }), body: h('div', { class: 'col' },
+      right.append(ui.card({ title: p.name, sub: 'Proyecto actual', icon: 'flag', right: ui.btn('Ajustes', { small: true, ghost: true, onclick: () => TM.go('proyecto', 'ajustes') }), body: h('div', { class: 'col' },
         h('div', { class: 'grid g3' },
           h('div', null, h('div', { class: 'muted small' }, 'Abiertas'), h('div', { class: 'big' }, String(open))),
           h('div', null, h('div', { class: 'muted small' }, 'En revisión'), h('div', { class: 'big' }, String(by(['review'])))),

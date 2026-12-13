@@ -26,6 +26,7 @@ export const CONDITIONAL_BLOCKS = {
   'tickets.modo_plan': 'Solo en proyectos cuya autonomía pide aprobar el plan antes de actuar.',
   'expertos.reglas': 'Solo cuando hay expertos en el equipo (cada experto aparece en el mapa).',
   'agentes.consulta': 'Solo cuando un agente le pregunta algo a otro desde un ticket.',
+  'agentes.reconocimientos': 'Solo en los agentes a los que alguien ha dado las gracias, un «sigue así» o un ajuste (Proyecto o su ficha en Equipo).',
   'laboratorio.metodo.formato': 'Solo con máquinas virtuales (método de hipótesis).',
   'paneles.hazme.intro': '«Hazme un panel»: se monta con el texto de un ticket, un aviso o una conversación.',
   'vista.compose.intro': 'Vistas: lo usa el compositor (POST /api/vistas/compose) cuando una pantalla pide una vista.',

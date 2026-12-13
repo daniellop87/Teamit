@@ -1,3 +1,5 @@
+import { feedbackPromptLines } from './agent_feedback.js';
+import { workForChatPlan } from './work.js';
 import { recordUndo } from './undo.js';
 import { getPrompt, promptLines } from './prompts.js';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -476,6 +478,8 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     ...reminderChatLines(db, conv.created_by),
     // Lo que sé de la persona: sus preferencias (dichas y aprendidas) y cómo guardar las nuevas (userlearn.js).
     ...prefChatLines(db, conv.created_by, { query: message }),
+    // Lo que le han reconocido o pedido ajustar al IT Manager (agent_feedback.js): solo si le han dicho algo.
+    ...feedbackPromptLines(db, 'it-manager'),
     // Una duda pendiente de Teamit, solo al empezar la conversación y si tiene que ver con lo que pregunta (aprendizaje.js).
     ...dudaChatLines(db, conv, { message, history, summary }),
     // «Te esperan en Gestión»: lo que espera a la persona allí, con la propuesta del equipo (nada si no hay nada; pendientes.js).
@@ -1127,13 +1131,15 @@ export function recoverOrphanChats(db) {
 
 /* ---------- Aprobar o descartar una acción ---------- */
 
-function applyTickets(db, conv, payload, user, access) {
+function applyTickets(db, conv, payload, user, access, action = null) {
   const projectId = conv.project_id ?? 'general';
   if (!access.can(projectId)) throw new ChatError('Proyecto no encontrado', 404);
   if (!db.prepare('SELECT 1 AS x FROM projects WHERE id = ?').get(projectId)) throw new ChatError('El proyecto ya no existe', 409);
+  // Trabajo de equipo (dos o más tareas, o la conversación ya tiene encargo): todo cuelga de un proyecto de trabajo (work.js).
+  const work = workForChatPlan(db, { conv: { ...conv, project_id: projectId }, action, payload, user });
   const insert = db.prepare(
-    `INSERT INTO tickets (id, title, description, status, priority, assignee_id, project_id, due_at, created_at, updated_at, origin)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'chat')`,
+    `INSERT INTO tickets (id, title, description, status, priority, assignee_id, project_id, due_at, created_at, updated_at, origin, work_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'chat', ?)`,
   );
   const agentOk = db.prepare('SELECT 1 AS x FROM agents WHERE id = ? AND retired_at IS NULL');
   const now = Date.now();
@@ -1143,10 +1149,10 @@ function applyTickets(db, conv, payload, user, access) {
     const assignee = t.assignee_id && agentOk.get(t.assignee_id) ? t.assignee_id : null;
     const sla = slaHours(t.priority);
     const id = randomUUID();
-    insert.run(id, t.title, t.description ?? '', assignee ? 'todo' : 'backlog', t.priority, assignee, projectId, sla ? now + sla * 3_600_000 : null, now, now);
+    insert.run(id, t.title, t.description ?? '', assignee ? 'todo' : 'backlog', t.priority, assignee, projectId, sla ? now + sla * 3_600_000 : null, now, now, work?.id ?? null);
     ids.push(id);
   }
-  return { ticket_ids: ids, project_id: projectId };
+  return { ticket_ids: ids, project_id: projectId, ...(work ? { work_id: work.id, work_name: work.name } : {}) };
 }
 
 /** Alta de un especialista permanente propuesto en el chat. Solo administradores. Sus tareas pendientes en la conversación pasan a ser suyas. */
@@ -1260,7 +1266,7 @@ export async function applyAction(db, runtime, actionId, user, access, env = pro
   let result;
   db.exec('BEGIN');
   try {
-    result = action.kind === 'create_tickets' ? applyTickets(db, conv, payload, user, access)
+    result = action.kind === 'create_tickets' ? applyTickets(db, conv, payload, user, access, action)
       : action.kind === 'create_agent' ? applyNewAgent(db, conv, action, payload, access)
       : applyReview(db, conv, payload, user, access);
     const done = db.prepare("UPDATE chat_actions SET status = 'applied', result = ?, decided_at = ?, decided_by = ? WHERE id = ? AND status = 'proposed'")
