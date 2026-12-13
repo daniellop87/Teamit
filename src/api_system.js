@@ -1,7 +1,8 @@
 import { mkdirSync } from 'node:fs';
 import { cookieHeader, createSession, createUser, publicUser } from './auth.js';
 import { logEvent } from './events.js';
-import { LOGIN_COMMAND, billingView, startClaudeLogin } from './billing.js';
+import { LOGIN_COMMAND, billingView, probeAuth, startClaudeLogin } from './billing.js';
+import { checkRuntimeAuth, runtimeAuth } from './claude_auth.js';
 import { claudeRuntime, projectWorkdir } from './runner.js';
 import { AGENT_SANDBOX_DIR } from './agentcall.js';
 import {
@@ -18,6 +19,8 @@ import {
  *   POST /api/system/restart        reinicia (administradores; solo con lanzador)
  *   POST /api/system/claude-login   abre en este equipo una ventana para iniciar sesión en Claude Code (administradores, desde este equipo)
  *   POST /api/system/check          comprueba que Claude Code responde desde Teamit, con una llamada mínima real (administradores)
+ *   GET  /api/system/claude-auth    cómo está la sesión de Claude: ok / expired / unknown (cualquiera con sesión; ?check=1
+ *                                   la comprueba con `claude auth status`, sin llamar al modelo y como mucho una vez por minuto)
  */
 
 // Una sola comprobación a la vez: cada una es una llamada real (mínima) a Claude.
@@ -97,6 +100,21 @@ export async function systemPublicApi({ db, app, req, res, parts, h, limiter, se
 export async function systemApi({ db, app, req, res, user, parts, env, h }) {
   const [resource, sub] = parts;
   if (resource !== 'system') return false;
+  // La sesión de Claude: la ve cualquiera con sesión (para saber por qué el equipo está en pausa), pero solo un
+  // administrador puede arreglarla (can_fix) y solo él dispara la comprobación con Claude Code.
+  if (sub === 'claude-auth' && req.method === 'GET') {
+    const admin = user.role === 'admin';
+    const wantCheck = admin && /[?&]check=1(&|$)/.test(req.url || '');
+    // Mientras alguien está entrando (se abrió la ventana hace poco) o pulsa «Ya he entrado», se mira cada pocos segundos;
+    // si no, como mucho una vez por minuto.
+    const entering = (app?.claudeLoginAt && Date.now() - app.claudeLoginAt < 10 * 60_000) || /[?&]force=1(&|$)/.test(req.url || '');
+    const auth = wantCheck ? await checkRuntimeAuth({ probe: app?.probeAuth ?? probeAuth, minMs: entering ? 4_000 : 60_000 }) : runtimeAuth();
+    h.send(res, 200, {
+      status: auth.status, since: auth.since, checked_at: auth.checked_at, recovered_at: auth.recovered_at,
+      paused: auth.status === 'expired', can_fix: admin, login_started_at: admin ? (app?.claudeLoginAt ?? null) : null,
+    });
+    return true;
+  }
   if (user.role !== 'admin') throw new h.HttpError(403, 'Solo para administradores');
   const supervised = !!app?.supervised;
   const view = async (extra = {}) => {

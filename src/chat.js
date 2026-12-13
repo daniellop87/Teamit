@@ -1,11 +1,12 @@
 import { recordUndo } from './undo.js';
 import { getPrompt, promptLines } from './prompts.js';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { RunError, abortError, slaHours } from './runner.js';
+import { AUTH_REJECTED, RunError, abortError, slaHours } from './runner.js';
 import { parseBlock } from './protocol.js';
 import { extractPanel, panelPromptLines } from './panel.js';
 import { savePanel, storedPanels } from './panel_store.js';
 import { callAgent } from './agentcall.js';
+import { AUTH_EXPIRED_MESSAGE, classifyAuthError, noteConnectorAuthExpired, noteRuntimeAuthExpired } from './claude_auth.js';
 import { hasOnDemand, withSkillDocs } from './skill_docs.js';
 import { skillsForRun, withSkills } from './skill_tool.js';
 import { callOptions, getSettings, restrictCatalog, restrictMcp } from './agent_settings.js';
@@ -279,11 +280,13 @@ export function listConversations(db, username) {
 export function getConversation(db, id) {
   const conversation = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(id);
   if (!conversation) return null;
-  const rows = db.prepare('SELECT id, role, body, is_error, interrupted, spoken, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at, rowid').all(id);
+  const rows = db.prepare('SELECT id, role, body, is_error, interrupted, spoken, meta, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at, rowid').all(id);
   // El panel de cada respuesta (del IT Manager o de «Hazme un panel»), si lo tiene.
   const panels = storedPanels(db, 'chat', rows.filter((m) => m.role === 'assistant').map((m) => m.id));
   const vistas = messageVistas(db, rows.filter((m) => m.role === 'assistant').map((m) => m.id), conversation.created_by);
-  const messages = rows.map((m) => ({ ...m, is_error: Number(m.is_error) === 1, interrupted: Number(m.interrupted) === 1,
+  const messages = rows.map(({ meta, ...m }) => ({ ...m, is_error: Number(m.is_error) === 1, interrupted: Number(m.interrupted) === 1,
+    // Lo que acompaña a la respuesta: p. ej. la sesión de Claude o la de un conector ha caducado ({ kind: 'auth_expired', … }).
+    ...parseMeta(meta),
     ...(panels.has(m.id) ? { panel: panels.get(m.id).panel, panel_source: panels.get(m.id).source } : {}),
     ...(vistas.has(m.id) ? { vista: vistas.get(m.id) } : {}) }));
   const actions = db.prepare('SELECT * FROM chat_actions WHERE conversation_id = ? ORDER BY created_at, rowid').all(id).map(publicAction);
@@ -688,11 +691,35 @@ export function sendMessage(db, runtime, conversationId, body, env = process.env
   return { queued: null };
 }
 
+/**
+ * Reintentar la última pregunta (p. ej. tras volver a conectar con Claude): quita la respuesta fallida y el IT Manager
+ * vuelve a responder al mismo mensaje, sin repetirlo en la conversación. Solo si lo último es una respuesta con error.
+ */
+export function retryLast(db, runtime, conversationId, env = process.env, vault = null) {
+  const conv = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(conversationId);
+  if (!conv) throw new ChatError('Conversación no encontrada', 404);
+  if (activeTurns.has(conversationId)) throw new ChatError('El IT Manager todavía está respondiendo; espera un momento', 409);
+  const rows = db.prepare('SELECT id, role, body, is_error FROM chat_messages WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 20').all(conversationId);
+  const lastUser = rows.findIndex((m) => m.role === 'user');
+  if (lastUser < 0) throw new ChatError('No hay nada que reintentar', 409);
+  const after = rows.slice(0, lastUser);
+  if (!after.length || after.some((m) => Number(m.is_error) !== 1)) throw new ChatError('La última pregunta ya tiene respuesta', 409);
+  if (activeTurns.size >= MAX_CONCURRENT_TURNS) throw new ChatError('Hay demasiadas conversaciones respondiéndose a la vez; inténtalo en unos segundos', 429);
+  for (const m of after) {
+    db.prepare('DELETE FROM chat_actions WHERE message_id = ?').run(m.id);
+    db.prepare('UPDATE chat_tool_calls SET message_id = NULL WHERE message_id = ?').run(m.id);
+    db.prepare('DELETE FROM chat_messages WHERE id = ?').run(m.id);
+  }
+  startTurn(db, runtime, conversationId, rows[lastUser].body, env, vault, { retry: true });
+  return { retried: true };
+}
+
 /** Guarda el mensaje de la persona y pone al IT Manager a responder (en segundo plano). */
 function startTurn(db, runtime, conversationId, text, env, vault, opts = {}) {
   const conv = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(conversationId);
   const now = Date.now();
-  db.prepare("INSERT INTO chat_messages (id, conversation_id, role, body, created_at) VALUES (?, ?, 'user', ?, ?)").run(randomUUID(), conversationId, text, now);
+  // Al reintentar, el mensaje de la persona ya está guardado: no se repite.
+  if (!opts.retry) db.prepare("INSERT INTO chat_messages (id, conversation_id, role, body, created_at) VALUES (?, ?, 'user', ?, ?)").run(randomUUID(), conversationId, text, now);
   const title = conv.title === DEFAULT_TITLE ? (text.length > 60 ? `${text.slice(0, 57)}…` : text) : conv.title;
   db.prepare("UPDATE chat_conversations SET status = 'thinking', title = ?, updated_at = ? WHERE id = ?").run(title, now, conversationId);
   activeTurns.add(conversationId);
@@ -711,7 +738,7 @@ function startTurn(db, runtime, conversationId, text, env, vault, opts = {}) {
 }
 
 /** Ejecuta una consulta que pidió el IT Manager, la anota y devuelve el texto que se le entrega como resultado. */
-async function runQuery({ db, pool, catalog, conversationId, turnId, round, q, n }) {
+async function runQuery({ db, pool, catalog, conversationId, turnId, round, q, n, onAuthFailed = null }) {
   const t0 = Date.now();
   const conn = catalog.find((c) => c.slug === q.connector || c.id === q.connector);
   const tool = conn?.tools.find((t) => t.name === q.tool);
@@ -732,12 +759,44 @@ async function runQuery({ db, pool, catalog, conversationId, turnId, round, q, n
     status = err.denied || err.status === 403 || err.status === 404 || err.status === 409 ? 'denied' : 'error';
     error = String(err.message).slice(0, 300);
   }
+  // El sistema rechazó la credencial del conector: la respuesta sigue, con el botón para volver a conectarlo.
+  if (conn && status === 'error' && (AUTH_REJECTED.test(error) || classifyAuthError(error, { source: 'connector' }))) onAuthFailed?.({ id: conn.id, name: conn.name });
   db.prepare(
     `INSERT INTO chat_tool_calls (id, conversation_id, turn_id, round, connector_id, connector_name, tool, arguments, status, result_preview, error, duration_ms, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(randomUUID(), conversationId, turnId, round, conn?.id ?? '', conn?.name ?? q.connector, q.tool, JSON.stringify(q.arguments).slice(0, 4000), status, preview, error, Date.now() - t0, Date.now());
   if (conn) logEvent(db, { actor: `agent:${MANAGER_ID}`, type: 'mcp_tool_called', entity_type: 'connector', entity_id: conn.id, detail: { tool: q.tool, status, ms: Date.now() - t0 } });
   return `[${n}] ${conn?.name ?? q.connector} › ${q.tool}(${JSON.stringify(q.arguments).slice(0, 300)})\n${status === 'ok' ? text : `NO SE PUDO: ${error}`}`;
+}
+
+const parseMeta = (meta) => {
+  if (!meta) return {};
+  try { const x = JSON.parse(meta); return x && typeof x === 'object' ? { meta: x, ...(x.kind ? { kind: x.kind } : {}) } : {}; } catch { return {}; }
+};
+
+/** La tarjeta «La sesión de Claude ha caducado»: lo que se guarda con la respuesta (nunca el texto de Claude Code). */
+export function runtimeAuthMeta(auth = {}) {
+  return {
+    kind: 'auth_expired', scope: 'runtime', type: String(auth.type ?? 'failed_auth').slice(0, 40),
+    title: 'La sesión de Claude ha caducado',
+    action: { id: 'claude-login', label: 'Volver a conectar con Claude' },
+    retry: { label: 'Reintentar' },
+  };
+}
+
+/**
+ * La tarjeta «La conexión con <conector> ha caducado», con el camino para volver a conectarlo: la credencial OAuth del
+ * almacén (Credenciales › entrar) si la tiene; si no, la integración, en su pestaña de credenciales.
+ */
+export function connectorAuthMeta(vault, connectors) {
+  let secrets = [];
+  try { secrets = vault?.list ? vault.list() : []; } catch { secrets = []; }
+  const list = connectors.slice(0, 5).map((c) => {
+    const oauth = c.id ? secrets.find((x) => x.connector_id === c.id && x.type === 'oauth2' && x.enabled !== false) : null;
+    const href = oauth ? `#/credenciales/entrar/${encodeURIComponent(oauth.id)}` : `#/integraciones/${encodeURIComponent(c.id || c.name)}${c.id ? '/credenciales' : ''}`;
+    return { id: c.id, name: c.name, title: `La conexión con ${c.name} ha caducado`, action: { label: `Volver a conectar ${c.name}`, href } };
+  });
+  return { kind: 'auth_expired', scope: 'connector', connectors: list };
 }
 
 /**
@@ -776,19 +835,20 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
   // Si el runtime no atiende a la señal, la respuesta se da por parada igualmente (lo que llegue después se descarta).
   const stopped = new Promise((_, reject) => signal.addEventListener('abort', () => reject(abortError(signal)), { once: true }));
   stopped.catch(() => {});
-  const finish = (body, isError, actions = [], { interrupted = false, panel = null, output = null, vista = null } = {}) => {
+  const finish = (body, isError, actions = [], { interrupted = false, panel = null, output = null, vista = null, meta = null } = {}) => {
     const now = Date.now();
     // En «Modo conversación», lo que se dice en voz alta (del bloque ```voz o resumido de lo que se ve).
     let spoken = null;
     if (rules.spoken) {
-      spoken = isError ? 'No he podido responder. Te lo dejo en pantalla.'
+      spoken = meta?.kind === 'auth_expired' && meta.scope === 'runtime' ? 'La sesión de Claude ha caducado. Vuelve a conectar desde la pantalla.'
+        : isError ? 'No he podido responder. Te lo dejo en pantalla.'
         : spokenVersion({ output: output ?? body, visible: body, needsConfirm: actions.length > 0 }).text || null;
     }
     db.exec('BEGIN');
     try {
       const messageId = randomUUID();
-      db.prepare('INSERT INTO chat_messages (id, conversation_id, role, body, is_error, interrupted, spoken, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(messageId, conversationId, 'assistant', body, isError ? 1 : 0, interrupted ? 1 : 0, spoken, now);
+      db.prepare('INSERT INTO chat_messages (id, conversation_id, role, body, is_error, interrupted, spoken, meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(messageId, conversationId, 'assistant', body, isError ? 1 : 0, interrupted ? 1 : 0, spoken, meta ? JSON.stringify(meta) : null, now);
       if (panel) savePanel(db, { kind: 'chat', refId: messageId, source: 'agente', panel, createdBy: conv.created_by ?? '', now });
       if (vista) saveMessageVista(db, { messageId, conversationId, spec: vista, now });
       const insert = db.prepare('INSERT INTO chat_actions (id, conversation_id, message_id, kind, title, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
@@ -804,6 +864,15 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
   let pool = null;
   let native = null;
   let skills = null;
+  // Conectores cuya credencial se ha rechazado en este turno: la respuesta sigue y lleva el botón para volver a conectarlos.
+  const expiredConnectors = new Map();
+  const connectorExpired = (c, type = 'auth_rejected') => {
+    const key = String(c?.id || c?.name || '');
+    if (!key || expiredConnectors.has(key)) return;
+    expiredConnectors.set(key, { id: c.id ?? '', name: String(c.name || key).slice(0, 80) });
+    noteConnectorAuthExpired(c, type);
+  };
+  const connectorMeta = () => (expiredConnectors.size ? connectorAuthMeta(vault, [...expiredConnectors.values()]) : null);
   try {
     // Apuntar tiempo («apunta 45 min al 18615…») o confirmarlo («sí»): lo prepara «Mi tiempo» y se propone «Imputar»; nada se
     // imputa sin el clic o el «sí» de la persona. Lo demás sigue al IT Manager.
@@ -846,7 +915,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
     const catalog = restrictCatalog(mcpCatalog(db, projectId), chatSettings);
     // Con Claude Code de verdad, el IT Manager usa los conectores directamente (incluidos los de la cuenta de Claude Code).
     // Con otros runtimes (demostración, pruebas) se mantiene el protocolo de consultas que ejecuta Teamit.
-    const openNative = async (only = null) => withSkills(restrictMcp(await nativeMcp({ db, vault, projectId, runId: `chat-${turnId}`, write: rules.write, only }), chatSettings), skills, { own: false });
+    const openNative = async (only = null, exclude = null) => withSkills(restrictMcp(await nativeMcp({ db, vault, projectId, runId: `chat-${turnId}`, write: rules.write, only, exclude }), chatSettings), skills, { own: false });
     native = runtime.nativeMcp?.() ? await openNative() : null;
     // Herramientas que se le enseñan: todas si caben (con Claude Code se difieren sus definiciones); si no, solo las de
     // los conectores que encajan con el mensaje y la conversación, y siempre Gestión.
@@ -894,6 +963,8 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
           settings: chatSettings,
           onStream,
           signal,
+          // Lo pide una persona ahora: se intenta aunque la sesión de Claude constara como caducada (por si ya se arregló).
+          interactive: true,
           record: (u) => {
             db.prepare('INSERT INTO chat_costs (id, conversation_id, agent_id, input_tokens, output_tokens, cost_usd, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
               .run(randomUUID(), conversationId, manager.id, u.input_tokens, u.output_tokens, u.cost_usd, u.started_at);
@@ -908,6 +979,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
               ins.run(randomUUID(), conversationId, turnId, t.connector_id, t.write ? `${t.connector_name} (cambio)` : t.connector_name, t.tool, t.arguments, t.status, t.status === 'ok' ? t.preview : '', t.status === 'ok' ? '' : t.preview.slice(0, 300), Date.now());
             }
             try { noteToolHealth(db, u.tool_calls); } catch { /* solo es un aviso para Integraciones */ }
+            for (const t of u.tool_calls) if (t.auth_failed) connectorExpired({ id: t.connector_id, name: t.connector_name });
             try { learnToolUse(db, { task: message, toolCalls: u.tool_calls }); } catch { /* aprender es un extra */ }
             const writes = u.tool_calls.filter((t) => t.write && t.status === 'ok');
             if (writes.length) logEvent(db, { actor: `agent:${MANAGER_ID}`, type: 'mcp_tools_used', entity_type: 'chat', entity_id: conversationId, project_id: conv.project_id, detail: { calls: u.tool_calls.length, writes: writes.map((t) => `${t.connector_name} › ${t.tool}`).slice(0, 20) } });
@@ -939,7 +1011,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
           const body = [visible || (actions.length ? 'Te propongo esto:' : ''), noted.join('\n')].filter(Boolean).join('\n\n');
           // Lo último que se enseña en directo es exactamente lo que queda guardado.
           turn.text = body;
-          finish(body, false, actions, { panel, output, vista });
+          finish(body, false, actions, { panel, output, vista, meta: connectorMeta() });
           return;
         }
         const batch = queries.slice(0, Math.min(MAX_CALLS_PER_ROUND, MAX_CALLS_PER_TURN - calls));
@@ -948,14 +1020,28 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
           if (signal.aborted) throw abortError(signal);
           const conn = catalog.find((c) => c.slug === q.connector || c.id === q.connector);
           show({ activity: `Consultando ${conn?.name ?? q.connector}…` });
-          lines.push(await runQuery({ db, pool, catalog, conversationId, turnId, round, q, n: ++calls }));
+          lines.push(await runQuery({ db, pool, catalog, conversationId, turnId, round, q, n: ++calls, onAuthFailed: connectorExpired }));
         }
         results += `${results ? '\n\n' : ''}${lines.join('\n\n')}`;
       }
     };
 
     try {
-      await answer();
+      try {
+        await answer();
+      } catch (err) {
+        // Un conector pide volver a entrar y por eso no ha salido la respuesta: se anota y se responde sin él (una vez).
+        const auth = signal.aborted ? null : classifyAuthError(err);
+        if (auth?.scope !== 'connector' || !native) throw err;
+        const name = String(auth.connector?.name ?? '').toLowerCase();
+        const hit = (native.servers ?? []).find((x) => [x.name, x.slug, x.server, x.id].some((v) => v && String(v).toLowerCase() === name));
+        connectorExpired(hit ? { id: hit.id, name: hit.name } : auth.connector, auth.type);
+        if (!hit) throw err;
+        show({ raw: '', text: '', activity: `Sigo sin ${hit.name}: su conexión ha caducado…` });
+        native.cleanup();
+        native = await openNative(null, new Set([hit.id]));
+        await answer();
+      }
     } catch (err) {
       // No cabía (la conversación, las herramientas o ambas): una sola vez, se resume la conversación dejando solo el
       // último intercambio, se entregan solo los conectores que hacen falta y se vuelve a intentar. La persona no ve el error.
@@ -979,7 +1065,14 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
     native = null;
     if (signal.aborted) finishStopped(db, { conversationId, turnId, turn, finish });
     else if (err.friendly || isTooLong(err)) finish(TOO_LONG_MESSAGE, true);
-    else finish(`No he podido responder: ${String(err.message).slice(0, 300)}. Puedes volver a intentarlo.`, true);
+    else {
+      // La sesión de Claude ha caducado: una tarjeta para volver a conectar (y reintentar), no el error de Claude Code.
+      const auth = classifyAuthError(err);
+      if (auth?.scope === 'runtime') {
+        noteRuntimeAuthExpired(auth.type);
+        finish(AUTH_EXPIRED_MESSAGE, true, [], { meta: runtimeAuthMeta(auth) });
+      } else finish(`No he podido responder: ${String(err.message).slice(0, 300)}. Puedes volver a intentarlo.`, true, [], { meta: connectorMeta() });
+    }
   } finally {
     await pool?.closeAll();
     native?.cleanup();

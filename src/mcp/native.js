@@ -38,7 +38,7 @@ function winShim(command, args, platform) {
  * Prepara lo que hay que pasarle a Claude Code para un proyecto. Devuelve null si no hay nada que usar.
  * { config, strict, allowedTools, env, redact, cleanup, servers, index, skipped }
  */
-export async function nativeMcp({ db, vault = null, projectId = 'general', runId = 'run', write = true, platform = process.platform, agentId = MCP_AGENT_ID, only = null }) {
+export async function nativeMcp({ db, vault = null, projectId = 'general', runId = 'run', write = true, platform = process.platform, agentId = MCP_AGENT_ID, only = null, exclude = null }) {
   if (!mcpEnabled()) return null;
   const canWrite = write && autoWrite(db);
   const servers = [];
@@ -56,6 +56,8 @@ export async function nativeMcp({ db, vault = null, projectId = 'general', runId
   for (const c of availableConnectors(db, projectId).filter((x) => x.type === 'mcp')) {
     // `only`: solo estos conectores (cuando todos juntos no caben, se entregan solo los que hacen falta).
     if (only && !only.has(c.id)) continue;
+    // `exclude`: estos no (p. ej. uno cuya conexión ha caducado: el chat sigue sin él).
+    if (exclude?.has(c.id)) continue;
     const row = db.prepare('SELECT * FROM connectors WHERE id = ?').get(c.id);
     if (!row?.enabled) continue;
     const m = mcpOf(row);
@@ -97,7 +99,7 @@ export async function nativeMcp({ db, vault = null, projectId = 'general', runId
       index.set(full, { connector_id: row.id, connector_name: row.name, tool: t.name, write: t.policy === 'approve' });
     }
     servers.push({
-      id: row.id, slug: m.slug, name: row.name, description: m.description ?? '', account: isNative(row),
+      id: row.id, slug: m.slug, server, name: row.name, description: m.description ?? '', account: isNative(row),
       // Lo que ocuparían sus definiciones en el contexto si se cargaran todas (nombre, descripción y esquema).
       est_tokens: tools.reduce((n, t) => n + defTokens(t), 0),
       tools: tools.map((t) => ({ name: t.name, full: nativeToolName(server, t.name), description: t.description.slice(0, 200), write: t.policy === 'approve' })),

@@ -478,7 +478,9 @@
       function paintBanners() {
         const info = S.info || {};
         const out = [];
-        if (info.login_needed) {
+        if (info.login_needed && TM.claudeAuth) {
+          if (!lastIsAuthCard()) out.push(TM.claudeAuth.card({ canFix: TM.isAdmin(), paused: true, compact: true, onBack: autoRetry }));
+        } else if (info.login_needed) {
           out.push(ui.notice(h('div', null, h('b', null, 'Claude Code no tiene la sesión iniciada en este equipo. '), 'Hasta que entres, el IT Manager y los agentes no pueden trabajar.', h('div', { class: 'cv-login' }, loginControl())), 'warn', { icon: 'lock' }));
         }
         if (info.demo) {
@@ -794,10 +796,23 @@
       };
       document.addEventListener('keydown', onConvKey);
 
-      function retryLast() {
-        const last = [...S.messages].reverse().find((m) => m.role === 'user');
-        if (last) send(last.body);
+      async function retryLast() {
+        if (!S.conv) return;
+        const id = S.conv.id;
+        try {
+          const d = await api('chat/' + encodeURIComponent(id) + '/retry', { method: 'POST' });
+          if (!alive || !S.conv || S.conv.id !== id) return;
+          S.sig = ''; applyData(d);
+        } catch (e) {
+          // Versiones sin reintento en el servidor o algo raro: se vuelve a enviar la pregunta, como antes.
+          if (e.status === 404 || e.status === 405) { const last = [...S.messages].reverse().find((m) => m.role === 'user'); if (last) send(last.body); }
+          else TM.toast(e.message, { kind: 'bad' });
+        }
       }
+      // ¿Lo último es la tarjeta «La sesión de Claude ha caducado»? Entonces, al volver a conectar, se repite la pregunta sola.
+      function lastIsAuthCard() { const m = S.messages[S.messages.length - 1]; return !!(m && m.role === 'assistant' && m.kind === 'auth_expired' && m.meta && m.meta.scope === 'runtime'); }
+      function autoRetry() { if (alive && S.conv && !thinking() && lastIsAuthCard()) retryLast(); }
+      const offAuthBack = TM.claudeAuth ? TM.claudeAuth.onBack(() => { infoCache.clear(); syncInfo(true); autoRetry(); }) : () => {};
 
       /* ---------- pedir otra cosa ---------- */
       // En la misma tarjeta: lo que escribas sigue la conversación y el IT Manager lo vuelve a estudiar.
@@ -950,7 +965,11 @@
         const col = h('div', { class: 'cv-col' });
         col.append(h('div', { class: 'cv-name' }, h('b', null, mgr.name || 'IT Manager'), h('span', { class: 'muted' }, timeOf(m.created_at))));
         if (calls.length) col.append(toolCalls(calls, false, 't' + m.id));
-        if (m.is_error) {
+        if (m.is_error && m.kind === 'auth_expired' && m.meta && m.meta.scope === 'runtime' && TM.claudeAuth) {
+          // La sesión de Claude ha caducado: no es un error que haya que leer, es algo que hay que hacer (volver a entrar).
+          if (isLast && !thinking()) col.append(TM.claudeAuth.card({ canFix: TM.isAdmin(), onRetry: () => retryLast(), onBack: autoRetry }));
+          else col.append(h('div', { class: 'cv-bubble muted small' }, icon('lock', 14), h('div', { class: 'grow' }, 'La sesión de Claude había caducado y no pude responder.')));
+        } else if (m.is_error) {
           col.append(h('div', { class: 'cv-bubble bad selectable' }, icon('x', 14), h('div', { class: 'grow' }, m.body)));
           if (isLast && !thinking()) col.append(h('div', { class: 'cv-acts-row' }, ui.btn('Reintentar', { small: true, icon: 'refresh', onclick: () => retryLast() })));
         } else {
@@ -968,6 +987,8 @@
           }
           if (m.interrupted) col.append(h('div', { class: 'cv-cut', title: 'Paraste esta respuesta antes de que terminara' }, '(interrumpido)'));
         }
+        // Un conector cuya conexión ha caducado: la respuesta siguió sin él; aquí, el botón para volver a conectarlo.
+        if (m.kind === 'auth_expired' && m.meta && m.meta.scope === 'connector' && TM.claudeAuth && isLast) for (const c of (m.meta.connectors || [])) col.append(TM.claudeAuth.connectorCard(c));
         for (const a of acts) col.append(actionCard(a));
         if (!m.is_error) {
           const copy = h('button', { class: 'cv-tool-btn', type: 'button', title: 'Copiar la respuesta', onclick: async () => {
@@ -1167,7 +1188,7 @@
       const asked = sessionStorage.getItem('teamit.ask');
       if (asked) sessionStorage.removeItem('teamit.ask');
       await loadList();
-      if (!alive) return () => { convExit(); document.removeEventListener('keydown', onKey); document.removeEventListener('keydown', onConvKey); };
+      if (!alive) return () => { offAuthBack(); convExit(); document.removeEventListener('keydown', onKey); document.removeEventListener('keydown', onConvKey); };
       paintList();
       if (asked && asked.trim()) {
         newChat(false);
@@ -1179,7 +1200,7 @@
         if (id && (param || S.list.some((c) => c.id === id))) await openConversation(id, { quiet: !param });
         else newChat(true);
       }
-      return () => { alive = false; convExit(); document.removeEventListener('keydown', onKey); document.removeEventListener('keydown', onConvKey); };
+      return () => { alive = false; offAuthBack(); convExit(); document.removeEventListener('keydown', onKey); document.removeEventListener('keydown', onConvKey); };
     },
   });
 })();

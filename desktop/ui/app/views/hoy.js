@@ -93,6 +93,8 @@ TM.view('hoy', {
       h('div', { class: 'hello' }, h('div', { class: 'muted small date' }, new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' })),
         h('h1', null, hello + ', ' + (me.username || '')), h('div', { class: 'pulse-line' }, h('span', { class: 'pdot' + (c.urgent ? ' urgent' : c.waiting ? ' wait' : box.running.length ? ' busy' : '') }), pulse)),
       askBar,
+      // Sesión de Claude caducada: una sola tarjeta, solo para quien puede arreglarlo; el equipo espera en pausa.
+      TM.claudeAuth ? TM.claudeAuth.notice() : null,
       adaptive,
       dayPanel ? h('div', { class: 'today-panel' }, TM.panel.box({ panel: dayPanel, source: 'agente', title: 'Panel del día' })) : null,
       // Equipo ahora: la carga del equipo en Gestión (pieza propia, se refresca sola; ver app/teamload.js).

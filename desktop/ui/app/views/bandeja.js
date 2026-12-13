@@ -317,9 +317,12 @@ TM.view('bandeja', {
         A.close();
         return root.replaceChildren(h('div', { class: 'inbox-v-body narrow' },
           ui.head('Vigilancias', 'Qué revisa el equipo por ti y cada cuánto', [ui.btn('Volver a la Bandeja', { ghost: true, icon: 'back', onclick: () => setTab('bandeja') })]),
+          // Sesión de Claude caducada: las vigilancias están en pausa (solo lo ve quien puede arreglarlo).
+          TM.claudeAuth ? TM.claudeAuth.notice() : null,
           ...watchesView()));
       }
-      root.replaceChildren(A.render((S.inbox && S.inbox.items) || []));
+      // Sesión de Claude caducada: una sola tarjeta arriba, solo para quien puede arreglarlo (se quita sola al volver a conectar).
+      root.replaceChildren(...[TM.claudeAuth ? TM.claudeAuth.notice() : null, A.render((S.inbox && S.inbox.items) || [])].filter(Boolean));
     }
 
     /* ---------- avisos de las vigilancias ---------- */

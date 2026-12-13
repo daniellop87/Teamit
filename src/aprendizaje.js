@@ -1,3 +1,4 @@
+import { aiPaused } from './claude_auth.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { callAgent } from './agentcall.js';
 import { logEvent } from './events.js';
@@ -920,7 +921,7 @@ export function startLearningCycles(db, { runtime = null, env = process.env, int
   if (env.TEAMIT_LEARNING_DISABLED === '1') return () => {};
   let busy = false;
   const timer = setInterval(async () => {
-    if (busy) return;
+    if (busy || aiPaused()) return;
     busy = true;
     try { await learningTick(db, { runtime, env }); } catch { /* el planificador no se para */ } finally { busy = false; }
   }, intervalMs);
