@@ -37,7 +37,7 @@ const workOfTicket = (db, id) => (id ? db.prepare('SELECT work_id FROM tickets W
 /* ---------------------------------------------------------------- de qué fuentes se puede elegir */
 
 const GESTION_RE = /gesti[oó]n/i;
-const PICKS = { cmdb: 'Usa la CMDB', hub: 'Usa la herramienta de diseño', gestion: 'Usa Gestión' };
+const PICKS = { cmdb: 'Usa la CMDB', auditoria: 'Usa la auditoría M365', hub: 'Usa la herramienta de diseño', gestion: 'Usa Gestión' };
 
 /**
  * Las fuentes conectadas para las elecciones rápidas: CMDB y demás fuentes de infraestructura (infra_sources), el hub de
@@ -73,7 +73,7 @@ export function toolsFromText(sources, instruction) {
   const t = fold(instruction);
   const out = [];
   for (const s of sources) {
-    const words = s.id === 'hub' ? ['diseno', 'hub', 'disenador'] : s.id === 'gestion' ? ['gestion'] : [fold(s.label), fold(INFRA_SOURCES[s.id]?.label ?? s.label)];
+    const words = s.id === 'hub' ? ['diseno', 'hub', 'disenador'] : s.id === 'gestion' ? ['gestion'] : s.id === 'auditoria' ? ['auditoria m365', 'auditoria', 'auditorias'] : [fold(s.label), fold(INFRA_SOURCES[s.id]?.label ?? s.label)];
     if (words.some((w) => w && new RegExp(`\\b${w.replace(/[^a-z0-9 ]/g, '')}\\b`).test(t))) {
       const named = s.tools.filter((x) => t.includes(fold(x)));
       if (named.length) for (const n of named) out.push({ source: s.id, connector_id: s.connector_id, connector: s.name, tool: n });

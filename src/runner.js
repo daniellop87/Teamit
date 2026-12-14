@@ -1234,6 +1234,8 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   }
   if (ok && made.changes.length && autoAppliesChanges(level) && opts.vault && !proposeOnly) {
     for (const cid of made.changes.filter((c) => !ruled.handled.has(c))) {
+      // Ni con autonomía total: lo que escribe en el tenant de un cliente (panel de auditorías M365) lo aprueba una persona.
+      try { const row = db.prepare('SELECT * FROM connector_actions WHERE id = ?').get(cid); if (row && changeRequest(db, row).critical.includes('tenant')) continue; } catch { continue; }
       try { await applyChange(db, opts.vault, cid, AUTONOMY_USER, AUTONOMY_ACCESS); made.autoApplied = (made.autoApplied ?? 0) + 1; ruled.handled.add(cid); } catch { /* queda propuesto */ }
     }
   }

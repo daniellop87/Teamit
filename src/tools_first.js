@@ -10,6 +10,7 @@ import { getPrompt } from './prompts.js';
 import { findDesignHub } from './design_hub.js';
 import { bareTool, findInfraSources, routeTopic } from './infra_sources.js';
 import { toolsOf } from './mcp/registry.js';
+import { looksLikeAudit } from './mcp/audit_tools.js';
 import { addWorkNote, workOfTicket } from './work.js';
 import { matchRoute, noteRouteUse, routeSentence, routeUsed } from './rutas.js';
 
@@ -21,7 +22,12 @@ const parse = (t, fb) => { try { return JSON.parse(t); } catch { return fb; } };
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
 /** La regla para el prompt, solo si el agente tiene conectores con los que conseguir información. */
-export const toolsFirstLines = (db, mcp) => (mcp?.servers?.length ? ['', getPrompt(db, 'herramientas.primero'), ''] : []);
+export function toolsFirstLines(db, mcp) {
+  if (!mcp?.servers?.length) return [];
+  // Con el panel de auditorías M365 entre sus conectores: el estado del tenant se mira ahí, nunca se pide acceso a Graph.
+  const audit = mcp.servers.some((s) => looksLikeAudit((s.tools ?? []).map((t) => t.name)));
+  return ['', getPrompt(db, 'herramientas.primero'), ...(audit ? [getPrompt(db, 'herramientas.auditoria_m365')] : []), ''];
+}
 
 // Pedir acceso: credenciales, una sesión en un portal o un servidor, o que alguien ejecute algo por el agente.
 const ACCESS_RE = /\b(acceso|accesos|credencial(es)?|contrasena|password|usuario y clave|permisos? de (lectura|administrador)|admin cent(er|re)|portal de (entra|azure|microsoft)|entra admin|rdp|escritorio remoto|sesion en|inicia(r)? sesion|que (alguien|una persona)[^.]{0,40}(ejecute|lance|revise|mire|confirme)|ejecut(a|e|es)[^.]{0,40}(en|desde) (el|la|los) (servidor|dc|controlador|tenant)|exporta(r|me)?[^.]{0,30}(del|desde el) tenant)\b/;

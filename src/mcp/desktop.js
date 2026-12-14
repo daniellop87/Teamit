@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, sep } from 'node:path';
+import { fromRemoteEntry } from './remote.js';
 
 /**
  * Lee lo que Claude Desktop tiene instalado en este equipo: los servidores de claude_desktop_config.json y las
@@ -128,12 +129,16 @@ function fromManifest(dirName, dir, manifest, settings, { platform, home }) {
   return candidate;
 }
 
-export function fromConfigServer(name, spec, { source = 'desktop-config', prefix = 'cfg' } = {}) {
+export function fromConfigServer(name, spec, { source = 'desktop-config', prefix = 'cfg', remote = true } = {}) {
   const warnings = [];
   const candidate = {
     key: `${prefix}:${name}`, source, id: name, name, display_name: name, description: '', version: '',
     command: null, args: [], env: {}, needs: [], warnings, importable: true, enabled_in_desktop: true, _secrets: {},
   };
+  // Remota ({ type: 'http' | 'sse', url, headers }): se importa con el puente HTTP de Teamit; las cabeceras, al Vault.
+  if (remote && isObject(spec) && typeof spec.url === 'string' && (spec.type === 'http' || spec.type === 'sse' || spec.type === 'streamable-http' || !spec.command)) {
+    return fromRemoteEntry(name, spec, candidate);
+  }
   if (!isObject(spec) || typeof spec.command !== 'string' || !spec.command.trim()) {
     warnings.push('Este servidor no tiene un comando para arrancar (puede ser remoto): no se puede importar.');
     candidate.importable = false;

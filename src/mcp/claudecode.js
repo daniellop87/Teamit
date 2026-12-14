@@ -29,7 +29,7 @@ export function scanClaudeCode(opts = {}) {
   const config = readJson(file, warnings);
   const seen = new Set();
   const add = (name, spec, where) => {
-    const c = fromConfigServer(String(name), spec, { source: 'claude-code', prefix: 'cc' });
+    const c = fromConfigServer(String(name), spec, { source: 'claude-code', prefix: 'cc', remote: false });
     if (!c.importable) return; // los remotos se usan como conectores de la cuenta
     const sig = JSON.stringify([c.name, c.command, c.args]);
     if (seen.has(sig)) return;

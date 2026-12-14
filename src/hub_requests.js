@@ -16,7 +16,7 @@ export const REQUEST_STATUSES = ['nueva', 'aceptada', 'descartada', 'hecha'];
 export const REQUEST_KINDS = { herramienta: 'Herramienta nueva', campo: 'Campo que falta', valor: 'Valor que falta en una lista', analisis: 'Análisis que falta', limite: 'Límite', respuesta: 'Respuesta confusa' };
 const CHANNELS = [...HUB_CHANNELS, 'general'];
 // Las fuentes de infraestructura (campo «conector»): van con hub = 'infra' y su id como canal.
-const CONNECTOR_ALIASES = { cmdb: 'cmdb', banditcmdb: 'cmdb', zabbix: 'zabbix', ninja: 'ninjaone', ninjaone: 'ninjaone', ninjaonedirecto: 'ninjaone', unifi: 'unifi', unifisitemanager: 'unifi', phpipam: 'phpipam', ipam: 'phpipam', plenit: 'plenit' };
+const CONNECTOR_ALIASES = { cmdb: 'cmdb', banditcmdb: 'cmdb', zabbix: 'zabbix', ninja: 'ninjaone', ninjaone: 'ninjaone', ninjaonedirecto: 'ninjaone', unifi: 'unifi', unifisitemanager: 'unifi', phpipam: 'phpipam', ipam: 'phpipam', plenit: 'plenit', auditoria: 'auditoria', auditorias: 'auditoria', auditoriam365: 'auditoria', auditoriasm365: 'auditoria', auditoriasm365bandit: 'auditoria' };
 /** La fuente de infraestructura que nombra el campo «conector» (cmdb, zabbix, ninjaone, unifi, phpipam, plenit), o null. */
 export const infraConnectorOf = (v) => CONNECTOR_ALIASES[deaccent(v).replace(/[^a-z]/g, '')] ?? null;
 /** El nombre que se enseña de un canal: el del hub de diseño o el de la fuente de infraestructura. */

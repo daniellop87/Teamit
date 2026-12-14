@@ -3,8 +3,11 @@ import { publicCandidate, scanDesktop } from './mcp/desktop.js';
 import { discoverAccount, scanClaudeCode } from './mcp/claudecode.js';
 import {
   McpConfigError, autoWrite, bulkConnectors, discoverTools, getMcp, listMcp, mcpEnabled, publicMcp, recommendedPolicy, registerMcp, setAllToolPolicies, setAutoWrite, setMcpEnabled,
-  setToolPolicy, storeSecrets, syncNative, clearAuthError, setWebLinks, isNative, isPinned,
+  setToolPolicy, storeSecrets, syncNative, clearAuthError, setWebLinks, isNative, isPinned, mcpOf,
 } from './mcp/registry.js';
+import { isAuditSpec } from './mcp/audit_tools.js';
+import { remoteNeeds, remoteSpec } from './mcp/remote.js';
+import { AUDIT_NAME, AUDIT_NEEDS, AUDIT_PRESET, AUDIT_URL, findAuditConnector, missingCredentials, setupAuditConnector } from './auditoria_m365.js';
 import { projectWorkdir } from './runner.js';
 import { AGENT_SANDBOX_DIR } from './agentcall.js';
 
@@ -90,6 +93,41 @@ export async function mcpApi({ db, vault, req, res, user, parts, h, access }) {
     return true;
   }
 
+  // Integraciones ya preparadas (de momento, el panel de auditorías M365): si están y qué credenciales les faltan.
+  if (id === 'presets' && !sub && req.method === 'GET') {
+    const c = findAuditConnector(db);
+    send(200, { presets: [{
+      id: AUDIT_PRESET, name: AUDIT_NAME, url: AUDIT_URL, needs: AUDIT_NEEDS,
+      connector_id: c?.id ?? null, enabled: !!c?.enabled, missing: c ? missingCredentials(vault, c).map((n) => n.env) : AUDIT_NEEDS.map((n) => n.env),
+    }] });
+    return true;
+  }
+  // Dar de alta (o completar) «Auditorías M365 (Bandit)»: { values: { MCP_BEARER, MCP_HEADER_CF_ACCESS_CLIENT_ID, … } }.
+  // Con las tres credenciales lista sus herramientas, aplica sus políticas y la activa para todo el equipo.
+  if (id === 'presets' && sub === AUDIT_PRESET && req.method === 'POST') {
+    const b = await h.readJson(req);
+    const r = await setupAuditConnector(db, vault, { values: b.values && typeof b.values === 'object' ? b.values : {}, actor });
+    send(r.created ? 201 : 200, { ...r, connector: publicMcp(db, r.connector, vault) });
+    return true;
+  }
+
+  // Alta de una remota (MCP por HTTP): { name, description?, url, headers: [{ name, label?, bearer? }], values?: { <env>: valor }, scope?, project_id? }.
+  // Se guarda como un conector que arranca el puente HTTP de Teamit; los valores de las cabeceras van al Vault.
+  if (id === 'remote' && req.method === 'POST') {
+    const b = await h.readJson(req);
+    let spec, needs;
+    try { spec = remoteSpec(b.url); needs = remoteNeeds(b.headers); } catch (err) { throw new h.HttpError(400, err.message); }
+    const values = b.values && typeof b.values === 'object' ? Object.entries(b.values).filter(([env, v]) => needs.some((n) => n.env === env) && typeof v === 'string' && v.trim()) : [];
+    if (values.length && !vault) throw new h.HttpError(409, 'Este servidor no tiene el Vault activo: no se pueden guardar las credenciales');
+    for (const [, v] of values) if (v.trim().length < 6 || v.length > 4000) throw new h.HttpError(400, 'Cada credencial debe tener entre 6 y 4000 caracteres');
+    const connector = registerMcp(db, {
+      name: b.name, description: b.description ?? `Remota: ${spec.args[2]}`, spec, scope: b.scope ?? 'shared', project_id: b.project_id ?? null, source: 'remote', needs,
+    }, actor);
+    const secrets = values.length ? storeSecrets(vault, connector, Object.fromEntries(values.map(([k, v]) => [k, v.trim()])), actor) : [];
+    send(201, { ...publicMcp(db, getMcp(db, connector.id), vault), stored: secrets });
+    return true;
+  }
+
   // Alta a mano
   if (id === 'connectors' && req.method === 'POST') {
     const b = await h.readJson(req);
@@ -129,6 +167,14 @@ export async function mcpApi({ db, vault, req, res, user, parts, h, access }) {
     const b = await h.readJson(req);
     if (typeof b.env !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(b.env) || b.env.toUpperCase().startsWith('TEAMIT_')) throw new h.HttpError(400, 'env no es un nombre de variable válido');
     if (typeof b.value !== 'string' || b.value.length < 6 || b.value.length > 4000) throw new h.HttpError(400, 'value debe tener entre 6 y 4000 caracteres');
+    if (isAuditSpec(mcpOf(connector)) && (mcpOf(connector).needs ?? []).some((n) => n.env === b.env)) {
+      // El panel de auditorías: la credencial se guarda (o se sustituye) y, con las tres puestas, se listan sus herramientas,
+      // se aplican sus políticas y se activa para todo el equipo (lo que escribe en el tenant, siempre con aprobación).
+      let s;
+      try { s = await setupAuditConnector(db, vault, { connectorId: connector.id, values: { [b.env]: b.value }, actor }); } catch (err) { throw new h.HttpError(err.status ?? 400, err.message); }
+      send(201, { stored: true, missing: s.missing, discovery: s.discovery ? { ...s.discovery, changed: [], enabled: s.enabled } : null, connector: publicMcp(db, getMcp(db, connector.id), vault) });
+      return true;
+    }
     const [r] = storeSecrets(vault, connector, { [b.env]: b.value }, actor);
     if (!r.stored) throw new h.HttpError(400, r.reason);
     clearAuthError(db, connector.id);

@@ -5,6 +5,8 @@ import { logEvent } from '../events.js';
 import { McpClient, McpError, formatToolResult } from './client.js';
 import { isSensitiveName } from './desktop.js';
 import { validWebLinks } from './weblinks.js';
+import { isRemoteSpec, remoteUrlOf, resolveArgs } from './remote.js';
+import { auditPolicy, isAuditSpec, isTenantWrite } from './audit_tools.js';
 
 /**
  * Conectores MCP (los servidores de Claude Desktop) registrados en Teamit.
@@ -144,7 +146,7 @@ function uniqueSlug(db, base) {
   return slug;
 }
 
-export function registerMcp(db, { name, description = '', spec, scope = 'shared', project_id = null, source = 'manual', source_id = null, needs = [] }, actor = 'system') {
+export function registerMcp(db, { name, description = '', spec, scope = 'shared', project_id = null, source = 'manual', source_id = null, needs = [], preset = null }, actor = 'system') {
   const clean = validateSpec(spec);
   const title = typeof name === 'string' ? name.trim() : '';
   if (!title || title.length > 100) throw new McpConfigError('name es obligatorio (máximo 100 caracteres)', 400);
@@ -154,7 +156,7 @@ export function registerMcp(db, { name, description = '', spec, scope = 'shared'
   const slug = uniqueSlug(db, slugify(title));
   const config = {
     mcp: {
-      ...clean, slug, description: String(description).slice(0, 500), source, source_id,
+      ...clean, slug, description: String(description).slice(0, 500), source, source_id, ...(preset ? { preset: String(preset).slice(0, 40) } : {}),
       needs: needs.map((n) => ({ env: String(n.env), label: String(n.label ?? n.env).slice(0, 100) })).slice(0, 50),
     },
   };
@@ -208,7 +210,7 @@ export async function discoverTools(db, vault, connectorId, { timeoutMs = 30_000
   if (isNative(connector)) throw new McpConfigError('Este conector es de la cuenta de Claude Code: sus herramientas se actualizan con «Buscar en Claude Code»', 400);
   const spec = validateSpec(mcpOf(connector));
   const secrets = await envFor({ vault, connector, mode: 'plan', runId: `mcp-discover-${connectorId}` });
-  const client = new McpClient({ command: resolveCommand(spec.command), args: spec.args, env: { ...spec.env, ...secrets.env }, cwd: spec.cwd, timeoutMs, ...(hostEnv ? { hostEnv } : {}) });
+  const client = new McpClient({ command: resolveCommand(spec.command), args: resolveArgs(spec.args), env: { ...spec.env, ...secrets.env }, cwd: spec.cwd, timeoutMs, ...(hostEnv ? { hostEnv } : {}) });
   let found, server, log = '';
   // Lo que el conector escribe en su salida de errores explica por qué ofrece menos herramientas de las esperadas
   // (p. ej. «no se pudieron leer las herramientas de la CMDB: 401»). Se guarda el final, con las credenciales tapadas.
@@ -230,6 +232,7 @@ export async function discoverTools(db, vault, connectorId, { timeoutMs = 30_000
 
   const before = new Map(toolsOf(db, connectorId).map((t) => [t.name, t]));
   const changed = [];
+  const audit = isAuditSpec(mcpOf(connector));
   const upsert = db.prepare(
     `INSERT INTO mcp_tools (connector_id, name, description, read_only, destructive, input_schema, policy, decided, discovered_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -250,7 +253,8 @@ export async function discoverTools(db, vault, connectorId, { timeoutMs = 30_000
       const description = cleanText(t.description, 1000);
       const schema = JSON.stringify(t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : {}).slice(0, 20_000);
       const old = before.get(name);
-      let policy = old ? old.policy : (readOnly ? 'allow' : 'off');
+      // El panel de auditorías M365: sus políticas vienen dadas por el nombre (consultas solas, el resto con aprobación).
+      let policy = old ? old.policy : audit ? auditPolicy(name) : (readOnly ? 'allow' : 'off');
       let decided = old ? (old.decided ? 1 : 0) : 0;
       if (old && policy !== 'off') {
         // Una herramienta que cambia de descripción, de parámetros o de naturaleza vuelve a revisarse (nunca se hereda la confianza):
@@ -259,6 +263,8 @@ export async function discoverTools(db, vault, connectorId, { timeoutMs = 30_000
         if (!same) { policy = 'off'; decided = 1; changed.push(name); }
         if (policy === 'allow' && destructive) { policy = 'off'; decided = 1; }
       }
+      // Lo que escribe en el tenant de un cliente nunca se usa sin aprobación, lo declare como lo declare el servidor.
+      if (policy === 'allow' && isTenantWrite(name)) { policy = 'approve'; decided = 1; }
       upsert.run(connectorId, name, description, readOnly, destructive, schema, policy, decided, now);
     }
     db.prepare(`DELETE FROM mcp_tools WHERE connector_id = ? AND name NOT IN (${[...names].map(() => '?').join(',') || "''"})`).run(connectorId, ...names);
@@ -282,6 +288,7 @@ export function setToolPolicy(db, connectorId, toolName, policy, { confirm = fal
   const tool = db.prepare('SELECT * FROM mcp_tools WHERE connector_id = ? AND name = ?').get(connectorId, toolName);
   if (!tool) throw new McpConfigError('Herramienta no encontrada: lista las herramientas del conector primero', 404);
   if (policy === 'allow' && tool.destructive) throw new McpConfigError('Una herramienta que declara borrar o destruir no puede usarse sin aprobación', 409);
+  if (policy === 'allow' && isTenantWrite(toolName)) throw new McpConfigError('Esta herramienta escribe en el tenant de un cliente: siempre la aprueba una persona', 409);
   if (policy === 'allow' && !tool.read_only && !confirm) {
     throw new McpConfigError('Esta herramienta no declara ser de solo lectura. Si estás seguro de que solo consulta, confírmalo (confirm: true).', 409);
   }
@@ -319,7 +326,11 @@ export function looksReadOnly(tool) {
 }
 
 /** Política recomendada: lo que solo consulta lo usan solos; todo lo demás es un cambio (pide aprobación). */
-export const recommendedPolicy = (tool) => (looksReadOnly(tool) ? 'allow' : 'approve');
+export function recommendedPolicy(tool, connector = null) {
+  if (isTenantWrite(tool.name)) return 'approve';
+  if (connector && isAuditSpec(mcpOf(connector))) return auditPolicy(tool.name);
+  return looksReadOnly(tool) ? 'allow' : 'approve';
+}
 
 const PRESETS = ['recommended', 'approve', 'off'];
 
@@ -330,7 +341,7 @@ export function setAllToolPolicies(db, connectorId, preset, { onlyOff = false, a
   const out = { allow: 0, approve: 0, off: 0, changed: 0 };
   const update = db.prepare('UPDATE mcp_tools SET policy = ?, decided = 1 WHERE connector_id = ? AND name = ?');
   for (const t of toolsOf(db, connectorId)) {
-    const policy = onlyOff && t.policy !== 'off' ? t.policy : preset === 'recommended' ? recommendedPolicy(t) : preset;
+    const policy = onlyOff && t.policy !== 'off' ? t.policy : preset === 'recommended' ? recommendedPolicy(t, connector) : preset;
     if (policy !== t.policy) out.changed += 1;
     // Lo aplica una persona: queda como decidido (también un «No usar» que ya estaba, si lo elige ahora a propósito).
     if (policy !== t.policy || !t.decided) update.run(policy, connectorId, t.name);
@@ -352,7 +363,7 @@ export function applyDefaults(db, connectorId, { actor = 'system', skip = [] } =
   const update = db.prepare("UPDATE mcp_tools SET policy = ? WHERE connector_id = ? AND name = ? AND policy = 'off' AND decided = 0");
   for (const t of toolsOf(db, connectorId)) {
     if (t.policy !== 'off' || t.decided || skip.includes(t.name)) continue;
-    const policy = recommendedPolicy(t);
+    const policy = recommendedPolicy(t, connector);
     update.run(policy, connectorId, t.name);
     out[policy] += 1;
     out.names.push(t.name);
@@ -435,7 +446,7 @@ export async function grantAccess(db, vault, connectorId, { tools = 'todas', act
   const changed = [];
   const update = db.prepare('UPDATE mcp_tools SET policy = ?, decided = 1 WHERE connector_id = ? AND name = ?');
   for (const t of wanted) {
-    const rec = recommendedPolicy(t);
+    const rec = recommendedPolicy(t, c);
     if (RANK[rec] <= RANK[t.policy]) continue;
     update.run(rec, c.id, t.name);
     changed.push({ name: t.name, policy: rec });
@@ -476,7 +487,7 @@ export async function bulkConnectors(db, vault, { ids = null, action, preset = '
       } else {
         // Sin revisar (o con el comando cambiado desde la revisión): hay que arrancarlo y ver qué ofrece antes de activarlo.
         if (action === 'activate' && !isNative(c) && !isPinned(c)) await discover(db, vault, c.id, { actor });
-        const unknown = toolsOf(db, c.id).filter((t) => !t.read_only && (action === 'activate' ? t.policy === 'off' : true) && preset === 'recommended' && recommendedPolicy(t) === 'allow');
+        const unknown = toolsOf(db, c.id).filter((t) => !t.read_only && (action === 'activate' ? t.policy === 'off' : true) && preset === 'recommended' && recommendedPolicy(t, c) === 'allow');
         if (unknown.length && !confirm) throw new McpConfigError(`Hay ${unknown.length} herramientas que parecen de consulta pero no lo declaran: confirma que quieres que los agentes las usen solos (confirm: true)`, 409);
         Object.assign(r, setAllToolPolicies(db, c.id, preset, { onlyOff: action === 'activate', actor }));
         if (action === 'activate') {
@@ -602,7 +613,7 @@ export function assertCallable(db, connector, toolName, kind) {
   if (!isPinned(connector)) throw new McpConfigError('El comando del conector cambió desde que se revisó: vuelve a listar sus herramientas', 409);
   const tool = toolsOf(db, connector.id).find((t) => t.name === toolName);
   if (!tool) throw new McpConfigError(`El conector no tiene la herramienta «${toolName}»`, 404);
-  const ok = kind === 'read' ? tool.policy === 'allow' : tool.policy === 'allow' || tool.policy === 'approve';
+  const ok = kind === 'read' ? tool.policy === 'allow' && !isTenantWrite(toolName) : tool.policy === 'allow' || tool.policy === 'approve';
   if (!ok) throw new McpConfigError(kind === 'read' ? `«${toolName}» no se puede usar sin aprobación` : `«${toolName}» no está permitida`, 403);
   return tool;
 }
@@ -617,7 +628,7 @@ export function createMcpPool({ db, vault, projectId, mode, hostEnv, timeoutMs =
       let entry = live.get(connector.id);
       if (!entry) {
         const secrets = await envFor({ vault, connector, projectId, mode, runId: `mcp-${mode}-${connector.id}-${Date.now()}` });
-        const client = new McpClient({ command: resolveCommand(spec.command), args: spec.args, env: { ...spec.env, ...secrets.env }, cwd: spec.cwd, timeoutMs: 30_000, ...(hostEnv ? { hostEnv } : {}) });
+        const client = new McpClient({ command: resolveCommand(spec.command), args: resolveArgs(spec.args), env: { ...spec.env, ...secrets.env }, cwd: spec.cwd, timeoutMs: 30_000, ...(hostEnv ? { hostEnv } : {}) });
         try { await client.start(); } catch (err) { secrets.cleanup(); throw new McpError(secrets.redact(String(err.message)).slice(0, 300), err.code); }
         entry = { client, secrets };
         live.set(connector.id, entry);
@@ -671,10 +682,14 @@ export function publicMcp(db, connector, vault = null) {
     id: connector.id, name: connector.name, slug: m.slug, description: m.description ?? '', source: m.source, scope: connector.scope,
     project_id: connector.project_id, enabled: !!connector.enabled, pinned: isNative(connector) || isPinned(connector),
     native: isNative(connector), server: m.server ?? null,
+    // Remota (MCP por HTTP a través del puente de Teamit): su dirección. Las cabeceras están en el Vault.
+    remote: isRemoteSpec(m) ? { url: remoteUrlOf(m) } : null,
     command: m.command ?? '', args: m.args ?? [], env: m.env ?? {}, cwd: m.cwd ?? null,
     needs: (m.needs ?? []).map((n) => ({ ...n, stored: stored.has(n.env) })),
     secrets: bound.map((s) => ({ name: s.name, level: s.level, enabled: s.enabled, env: s.env.map((e) => e.env) })),
-    last_discovery: m.last_discovery ?? null, auth_error: m.auth_error ?? null, web_links: m.web_links ?? {}, tools,
+    last_discovery: m.last_discovery ?? null, auth_error: m.auth_error ?? null, web_links: m.web_links ?? {},
+    preset: m.preset ?? null,
+    tools: tools.map((t) => (isTenantWrite(t.name) ? { ...t, always_ask: true } : t)),
   };
 }
 

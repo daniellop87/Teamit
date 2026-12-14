@@ -9,6 +9,7 @@
 import { getPrompt } from './prompts.js';
 import { nativeToolName } from './mcp/native.js';
 import { isNative, isPinned, listMcp, mcpEnabled, mcpOf, toolsOf } from './mcp/registry.js';
+import { AUDIT_LAUNCH, AUDIT_READS, TENANT_WRITES } from './mcp/audit_tools.js';
 
 /** Los agentes que observan la infraestructura: llevan la habilidad («siempre») y la regla de enrutado. */
 export const INFRA_AGENTS = ['it-manager', 'sysadmin', 'redes', 'm365', 'backups-monitor', 'arquitecto', 'seguridad'];
@@ -59,6 +60,15 @@ export const INFRA_SOURCES = {
     all: ['plenit_servidores'], any: ['plenit_backups', 'plenit_puertos_abiertos', 'plenit_red'],
     reads: ['plenit_organizaciones', 'plenit_servidores', 'plenit_backups', 'plenit_red', 'plenit_puertos_abiertos', 'plenit_almacenamiento', 'plenit_consumos', 'plenit_resumen'],
     writes: [],
+  },
+  // El panel de auditorías de Microsoft 365 (remoto, por el puente HTTP de Teamit). Lo que escribe en el tenant del cliente
+  // lo aprueba siempre una persona (src/mcp/audit_tools.js).
+  auditoria: {
+    label: 'Auditorías M365 (Bandit)', short: 'Auditoría M365',
+    role: 'el estado ACTUAL del tenant de Microsoft 365 de cada cliente según su última auditoría: seguridad, licencias, configuración, hallazgos y puntuación; y lanzar una auditoría nueva (con aprobación)',
+    all: ['estado_tenant', 'ver_hallazgos'], any: [AUDIT_LAUNCH, 'estado_ejecucion', 'listar_clientes', 'indice_auditoria'],
+    reads: ['estado_tenant', 'ver_hallazgos', ...AUDIT_READS.filter((n) => !['estado_tenant', 'ver_hallazgos'].includes(n))],
+    writes: [AUDIT_LAUNCH, ...TENANT_WRITES],
   },
 };
 export const SOURCE_IDS = Object.keys(INFRA_SOURCES);
@@ -153,6 +163,14 @@ export const TOPICS = [
     ],
   },
   {
+    // El estado actual del tenant (seguridad, licencias, configuración, hallazgos, puntuación): el panel de auditorías primero.
+    id: 'm365_estado', label: 'Estado del tenant de Microsoft 365 (seguridad, licencias, configuración, hallazgos)',
+    re: /\b(m365|microsoft[ -]?365|office 365|o365|tenant|entra( id)?|azure ad|secure score|puntuacion|hallazgos?|auditoria( m365)?|seguridad del tenant|licencias?|acceso condicional|mfa|exchange online|defender|configuracion del tenant|buenas practicas)\b/,
+    steps: [
+      { source: 'auditoria', tools: ['estado_tenant', 'ver_hallazgos', 'ver_area', 'historico', 'estado_ejecucion', 'informes'], why: 'el panel de auditorías tiene el estado actual del tenant del cliente (seguridad, licencias, configuración, hallazgos y puntuación): estado_tenant y ver_hallazgos; si la auditoría es vieja (más de 30 días) o no hay, se propone lanzar_auditoria' },
+    ],
+  },
+  {
     id: 'ad', label: 'Directorio Activo',
     re: /\b(directorio activo|active directory|controlador(es)? de dominio|dominio|fsmo|gpos?|unidades organizativas|ou|dc)\b/,
     steps: [
@@ -212,6 +230,12 @@ export function infraLines(db, { kind = 'ticket', agentId = null, projectId = nu
     // Microsoft 365 / Entra / Intune: la CMDB primero (también guarda esos datos), después el hub.
     if (found.cmdb?.usable && (routeTopic(text).some((x) => x.topic === 'm365') || design)) out.push(getPrompt(db, 'infra.m365'));
   }
+  // El panel de auditorías M365: de dónde sale el estado actual del tenant de un cliente. Solo si está conectado.
+  const audit = found.auditoria?.usable && sourceAllowedBy(db, found.auditoria, settings);
+  if (audit && (relevant || design || routeTopic(text).some((x) => x.topic === 'm365' || x.topic === 'm365_estado'))) {
+    if (!out.length) out.push('');
+    out.push(getPrompt(db, 'infra.auditoria_m365'));
+  }
   const cmdbOk = !!found.cmdb?.usable && sourceAllowedBy(db, found.cmdb, settings);
   if (!cmdbOk && (isObserveRequest(text) || (srcs.length && relevant))) {
     const estado = !found.cmdb ? 'no está conectada en Teamit' : found.cmdb.usable ? 'tus ajustes de Cerebro no te dejan usar' : `está en Teamit pero no se puede usar (${found.cmdb.reason.toLowerCase()})`;
@@ -225,7 +249,7 @@ export function infraLines(db, { kind = 'ticket', agentId = null, projectId = nu
 
 export const HOW_TO_CONNECT = [
   'Abre Integraciones y pulsa «Importar de Claude Desktop» (o «Buscar en Claude Code» si el conector está en tu cuenta de Claude).',
-  'Elige la fuente (Bandit CMDB, Zabbix, NinjaOne, UniFi, phpIPAM o Plenit) y lista sus herramientas para revisarlas.',
+  'Elige la fuente (Bandit CMDB, Zabbix, NinjaOne, UniFi, phpIPAM o Plenit) y lista sus herramientas para revisarlas. Las auditorías M365: «Añadir integración › Auditorías M365 (Bandit)» y pega sus tres credenciales.',
   'Actívala: las consultas las usa el equipo solo; lo que escribe sigue pidiendo aprobación.',
 ];
 
