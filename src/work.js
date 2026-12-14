@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { extractPanel, stripPanel } from './panel.js';
 import { logEvent } from './events.js';
 import { syncLinks } from './work_links.js';
+import { describeChangeRow, describePlanRow } from './permission_requests.js';
 
 /**
  * Proyectos de trabajo: el encargo entero que sale cuando el IT Manager monta un equipo en el chat y reparte tareas.
@@ -474,8 +475,14 @@ export function workDetail(db, workId, { user = null, access = null } = {}) {
   for (const d of deliverables) d.liked = feedback.some((f) => f.target_kind === 'deliverable' && f.target_id === d.id && f.kind !== 'ajuste');
 
   // Lo que te espera: planes por aprobar y preguntas de los agentes.
+  // Los cambios que los agentes proponen en sistemas externos y esperan a una persona, con las tres respuestas.
+  const tIds = s.tickets.map((t) => t.id);
+  const changes = tIds.length ? db.prepare(`SELECT * FROM connector_actions WHERE source_type = 'ticket' AND status = 'proposed' AND source_id IN (${tIds.map(() => '?').join(',')}) ORDER BY created_at`).all(...tIds) : [];
+  const viewer = access ?? (user ? { admin: user.role === 'admin' } : null);
+  const permOf = (fn) => { try { return fn(); } catch { return null; } };
   const waiting = [
-    ...s.approvals.map((a) => ({ kind: 'aprobacion', id: a.id, ticket_id: a.ticket_id, agent: nameOf(a.agent_id), title: `Aprobar el plan de «${clip(byId.get(a.ticket_id)?.title, 80)}»`, at: a.created_at, link: '#/aprobaciones' })),
+    ...changes.map((c) => ({ kind: 'cambio', id: c.id, ticket_id: c.source_id, agent: nameOf(c.agent_id), agent_id: c.agent_id, title: clip(c.title, 140), at: c.created_at, link: '#/aprobaciones', repeats: c.repeats ?? 0, perm: permOf(() => describeChangeRow(db, c, viewer)) })),
+    ...s.approvals.map((a) => ({ kind: 'aprobacion', id: a.id, perm: permOf(() => describePlanRow(db, a, byId.get(a.ticket_id), viewer)), ticket_id: a.ticket_id, agent: nameOf(a.agent_id), title: `Aprobar el plan de «${clip(byId.get(a.ticket_id)?.title, 80)}»`, at: a.created_at, link: '#/aprobaciones' })),
     ...s.questions.map((q) => ({ kind: 'pregunta', id: q.id, ticket_id: q.ticket_id, agent: nameOf(q.from_agent), title: clip(q.body, 200), at: q.created_at, link: `#/tablero/${q.ticket_id}` })),
   ];
 

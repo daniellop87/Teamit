@@ -1098,7 +1098,11 @@
           if (p.budget_monthly != null) body.push(h('div', { class: 'muted small' }, 'Presupuesto mensual indicado: ' + p.budget_monthly));
           if (a.status === 'applied') btns.push(h('span', { class: 'cv-ok' }, icon('check', 14), 'Evaluación en marcha'), res.review_id ? ui.btn('Ver resultado', { small: true, ghost: true, onclick: () => TM.go('disenos', res.review_id) }) : null);
         }
-        if (a.status === 'proposed' || busy) {
+        if (a.status === 'proposed' && !busy && a.kind === 'connector_call' && a.perm && TM.perm) {
+          // Las tres respuestas (solo esta vez, no, recordar) con su ámbito, en la misma tarjeta.
+          body.push(TM.perm.bar(a.perm, { onDone: async () => { const d = S.conv ? await api('chat/' + encodeURIComponent(S.conv.id)).catch(() => null) : null; if (d && alive && S.conv && d.conversation.id === S.conv.id) { S.sig = ''; applyData(d); } TM.emit('change'); }, labels: { once: 'Solo esta vez: ' + k.go.toLowerCase(), deny: 'No, descartar' } }));
+          btns.push(ui.btn('Pedir otra cosa', { small: true, onclick: (e) => redirectIn(a, e.currentTarget.closest('.cv-act-b')) }));
+        } else if (a.status === 'proposed' || busy) {
           const go = ui.btn(busy ? 'Haciéndolo…' : k.go, { small: true, primary: true, disabled: busy, onclick: () => runAction(a, 'apply') });
           if (busy) go.classList.add('busy');
           btns.unshift(go);
