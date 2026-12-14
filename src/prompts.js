@@ -208,7 +208,7 @@ def('tickets.protocolo', 'Agentes de tickets', 'Protocolo: memoria, habilidades 
   L('Protocolo opcional: al final de tu respuesta puedes anadir bloques ```nombre con un array JSON:',
     '- memoria: [{"kind":"leccion|hecho|procedimiento|decision","title","body","tags":[...]}] solo para lo que merezca recordarse (soluciones verificadas, decisiones, trampas). Nunca guardes secretos ni datos personales.',
     '- habilidades: ["tema", ...] los temas que has ejercitado.',
-    '- mensaje: [{"to":"persona","body","options":["respuesta corta", ...]}] para preguntar a la persona responsable un dato o una decision que solo ella puede dar (el ticket espera su respuesta y luego continuas). Usalo poco y con una pregunta concreta; si puedes averiguarlo tu, hazlo.'),
+    '- mensaje: [{"to":"persona","body","options":["respuesta corta", ...]}] para preguntar a la persona responsable un dato o una decision que solo ella puede dar (el ticket espera su respuesta y luego continuas). Usalo poco y con una pregunta concreta. Antes buscalo tu: tus herramientas, las notas del proyecto, tu memoria y tus companeros (una consulta). Si es un dato que un companero puede saber, Teamit se lo pregunta a el antes que a la persona; a la persona solo le llegan decisiones, aprobaciones y lo que nadie del equipo sabe.'),
   { locked: 'formato' });
 def('tickets.protocolo.recordatorios', 'Agentes de tickets', 'Protocolo: recordatorios',
   'El bloque ```recordatorios de un agente de ticket: solo apunta en Recordatorios, nunca escribe en Gestión.',

@@ -133,6 +133,31 @@ function guardFired(db, { ticket, agent, to, body, reason, code, root, now }) {
   return { code, escalated };
 }
 
+// Lo que solo puede decidir o dar la persona: una decisión, una aprobación, una preferencia, un dato del cliente o de su agenda.
+const PERSON_ONLY = /\b(decid|decisi|apruebas|aprobar|autoriz|prefier|elige|eliges|escoge|presupuesto|precio|coste|contrat|fecha que|cuando te va|te viene bien|quieres que|confirmas que|de acuerdo con|visto bueno|cliente (quiere|prefiere|ha dicho)|hablar con el cliente|llamar al cliente|credencial|contrasena|password)/;
+
+/**
+ * «Primero el equipo»: en un proyecto de trabajo, una pregunta a la persona que pide un DATO (no una decisión suya) va antes
+ * al compañero mejor situado para contestarla (por sus habilidades; si no, el coordinador), como consulta. Solo si el equipo
+ * ya lo intentó (hay una consulta parecida en esta tarea o su cadena) llega a la persona. Devuelve el id del compañero o null.
+ */
+export function teamFirstTarget(db, { ticket, agent, body }) {
+  const workId = workOfTicket(db, ticket.id);
+  if (!workId || PERSON_ONLY.test(fold(body))) return null;
+  const chain = ticketChain(db, ticket).map((t) => t.id);
+  const tried = db.prepare(`SELECT body FROM messages WHERE kind = 'consulta' AND ticket_id IN (${chain.map(() => '?').join(',')})`).all(...chain);
+  if (tried.some((m) => similarQuestion(m.body, body))) return null;
+  const want = words(body);
+  let best = null;
+  for (const a of db.prepare("SELECT id FROM agents WHERE retired_at IS NULL AND kind != 'sub' AND id != ?").all(agent.id)) {
+    let n = 0;
+    try { for (const r of db.prepare('SELECT skill FROM agent_skills WHERE agent_id = ? AND level >= 0.3').all(a.id)) for (const w of words(r.skill)) if (want.has(w)) n += 1; } catch { /* sin habilidades */ }
+    if (n > 0 && (!best || n > best.n)) best = { id: a.id, n };
+  }
+  const target = best?.id ?? coordinatorOf(db, workId);
+  return target && target !== agent.id && !chain.some((id) => db.prepare('SELECT assignee_id FROM tickets WHERE id = ?').get(id)?.assignee_id === target && id !== ticket.id) ? target : null;
+}
+
 /**
  * Procesa los mensajes que un agente quiere enviar a otros.
  * - consulta: crea un ticket para el destinatario (hereda proyecto) y, si `wait`, el ticket origen espera la respuesta.
@@ -149,8 +174,16 @@ export function sendMessages(db, { ticket, agent, plan }) {
   const root = chain.at(-1);
   const depth = chain.length - 1;
   let inChain = null;
-  for (const item of plan.slice(0, MAX_PER_RUN)) {
+  for (let item of plan.slice(0, MAX_PER_RUN)) {
     const body = typeof item?.body === 'string' ? item.body.trim().slice(0, 4000) : '';
+    // Primero el equipo: un dato que un compañero puede dar no llega a la persona (ver teamFirstTarget).
+    if ((item?.to === HUMAN || item?.to === 'humano') && body) {
+      const target = teamFirstTarget(db, { ticket, agent, body });
+      if (target) {
+        logEvent(db, { actor: `agent:${agent.id}`, type: 'pregunta_al_equipo', entity_type: 'ticket', entity_id: ticket.id, project_id: ticket.project_id, detail: { to: target } });
+        item = { ...item, to: target, kind: 'consulta', wait: item.wait !== false };
+      }
+    }
     // Pregunta a la persona: un dato o una decisión que solo ella puede dar. El ticket espera su respuesta.
     if (item?.to === HUMAN || item?.to === 'humano') {
       if (!body || asked >= MAX_QUESTIONS) continue;
