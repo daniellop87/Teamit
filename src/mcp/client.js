@@ -43,6 +43,9 @@ export function resolveSpawn(command, args, platform = process.platform) {
 }
 
 const PROTOCOL = '2025-06-18';
+/** Herramientas que se leen de un conector como mucho (y páginas de tools/list). */
+export const MAX_TOOLS = 1500;
+const MAX_TOOL_PAGES = 60;
 
 export class McpClient {
   constructor({ command, args = [], env = {}, cwd, timeoutMs = 20_000, maxLineBytes = 4_000_000, platform = process.platform, hostEnv = process.env }) {
@@ -151,16 +154,21 @@ export class McpClient {
     this.pending.clear();
   }
 
+  /**
+   * Todas las herramientas del conector (con paginación). El tope es alto a propósito: el hub de diseño tiene más de 400 y
+   * con el tope antiguo (200) se perdían canales enteros (tenants, grupos, mapas) y estado_canales, y Teamit dejaba de
+   * reconocerlo como hub.
+   */
   async listTools() {
     const tools = [];
     let cursor;
-    for (let page = 0; page < 10 && tools.length < 200; page++) {
+    for (let page = 0; page < MAX_TOOL_PAGES && tools.length < MAX_TOOLS; page++) {
       const r = await this.request('tools/list', cursor ? { cursor } : {});
       for (const t of r?.tools ?? []) if (t && typeof t.name === 'string') tools.push(t);
       cursor = r?.nextCursor;
       if (!cursor) break;
     }
-    return tools.slice(0, 200);
+    return tools.slice(0, MAX_TOOLS);
   }
 
   callTool(name, args, timeoutMs = this.timeoutMs) {

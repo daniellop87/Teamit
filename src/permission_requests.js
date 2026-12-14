@@ -4,7 +4,7 @@ import { assertCallable, getMcp } from './mcp/registry.js';
 import { changeOrigin, changeSentence, forWhom } from './change_glance.js';
 import { autonomyOf } from './autonomy.js';
 import {
-  EXPIRY_LABEL, classifyBrowser, classifyPlan, classifySecret, classifyTool, criticalReason, decide, noteUse,
+  EXPIRY_LABEL, classifyBrowser, classifyPlan, classifySecret, classifyTool, criticalReason, decide, noteUse, toolForClassify,
 } from './permissions.js';
 
 /**
@@ -28,8 +28,7 @@ export const ruleIdOf = (by) => String(by ?? '').replace(/^(user:)?regla:/, '');
 function changeCritical(db, { connector_id: cid, tool, arguments: args }) {
   if (cid === BROWSER_ID) return classifyBrowser(args);
   if (cid === ACCESS_ID) return ['permissions'];
-  const t = db.prepare('SELECT name, destructive FROM mcp_tools WHERE connector_id = ? AND name = ?').get(cid, tool);
-  return classifyTool(t ?? { name: tool }, args);
+  return classifyTool(toolForClassify(db, cid, tool), args);
 }
 
 /** ¿Algún administrador lo ha bloqueado? (conector apagado, herramienta en «No usar»…) Devuelve el motivo o null. */

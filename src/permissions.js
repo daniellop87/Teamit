@@ -1,5 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { logEvent } from './events.js';
+import { isHubDesignWrite, looksLikeDesignHub } from './design_hub.js';
+
+/** La herramienta de un conector tal y como la clasifica classifyTool (sabiendo si el conector es el hub de diseño). */
+export function toolForClassify(db, connectorId, name) {
+  const t = db.prepare('SELECT name, destructive FROM mcp_tools WHERE connector_id = ? AND name = ?').get(connectorId, name) ?? { name };
+  let hub = false;
+  try { hub = isHubDesignWrite(name) && looksLikeDesignHub(db.prepare('SELECT name FROM mcp_tools WHERE connector_id = ?').all(connectorId).map((r) => r.name)); } catch { hub = false; }
+  return { ...t, hub };
+}
 
 /**
  * Permisos recordados: el motor ÚNICO de reglas de «recuerda lo que he decidido». Cuando un agente necesita permiso para algo
@@ -64,6 +73,15 @@ export function classifyTool(tool = {}, args = null) {
   const classes = new Set();
   const toks = tokens(tool.name);
   if (tool.destructive) classes.add('destructive');
+  // El hub de diseño solo guarda diseños (no toca tenants): sus escrituras de diseño no son críticas y se pueden recordar.
+  // Borrar elementos de un diseño sí (no entra en isHubDesignWrite).
+  if (tool.hub && isHubDesignWrite(tool.name)) return [...classes];
+  // La llamada genérica a la API de la CMDB: leer (GET) no es crítico; cualquier otro método escribe en un sistema real.
+  if (/^cmdb_api_request$/.test(String(tool.name ?? ''))) {
+    const method = String(args?.method ?? 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') classes.add('machine');
+    return [...classes];
+  }
   for (const [cls, words] of Object.entries(WORDS)) if (toks.some((t) => words.includes(t))) classes.add(cls);
   // Muchos elementos de golpe: una lista larga en los argumentos es un cambio masivo.
   if (args && typeof args === 'object') {
@@ -219,8 +237,7 @@ export function createRule(db, input, { actor, access, critical = [], now = Date
   }
   // Una regla de permitir con una herramienta concreta tampoco es posible si esa herramienta es crítica por su nombre.
   if (effect === 'allow' && r.kind === 'tool' && r.tool) {
-    const t = db.prepare('SELECT name, destructive FROM mcp_tools WHERE connector_id = ? AND name = ?').get(r.connector_id, r.tool);
-    const cls = classifyTool(t ?? { name: r.tool });
+    const cls = classifyTool(toolForClassify(db, r.connector_id, r.tool));
     if (cls.length) throw new PermissionError(`Esto no se puede recordar como «siempre»: ${criticalReason(cls).why}. Solo se puede permitir esta vez.`, 409);
   }
   const { expires_at, work_id } = expiresFor(db, input.expiry ?? 'forever', clean(input.work_id, 64), now);

@@ -54,7 +54,6 @@ export function hubChannelsOf(names) {
  */
 export function looksLikeDesignHub(names) {
   const set = new Set([...names].map(String));
-  if (!set.has('estado_canales')) return false;
   const chans = new Set();
   for (const n of set) {
     const m = CORE.exec(n);
@@ -62,12 +61,25 @@ export function looksLikeDesignHub(names) {
     const ch = n.slice(0, n.length - m[0].length);
     if (HUB_CHANNELS.includes(ch)) chans.add(ch);
   }
-  return chans.size >= 2;
+  // Con estado_canales bastan dos canales. Sin él (p. ej. un catálogo que se cortó al importarlo) hacen falta tres canales y
+  // el catálogo de clientes: es el mismo hub, y decirle a los agentes que «no está conectado» les hacía abandonar el diseño.
+  if (set.has('estado_canales')) return chans.size >= 2;
+  return chans.size >= 3 && set.has('listar_clientes');
 }
 
 /** Las herramientas que solo leen del hub (para dejarlas como consulta con un clic: nunca las que escriben). */
 const HUB_READ = /^(estado_canales|listar_clientes|[a-z]+_(listar_proyectos|leer_proyecto|leer_topologia|leer_necesidades|resumen_diseno|huecos|enums|info_cliente|grupos_referenciados|usos_grupos|listar_conexiones_recolector|listar_auditorias_panel))$/;
-export const isHubReadTool = (name) => HUB_READ.test(String(name));
+// Los análisis del hub (<canal>_analizar_*) que el propio hub declara «Solo lectura» también son consultas.
+const HUB_ANALYSIS = /^[a-z]+_analizar_[a-z_]+$/;
+export const isHubReadTool = (name, description = '') => HUB_READ.test(String(name)) || (HUB_ANALYSIS.test(String(name)) && /\bsolo lectura\b/i.test(String(description)));
+
+/**
+ * ¿Es una herramienta de diseño del hub que escribe en el diseño (set_*, crear_proyecto, nueva_version, importar_*, asignar_cliente,
+ * vincular_cliente…)? Solo guardan diseños en el hub y no tocan tenants: no son críticas (se pueden recordar como «siempre»).
+ * Borrar elementos (_eliminar_items) no entra: borrar sigue siendo crítico.
+ */
+const HUB_DESIGN_WRITE = new RegExp(`^((${HUB_CHANNELS.join('|')})_(set_[a-z_]+|crear_proyecto|nueva_version|importar_[a-z_]+|asignar_cliente|enlace_info_cliente|proponer_[a-z_]+|aplicar_[a-z_]+|generar_[a-z_]+|construir_[a-z_]+|simular_[a-z_]+|analizar_[a-z_]+|recoger_[a-z_]+|mover_a_pagina|ordenar|enlazar_diseno|traer_disenos_cliente|sustituir_equipo|exportar_drawio|comprobar_antes_de_ejecutar|verificar_ejecucion|matriz_usuarios|impacto_estado_actual|usos_grupos|sugerencias_[a-z_]+|guia_faseado)|vincular_cliente|proponer_vinculos|cargar_organizaciones_gestion)$`);
+export const isHubDesignWrite = (name) => HUB_DESIGN_WRITE.test(String(name)) && !/_eliminar_items$/.test(String(name));
 
 /**
  * El hub de diseño configurado en Teamit, o null. Si hay varios, el que se puede usar. Con `projectId`, solo los que ve ese
@@ -93,7 +105,7 @@ export function findDesignHub(db, { projectId = null } = {}) {
       prefix: server ? nativeToolName(server, '') : '',
       channels: hubChannelsOf(tools.map((t) => t.name)),
       tools: { total: tools.length, allow: tools.filter((t) => t.policy === 'allow').length, approve: tools.filter((t) => t.policy === 'approve').length, off: tools.filter((t) => t.policy === 'off').length },
-      reads_pending: tools.filter((t) => isHubReadTool(t.name) && t.policy !== 'allow' && !t.destructive).map((t) => t.name),
+      reads_pending: tools.filter((t) => isHubReadTool(t.name, t.description) && t.policy !== 'allow' && !t.destructive).map((t) => t.name),
       reason: usable ? '' : !mcpEnabled() ? 'Las integraciones están desactivadas en este servidor' : !c.enabled ? 'Está inactivo en Integraciones' : !pinned ? 'Su comando cambió desde la última revisión' : 'Todas sus herramientas están en «No usar»',
     });
   }
