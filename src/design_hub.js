@@ -8,6 +8,7 @@
 //
 // IntuneHub, SP Migrator y SP Permisos NO son el hub de diseño: actúan sobre tenants reales y nunca cuentan como diseño.
 import { getPrompt } from './prompts.js';
+import { toolAllowed } from './agent_settings.js';
 import { nativeToolName } from './mcp/native.js';
 import { assertCallable, createMcpPool, getMcp, isNative, isPinned, listMcp, mcpEnabled, mcpOf, setToolPolicy, toolsOf } from './mcp/registry.js';
 import { logEvent } from './events.js';
@@ -127,8 +128,7 @@ export function hubAllowedBy(db, hub, settings) {
   if (!hub) return { allowed: false, restricted: false, count: 0, total: 0 };
   const keys = hubKeys(db, hub);
   if (!Array.isArray(settings?.tools)) return { allowed: keys.length > 0, restricted: false, count: keys.length, total: keys.length };
-  const allow = new Set(settings.tools);
-  const n = keys.filter((k) => allow.has(k)).length;
+  const n = keys.filter((k) => { const i = k.indexOf(':'); return toolAllowed(settings, k.slice(0, i), k.slice(i + 1)); }).length;
   return { allowed: n > 0, restricted: true, count: n, total: keys.length };
 }
 

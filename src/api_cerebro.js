@@ -39,7 +39,7 @@ export function mapExtras(db) {
       instructions: a ? { agent_id: a.id, editable: a.editable, customized: a.customized, not_editable_reason: a.not_editable_reason } : null,
       skills,
       tools: usesTools ? {
-        connectors: connectors.map((c) => ({ ...c, allowed: s?.tools ? s.tools.filter((k) => k.startsWith(`${c.id}:`)).length : c.tools })),
+        connectors: connectors.map((c) => ({ ...c, allowed: s?.tools && !(Array.isArray(s.known) && !s.known.includes(c.id)) ? s.tools.filter((k) => k.startsWith(`${c.id}:`)).length : c.tools })),
         restricted: !!s?.tools, skills_tool: !!(e.agent_id && hasOnDemand(db, e.agent_id)), write_rule: e.kind === 'watch' ? 'Solo consulta' : 'Los cambios necesitan aprobación',
       } : null,
       settings: s ? { ...s, is_default: isDefault(s) } : null,

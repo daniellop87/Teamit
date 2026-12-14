@@ -6,7 +6,7 @@ import { answerItem, canAct, decideItem } from './work_cockpit.js';
 import { WorkError } from './work.js';
 import { getPrompt } from './prompts.js';
 import { availableConnectors } from './connectors.js';
-import { getSettings, restrictMcp } from './agent_settings.js';
+import { getSettings, restrictMcp, toolAllowed } from './agent_settings.js';
 import { nativeMcp, nativePromptLines } from './mcp/native.js';
 import { mcpOf, toolsOf } from './mcp/registry.js';
 import { restrictMcpToWork, workConnectorIds } from './work_connectors.js';
@@ -100,12 +100,11 @@ export function parseMentions(text, team) {
 export function agentConnectors(db, workId, agentId, projectId = null) {
   const pid = projectId ?? db.prepare('SELECT project_id FROM work_projects WHERE id = ?').get(workId)?.project_id ?? 'general';
   const s = agentId ? getSettings(db, agentId) : null;
-  const allow = Array.isArray(s?.tools) ? new Set(s.tools) : null;
   const picked = workConnectorIds(db, workId);
   const out = [];
   for (const c of availableConnectors(db, pid).filter((x) => x.type === 'mcp')) {
     if (picked && !picked.includes(c.id)) continue;
-    const tools = toolsOf(db, c.id).filter((t) => t.policy === 'allow' && (!allow || allow.has(`${c.id}:${t.name}`)));
+    const tools = toolsOf(db, c.id).filter((t) => t.policy === 'allow' && toolAllowed(s, c.id, t.name));
     if (tools.length) out.push({ id: c.id, name: c.name, slug: mcpOf(c).slug ?? '', tools: tools.map((t) => t.name) });
   }
   return out;

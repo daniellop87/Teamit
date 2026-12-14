@@ -17,6 +17,7 @@ import { AUDIT_NEEDS, setupAuditConnector } from '../src/auditoria_m365.js';
 import { PROMPTS, getPrompt } from '../src/prompts.js';
 import { refreshStaleDefaults, recordVersion } from '../src/prompt_store.js';
 import { LEGACY_DEFAULTS } from '../src/prompt_legacy.js';
+import { getSettings, restrictMcp, saveSettings } from '../src/agent_settings.js';
 import { MAX_REPLIES, MAX_RESPONDERS, agentConnectors, chatTeam, isDeflection, postMessage, routeMessage, settled, taskOf } from '../src/work_chat.js';
 
 process.env.TEAMIT_REQUIRE_AUDIT = '0';
@@ -186,4 +187,25 @@ test('piezas: «no es lo mío», relevo y tarea', () => {
   assert.equal(isDeflection('He revisado las 12 políticas: 3 no exigen MFA a los administradores.'), false);
   assert.deepEqual(taskOf('Vale.\nTAREA: Revisar X — mirar Y').task, { title: 'Revisar X', description: 'mirar Y' });
   assert.equal(taskOf('Sin tarea').task, null);
+});
+
+test('lista de herramientas guardada en Cerebro: solo manda sobre los conectores que conocía; los que llegan después entran', async () => {
+  const has = (agentId) => agentConnectors(db, null, agentId, 'general').some((c) => c.id === audit.id);
+  const hasMcp = (agentId) => restrictMcp({ servers: [{ id: audit.id, slug: 'a', tools: [{ name: READS[0] }] }], index: new Map([[`mcp__a__${READS[0]}`, { connector_id: audit.id, tool: READS[0] }]]), allowedTools: [`mcp__a__${READS[0]}`], config: '{"mcpServers":{"a":{}}}' }, getSettings(db, agentId)).allowedTools.length > 0;
+  // Guardada antes de que existiera el conector (con los conectores que conocía): el conector nuevo llega con su política.
+  recordVersion(db, 'settings.soporte-n1', JSON.stringify({ model: 'default', effort: 'default', tools: [], known: ['conector-viejo'], max_usd: null }), { author: 'test' });
+  assert.ok(has('soporte-n1'));
+  assert.ok(hasMcp('soporte-n1'));
+  // Listas de antes de este cambio (sin «known»): cuenta la fecha; lo creado después de guardarla entra.
+  const vid = recordVersion(db, 'settings.soporte-n2', JSON.stringify({ model: 'default', effort: 'default', tools: [], max_usd: null }), { author: 'test' });
+  db.prepare('UPDATE prompt_versions SET created_at = 1 WHERE id = ?').run(vid);
+  assert.ok(has('soporte-n2'));
+  // Guardada con el conector ya disponible y sin marcar ninguna de sus herramientas: exclusión explícita, se respeta.
+  saveSettings(db, 'docs', { tools: [] }, { author: 'test' });
+  assert.ok(getSettings(db, 'docs').known.includes(audit.id));
+  assert.ok(!has('docs'));
+  assert.ok(!hasMcp('docs'));
+  // Y si marca una, solo esa.
+  saveSettings(db, 'docs', { tools: [`${audit.id}:${READS[1]}`] }, { author: 'test' });
+  assert.deepEqual(agentConnectors(db, null, 'docs', 'general').find((c) => c.id === audit.id).tools, [READS[1]]);
 });
