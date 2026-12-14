@@ -444,7 +444,7 @@ test('Bandeja: cada petición ofrece las respuestas y una regla usada no genera 
   await runAndWait(mia, t);
   const [c] = pending(t);
   const item = (await mia.call('GET', '/api/inbox')).data.items.find((i) => i.key === `change:${c.id}`);
-  assert.deepEqual(item.actions.map((a) => a.id), ['apply', 'always', 'redirect', 'dismiss', 'never']);
+  assert.deepEqual(item.actions.map((a) => a.id), ['apply', 'always', 'howto', 'redirect', 'dismiss', 'never']);
   const always = item.actions.find((a) => a.id === 'always');
   assert.equal(always.path, '/api/permisos/responder');
   assert.deepEqual(always.choices.map((x) => x.body.expiry), ['forever', '30d']);
