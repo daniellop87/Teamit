@@ -350,7 +350,12 @@ function planOf(db, item, b, t, ctx) {
       if (found) {
         plan = { type: 'batch', ...gestionStep(found, item, b) };
         say = `Voy a ${found.label.charAt(0).toLowerCase()}${found.label.slice(1)} en la incidencia #${plan.ref}`;
-      } else { plan = { type: 'act' }; say = `Lo sigo yo: ${clip(b.action || 'te aviso si cambia', 1000)}`; }
+      } else {
+        // Sin cambio posible en Gestión (falta la incidencia o la persona): lo sigue él, y así se enseña (no como «Cambio en Gestión»).
+        t = { ...t, triage: 'act' };
+        plan = { type: 'act' };
+        say = `Lo sigo yo: ${clip(b.action || 'te aviso si cambia', 1000)}`;
+      }
       break;
     }
     case 'decide': {

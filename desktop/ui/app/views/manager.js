@@ -8,6 +8,9 @@ TM.view('manager', {
     let tab = ['vigilo', 'aprendido', 'hecho'].includes(param) ? param : 'haria';
     let logKind = '';
     const reload = () => paint();
+    // Lo marcado y los grupos abiertos o plegados se mantienen al volver a pintar.
+    const marked = new Set();
+    const open = {};
     const MODES = [['act', 'Actúa y me informa'], ['summary', 'Solo resumen'], ['ask', 'Pregúntame'], ['off', 'Apagado']];
 
     async function haria() {
@@ -15,7 +18,7 @@ TM.view('manager', {
       return [
         briefing && briefing.offers.length ? ui.card({ body: h('div', null, briefing.offers.map((r) => M.offerLine(r, reload))) }) : null,
         proposals.length
-          ? h('div', { class: 'mg-parte flat' }, h('div', { class: 'muted mg-intro' }, briefing ? briefing.intro : ''), M.proposals(proposals, { reload, limit: 30 }))
+          ? h('div', { class: 'mg-parte flat' }, h('div', { class: 'muted mg-intro' }, briefing ? briefing.intro : ''), M.proposals(proposals, { reload, limit: 50, marked, open }))
           : ui.card({ body: ui.empty('Nada pendiente', 'Cuando llegue un aviso, aquí verás lo que haría con él antes de hacerlo.', { icon: 'check' }) }),
       ];
     }
@@ -109,12 +112,13 @@ TM.view('manager', {
         paint();
       });
       const head = ui.head('IT Manager', 'Revisa por ti, te dice lo que haría y aprende de tus respuestas. Solo te interrumpe lo crítico.');
-      root.replaceChildren(head, tabs, ui.loading());
+      const page = (...kids) => root.replaceChildren(h('div', { class: 'mg-page' }, head, tabs, ...kids));
+      page(ui.loading());
       try {
         const body = await ({ haria, hecho, vigilo, aprendido })[tab]();
-        root.replaceChildren(head, tabs, ...body.filter(Boolean));
+        page(...body.filter(Boolean));
       } catch (e) {
-        root.replaceChildren(head, tabs, ui.notice(e.message, 'bad', { icon: 'plug' }));
+        page(ui.notice(e.message, 'bad', { icon: 'plug' }));
       }
     }
     await paint();
