@@ -1,4 +1,5 @@
 import { itemInterrupts, listItems } from './watch.js';
+import { cleanupInbox } from './inbox_cleanup.js';
 import { avisoSettings, needsApproval, noiseOffer, publicSettings } from './avisos_scope.js';
 import { groupByPerson, pendingDigest, personOf } from './team_digest.js';
 import { handPlan } from './avisos_hand.js';
@@ -100,6 +101,30 @@ export function avisoAction(i, x, { primary = false } = {}) {
   return { ...base, method: 'POST', path: actPath, body: { key: x.key }, ...(x.type === 'agente' ? { agents: x.params.agents ?? [] } : {}) };
 }
 
+/**
+ * Junta en un solo elemento las preguntas y decisiones de un mismo proyecto de trabajo (dos o más): «Agora necesita 3 cosas de
+ * ti», con cada una en la lista y «Abrir el proyecto» (allí se contestan, en «Depende de ti»). Cambia items en el sitio.
+ */
+export function groupByWork(db, items) {
+  const by = new Map();
+  for (const it of items) if (it.kind === 'question' && it.work_id) by.set(it.work_id, [...(by.get(it.work_id) ?? []), it]);
+  for (const [workId, list] of by) {
+    if (list.length < 2) continue;
+    const name = db.prepare('SELECT name FROM work_projects WHERE id = ?').get(workId)?.name ?? 'El proyecto';
+    const first = list.reduce((a, b) => (a.created_at <= b.created_at ? a : b));
+    const keys = new Set(list.map((x) => x.key));
+    for (let i = items.length - 1; i >= 0; i -= 1) if (keys.has(items[i].key)) items.splice(i, 1);
+    items.push({
+      key: `work:${workId}:${list.map((x) => x.id).sort().join(',').slice(0, 200)}`, kind: 'question', id: workId, severity: 'normal', who: first.who,
+      title: `${name} necesita ${list.length} cosas de ti`, ask: 'Contéstalas juntas en el proyecto', context: name,
+      body: list.map((x) => `- ${clip(x.title, 160)}`).join('\n'), options: [], grouped: list.map((x) => ({ key: x.key, id: x.id, title: x.title, link: x.link })),
+      project_id: first.project_id, work_id: workId, created_at: Math.max(...list.map((x) => x.created_at)), link: `#/proyecto/${workId}`,
+      actions: [act('open', 'Abrir el proyecto', 'GO', `#/proyecto/${workId}`, { primary: true })],
+    });
+  }
+  return items;
+}
+
 export function buildInbox(db, user, access, now = Date.now(), { vault = null, hand = false } = {}) {
   const uid = user.id ?? db.prepare('SELECT id FROM users WHERE username = ?').get(user.username)?.id ?? null;
   const settings = avisoSettings(db, { id: uid });
@@ -121,14 +146,14 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
   {
     const s = scope('t.project_id');
     const rows = db.prepare(
-      `SELECT m.*, t.title AS ticket_title, t.project_id FROM messages m JOIN tickets t ON t.id = m.ticket_id
+      `SELECT m.*, t.title AS ticket_title, t.project_id, t.work_id FROM messages m JOIN tickets t ON t.id = m.ticket_id
        WHERE m.kind = 'pregunta' AND m.status = 'pending' AND ${s.clause} ORDER BY m.created_at DESC LIMIT 50`,
     ).all(...s.args);
     for (const m of rows) {
       items.push({
         key: `question:${m.id}`, kind: 'question', id: m.id, severity: 'normal', who: who(m.from_agent),
         title: clip(m.body, 400), body: '', ask: '', context: m.ticket_title, options: json(m.options, []),
-        project_id: m.project_id, ticket_id: m.ticket_id, created_at: m.created_at, link: `#/tickets/${m.ticket_id}`,
+        project_id: m.project_id, ticket_id: m.ticket_id, work_id: m.work_id ?? null, created_at: m.created_at, link: `#/tickets/${m.ticket_id}`,
         actions: [act('answer', 'Responder', 'POST', `/api/questions/${m.id}/answer`, { primary: true, reply: true }), howtoAct('question', m.id)],
       });
     }
@@ -147,7 +172,7 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
       items.push({
         key: `workdecision:${n.id}`, kind: 'question', id: n.id, severity: 'normal', who: n.agent_id ? who(n.agent_id) : who('it-manager'),
         title: clip(n.title, 400), body: '', ask: 'Hay que decidir en el proyecto', context: n.work_name, options: [],
-        project_id: n.project_id, ticket_id: n.ticket_id, created_at: n.created_at, link: `#/proyecto/${n.work_id}`,
+        project_id: n.project_id, ticket_id: n.ticket_id, work_id: n.work_id, created_at: n.created_at, link: `#/proyecto/${n.work_id}`,
         actions: [act('open', 'Decidir', 'GO', `#/proyecto/${n.work_id}`, { primary: true })],
       });
     }
@@ -357,6 +382,8 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
     });
   }
 
+  // Lo que un mismo proyecto de trabajo necesita de ti, junto: «Agora necesita 3 cosas de ti» (se contesta en su panel).
+  groupByWork(db, items);
   // Lo que no es un aviso de una vigilancia (preguntas, aprobaciones, recordatorios…) es tuyo.
   for (const it of items) { if (!it.scope) it.scope = 'mine'; if (!it.belongs_to) it.belongs_to = 'Tú'; }
   const order = (a, b) => RANK[a.severity] - RANK[b.severity] || KIND_RANK[a.kind] - KIND_RANK[b.kind]
@@ -401,6 +428,13 @@ export async function inboxApi({ db, req, res, url = null, user, parts, h, acces
   const [resource, id, sub] = parts;
   if (resource === 'inbox' && !id && req.method === 'GET') {
     h.send(res, 200, buildInbox(db, user, access, Date.now(), { vault, hand: url?.searchParams?.get('hand') === '1' }));
+    return true;
+  }
+  // «Revisar y limpiar»: junta repetidos, devuelve al equipo lo que es de otra persona y cierra lo que ya no tiene sentido. Nunca
+  // aprueba nada. ?dry=1 enseña lo que haría sin tocar nada.
+  if (resource === 'inbox' && id === 'cleanup' && req.method === 'POST') {
+    const dry = url?.searchParams?.get('dry') === '1';
+    h.send(res, 200, cleanupInbox(db, user, { dry, admin: !!access?.admin, by: 'Revisar y limpiar' }));
     return true;
   }
   if (resource === 'questions' && id && sub === 'answer' && req.method === 'POST') {

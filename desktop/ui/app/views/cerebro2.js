@@ -40,7 +40,9 @@
     const model = ui.select(d.models.map((m) => [m, MODEL[m]]), s.model);
     const effort = ui.select(d.efforts.map((m) => [m, EFFORT[m]]), s.effort);
     const max = ui.input({ type: 'number', value: s.max_usd ?? '', placeholder: 'Global: ' + d.cap_usd + ' USD', step: '0.05', min: '0.01', max: String(d.cap_usd) });
-    const chosen = new Set(s.tools || d.available_tools.map((t) => t.key));
+    // Las herramientas de conectores llegados después de guardar la lista entran (salen marcadas): la lista solo manda sobre los que conocía.
+    const known = s.tools && Array.isArray(s.known) ? new Set(s.known) : null;
+    const chosen = new Set(s.tools ? [...s.tools, ...d.available_tools.filter((t) => known && !known.has(t.connector_id)).map((t) => t.key)] : d.available_tools.map((t) => t.key));
     let restrict = !!s.tools;
     const byConn = {};
     for (const t of d.available_tools) (byConn[t.connector] ||= []).push(t);

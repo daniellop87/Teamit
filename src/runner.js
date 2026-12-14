@@ -331,6 +331,10 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
   const mcpConfig = mcp && mcp.config !== '{"mcpServers":{}}' ? mcp.config : null;
   const flags = [
     '--permission-mode', cliMode,
+    // Los agentes no heredan los ganchos personales de Claude Code de quien instaló Teamit (plugins y hooks de su cuenta).
+    // Un plugin de estilo «caveman» activado en la cuenta inyectaba en cada llamada «habla como un cavernícola» y los agentes
+    // escribían en un español roto y telegráfico («No conector auditorías M365 mío usar»).
+    '--settings', AGENT_CLI_SETTINGS,
     // Siempre en modo "stream": además del resultado, Claude Code cuenta ahí el uso del plan y qué herramientas se usaron.
     '--output-format', 'stream-json', '--verbose',
     ...(strictMcp ? ['--strict-mcp-config'] : []),
@@ -358,7 +362,7 @@ export async function claudeRuntime(prompt, agent, ctx = {}) {
     let onAbort = null;
     // Con conectores, Claude Code tiene que esperar a que arranquen antes de dar paso al modelo: por defecto los conecta en
     // segundo plano y, si uno tarda (la CMDB tarda varios segundos), el agente empieza sin sus herramientas y se inventa la respuesta.
-    const extra = { ...(ctx.env ?? {}), ...(mcp?.env ?? {}), ...(mcp ? { MCP_CONNECTION_NONBLOCKING: 'false', ...toolSearchEnv(process.env) } : {}) };
+    const extra = { ...AGENT_STYLE_ENV, ...(ctx.env ?? {}), ...(mcp?.env ?? {}), ...(mcp ? { MCP_CONNECTION_NONBLOCKING: 'false', ...toolSearchEnv(process.env) } : {}) };
     try {
       if (ctx.broker) {
         brokerDir = mkdtempSync(join(tmpdir(), 'teamit-broker-'));
@@ -434,6 +438,13 @@ claudeRuntime.preflight = (ctx) => sandboxPreflight(loadSandboxConfig(process.en
 claudeRuntime.nativeMcp = () => loadSandboxConfig(process.env).mode === 'none';
 
 const CLAUDE_MAX_BUFFER = 128 * 1024 * 1024;
+/**
+ * Ajustes que se le imponen a Claude Code en cada llamada de un agente (van por encima de los de la cuenta): sin los ganchos
+ * (hooks) personales ni de plugins. Los agentes escriben con la voz que les da Teamit, no con la de los plugins de la cuenta.
+ */
+export const AGENT_CLI_SETTINGS = JSON.stringify({ disableAllHooks: true });
+/** Por si un plugin de estilo lee su modo del entorno: apagado (los agentes escriben en un español natural y completo). */
+export const AGENT_STYLE_ENV = Object.freeze({ CAVEMAN_DEFAULT_MODE: 'off' });
 const oneLine = (t, n = 300) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 // «claude» + /login no sirve si hay una sesión caducada guardada (arranca sin ofrecer entrar): «claude auth login» siempre lleva a entrar.
 const LOGIN_HINT = 'Claude Code no tiene la sesión iniciada en este equipo o ha caducado: pulsa «Volver a conectar con Claude» en el chat o en Ajustes (o ejecuta «claude auth login» en una terminal) y vuelve a intentarlo';

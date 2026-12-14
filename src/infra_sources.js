@@ -7,6 +7,7 @@
 // Para los agentes son fuentes de CONSULTA. Lo que escriben (create_ci, update_ci, log_intervention, create_change…)
 // sigue las reglas de aprobación de siempre: si no lo tienen como herramienta directa, lo proponen y una persona aprueba.
 import { getPrompt } from './prompts.js';
+import { toolAllowed } from './agent_settings.js';
 import { nativeToolName } from './mcp/native.js';
 import { isNative, isPinned, listMcp, mcpEnabled, mcpOf, toolsOf } from './mcp/registry.js';
 import { AUDIT_LAUNCH, AUDIT_READS, TENANT_WRITES } from './mcp/audit_tools.js';
@@ -132,8 +133,7 @@ export const connectedSources = (db, opts) => Object.values(findInfraSources(db,
 export function sourceAllowedBy(db, src, settings) {
   if (!src) return false;
   if (!Array.isArray(settings?.tools)) return true;
-  const allow = new Set(settings.tools);
-  return toolsOf(db, src.id).some((t) => t.policy !== 'off' && allow.has(`${src.id}:${t.name}`));
+  return toolsOf(db, src.id).some((t) => t.policy !== 'off' && toolAllowed(settings, src.id, t.name));
 }
 
 /* ---------------------------------------------------------------- cuándo se observa */

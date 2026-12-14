@@ -68,6 +68,11 @@ export function validateSettings(db, target, input, env = process.env) {
     const unknown = i.tools.filter((k) => !known.has(k));
     if (unknown.length) throw new PromptError(`No existe${unknown.length > 1 ? 'n' : ''} (o está${unknown.length > 1 ? 'n' : ''} en «No usar»): ${unknown.slice(0, 5).join(', ')}`);
     out.tools = [...new Set(i.tools)].sort();
+    // Los conectores que se podían elegir al guardar: la lista solo manda sobre esos. Los que lleguen después entran con su
+    // política de siempre (si no, un conector compartido nuevo, como el de auditorías, no llegaba nunca a este agente).
+    out.known = Array.isArray(i.known) && i.known.every((k) => typeof k === 'string')
+      ? [...new Set(i.known)].sort()
+      : [...new Set(availableTools(db).map((x) => x.connector_id))].sort();
   }
   if (i.max_usd != null && i.max_usd !== '') {
     const n = Number(i.max_usd);
@@ -80,20 +85,30 @@ export function validateSettings(db, target, input, env = process.env) {
 }
 
 /** Los ajustes vigentes de un destino ({ ...ajustes, version }), o los de por defecto. Nunca lanza. */
+/**
+ * Los conectores sobre los que manda una lista guardada: los que guardó con ella o, en listas de antes de guardarlos, los que
+ * ya existían cuando se guardó (los creados después no los pudo excluir nadie).
+ */
+function knownAt(db, doc, row) {
+  if (Array.isArray(doc.known)) return doc.known;
+  const at = Number(row?.created_at ?? db.prepare('SELECT created_at FROM prompt_versions WHERE id = ?').get(row?.id)?.created_at ?? 0);
+  try { return db.prepare('SELECT id FROM connectors WHERE created_at <= ?').all(at).map((c) => c.id); } catch { return []; }
+}
+
 export function getSettings(db, target) {
   try {
-    const row = db.prepare('SELECT id, text FROM prompt_versions WHERE prompt_id = ? AND active = 1 ORDER BY created_at DESC LIMIT 1').get(pid(target));
+    const row = db.prepare('SELECT id, text, created_at FROM prompt_versions WHERE prompt_id = ? AND active = 1 ORDER BY created_at DESC LIMIT 1').get(pid(target));
     if (!row) return { ...DEFAULT_SETTINGS, version: null };
     const j = JSON.parse(row.text);
     return {
       model: SETTING_MODELS.includes(j.model) ? j.model : 'default', effort: SETTING_EFFORTS.includes(j.effort) ? j.effort : 'default',
-      tools: Array.isArray(j.tools) ? j.tools : null, max_usd: Number.isFinite(j.max_usd) && j.max_usd > 0 ? j.max_usd : null, version: row.id,
+      tools: Array.isArray(j.tools) ? j.tools : null, known: Array.isArray(j.tools) ? knownAt(db, j, row) : null, max_usd: Number.isFinite(j.max_usd) && j.max_usd > 0 ? j.max_usd : null, version: row.id,
     };
   } catch { return { ...DEFAULT_SETTINGS, version: null }; }
 }
 
 export const isDefault = (s) => !s || (s.model === 'default' && s.effort === 'default' && s.tools == null && s.max_usd == null);
-const pick = (s) => ({ model: s.model, effort: s.effort, tools: s.tools, max_usd: s.max_usd });
+const pick = (s) => ({ model: s.model, effort: s.effort, tools: s.tools, max_usd: s.max_usd, ...(s.tools ? { known: s.known ?? null } : {}) });
 const describe = (s) => [`modelo: ${s.model}`, `esfuerzo: ${s.effort}`, `herramientas: ${s.tools == null ? 'todas' : `${s.tools.length} elegidas`}`, `tope por tarea: ${s.max_usd == null ? 'el global' : `${s.max_usd} USD`}`].join('\n');
 
 export function settingsDetail(db, target, env = process.env) {
@@ -124,6 +139,7 @@ export function restoreSettings(db, target, who, { versionId = null, env = proce
   if (versionId) {
     const v = versionById(db, pid(t.id), versionId);
     try { doc = JSON.parse(v.text); } catch { throw new PromptError('Esa versión no se puede leer', 409); }
+    if (Array.isArray(doc.tools) && !Array.isArray(doc.known)) doc.known = knownAt(db, doc, v);
     note = `Restaurada la versión del ${new Date(v.created_at).toLocaleString('es-ES')} (${v.author})`;
   }
   return saveSettings(db, t.id, doc, who, { note, env });
@@ -170,13 +186,20 @@ export function callOptions(s, { model = null, maxUsd, env = process.env } = {})
  * Conectores nativos con la lista de herramientas permitidas encima. Solo QUITA: lo que no está en la lista deja de
  * estar permitido y de verse; lo que no es de un conector (habilidades, navegador) no se toca. Sin lista, el mismo objeto.
  */
+/** ¿La lista de Cerebro deja usar esta herramienta? Sin lista, sí; con lista, si está o si su conector llegó después. */
+export const toolAllowed = (s, connectorId, tool) => !Array.isArray(s?.tools) || !governed(s)(connectorId) || s.tools.includes(`${connectorId}:${tool}`);
+
+/** ¿La lista manda sobre este conector? Solo sobre los que se conocían al guardarla (sin ese dato, sobre todos). */
+const governed = (s) => { const k = Array.isArray(s?.known) ? new Set(s.known) : null; return (id) => !k || k.has(id); };
+
 export function restrictMcp(mcp, s) {
   if (!mcp || !Array.isArray(s?.tools)) return mcp;
   const allow = new Set(s.tools);
+  const governs = governed(s);
   const isConnector = (v) => v && v.connector_id && !String(v.connector_id).startsWith('teamit-') && v.connector_id !== 'navegador';
-  const keep = (full) => { const v = mcp.index.get(full); return !isConnector(v) || allow.has(`${v.connector_id}:${v.tool}`); };
+  const keep = (full) => { const v = mcp.index.get(full); return !isConnector(v) || !governs(v.connector_id) || allow.has(`${v.connector_id}:${v.tool}`); };
   const servers = mcp.servers
-    .map((srv) => ({ ...srv, tools: srv.tools.filter((t) => allow.has(`${srv.id}:${t.name}`)) }))
+    .map((srv) => ({ ...srv, tools: governs(srv.id) ? srv.tools.filter((t) => allow.has(`${srv.id}:${t.name}`)) : srv.tools }))
     .filter((srv) => srv.tools.length);
   const config = JSON.parse(mcp.config);
   for (const srv of mcp.servers) if (!srv.account && !servers.some((x) => x.id === srv.id) && srv.slug) delete config.mcpServers[srv.slug];
@@ -196,7 +219,8 @@ export function restrictMcp(mcp, s) {
 export function restrictCatalog(catalog, s) {
   if (!Array.isArray(s?.tools)) return catalog;
   const allow = new Set(s.tools);
-  return catalog.map((c) => ({ ...c, tools: c.tools.filter((t) => t.policy !== 'allow' || allow.has(`${c.id}:${t.name}`)) })).filter((c) => c.tools.length);
+  const governs = governed(s);
+  return catalog.map((c) => ({ ...c, tools: c.tools.filter((t) => t.policy !== 'allow' || !governs(c.id) || allow.has(`${c.id}:${t.name}`)) })).filter((c) => c.tools.length);
 }
 
 /* ---------------------------------------------------------------- «Mejorar con Claude» */

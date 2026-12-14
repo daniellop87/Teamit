@@ -163,6 +163,8 @@ out({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringif
   assert.equal(first[first.indexOf('--max-budget-usd') + 1], '1.0000');
   assert.equal(first[first.indexOf('--tools') + 1], '', 'un agente que solo conversa no carga las herramientas internas de Claude Code');
   assert.ok(first.includes('--strict-mcp-config'), 'ni los conectores de la cuenta, si no va a usarlos');
+  // Ni los ganchos (hooks) de los plugins de la cuenta: uno de estilo «caveman» hacía escribir a los agentes en español roto.
+  assert.deepEqual(JSON.parse(first[first.indexOf('--settings') + 1]), { disableAllHooks: true });
   assert.equal(first[first.indexOf('--permission-mode') + 1], 'default');
   assert.equal(first[first.indexOf('--output-format') + 1], 'stream-json');
 

@@ -3,6 +3,8 @@ import { dirname, join } from 'node:path';
 import { openDb, migrate } from './db.js';
 import { seedDefaultTeam } from './seed.js';
 import { backfillWork, recomputeWorkProgress } from './work.js';
+import { refreshStaleDefaults } from './prompt_store.js';
+import { cleanupOnUpgrade } from './inbox_cleanup.js';
 import { canAct, getRuntime, recoverOrphans, startHeartbeat, startWatchdog } from './runner.js';
 import { repairStuckWork } from './rollup.js';
 import { startTickets } from './dispatch.js';
@@ -48,6 +50,10 @@ const db = openDb(dbPath);
 migrate(db);
 // Una vez: los encargos de equipo que ya había en el chat pasan a tener su proyecto de trabajo (Proyecto).
 try { backfillWork(db); } catch (err) { console.error('No se pudieron preparar los proyectos de trabajo:', err.message); }
+// Bloques de «Cerebro» guardados tal cual el texto de fábrica anterior: vuelve a regir el de fábrica nuevo (lo editado se respeta).
+try { const fresh = refreshStaleDefaults(db); if (fresh.length) console.log(`Cerebro: textos de fábrica puestos al día: ${fresh.join(', ')}.`); } catch (err) { console.warn(`Cerebro: ${err.message}`); }
+// Una vez al actualizar: la Bandeja sin repetidos ni avisos de otras personas (se puede deshacer en «Retirados»).
+try { const done = cleanupOnUpgrade(db); if (done) console.log(`Bandeja revisada al actualizar: ${JSON.stringify(done)}`); } catch (err) { console.warn(`Bandeja: ${err.message}`); }
 const created = seedDefaultTeam(db);
 if (created) console.log(`Equipo IT creado: ${created} agentes.`);
 

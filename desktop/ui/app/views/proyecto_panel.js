@@ -482,13 +482,17 @@
       const parent = m.reply_to && !priv ? byId.get(m.reply_to) : null;
       const inner = [];
       inner.push(h('div', { class: 'wp-mhead' }, mine ? h('span', { class: 'wk-person sm' }, icon('person', 13)) : ui.avatar(ag.id, 'sm'), h('b', null, mine ? m.author : ag.name), h('span', { class: 'muted small', title: T().datetime(m.at) }, T().ago(m.at)),
-        m.meta && m.meta.mode === 'complemento' ? h('span', { class: 'muted small' }, 'complementa') : null));
+        m.meta && m.meta.mode === 'complemento' ? h('span', { class: 'muted small' }, 'añade') : null,
+        m.meta && m.meta.mode === 'relevo' ? h('span', { class: 'muted small' }, 'recoge el relevo' + (m.meta.from && T().agent(m.meta.from) ? ' de ' + T().agent(m.meta.from).name.split(/\s+/)[0] : '')) : null,
+        m.meta && m.meta.mode === 'riesgo' ? h('span', { class: 'muted small' }, 'avisa de un riesgo') : null));
       if (parent && !compact) inner.push(h('div', { class: 'wp-quote ellipsis' }, icon('back', 11), (parent.author_kind === 'user' ? parent.author : ((T().agent(parent.author) || {}).name || parent.author)) + ': ' + clip(parent.body || '…', 90)));
       if (m.status === 'working') inner.push(h('div', { class: 'wp-typing' }, h('span', { class: 'spinner team-spin' }), ag.name + ' está escribiendo…'));
       else if (m.status === 'error' && m.meta && m.meta.kind === 'auth_expired' && T().claudeAuth) inner.push(T().claudeAuth.card({ canFix: T().isAdmin(), compact: true, onRetry: () => { S.load(); }, onBack: () => {} }));
       else if (m.status === 'error') inner.push(h('div', { class: 'wp-bubble muted' }, m.body));
       else inner.push(h('div', { class: 'wp-bubble selectable' }, mentionChips(m.body, S.team)));
       if (m.cites && m.cites.length) inner.push(h('div', { class: 'row wrap small', style: 'gap:6px' }, m.cites.map((x) => h('button', { class: 'wp-cite', type: 'button', title: 'Fuente', onclick: () => (x.kind === 'task' ? c.openTask(x.id) : c.setTab('panel')) }, icon(x.kind === 'task' ? 'board' : 'bulb', 12), 'Fuente: ' + x.title))));
+      // La tarea que el agente se ha quedado desde la conversación: se ve que el trabajo está en marcha.
+      if (m.meta && m.meta.task) inner.push(h('div', { class: 'row wrap small', style: 'gap:6px' }, h('button', { class: 'wp-cite', type: 'button', title: 'Abrir la tarea', onclick: () => c.openTask(m.meta.task.id) }, icon('board', 12), (m.meta.task.queued ? 'En marcha: ' : 'Tarea creada: ') + m.meta.task.title)));
       if (m.meta && m.meta.recorded) inner.push(h('div', { class: 'small wp-rec' }, icon('check', 12), m.meta.recorded.kind === 'decision' ? 'Guardado como decisión: ' + m.meta.recorded.choice : 'Guardado como aporte para los agentes' + (priv ? ' (sin el texto de esta conversación)' : '')));
       // «Esto lo sabe X»: preguntárselo en el equipo o abrir un privado con X.
       if (m.meta && m.meta.suggest && !compact) {
@@ -523,7 +527,7 @@
       for (const [id, e] of nodes) if (!keep.has(id)) { e.node.remove(); nodes.delete(id); }
       if (!msgs.length) {
         if (!empty) empty = h('div', { class: 'wp-empty muted' }, ui.empty(priv ? 'Conversación privada con ' + agentName : 'Todavía no hay conversación',
-          priv ? 'Pregúntale lo que quieras sobre el proyecto: tiene todo su contexto. Solo lo ves tú.' : 'Escribe al equipo o a un agente con @. Contesta quien tenga algo que aportar.', { icon: priv ? 'lock' : 'chat' }));
+          priv ? 'Pregúntale lo que quieras sobre el proyecto: tiene todo su contexto. Solo lo ves tú.' : 'Escribe al equipo o a un agente con @. Contesta quien mejor encaje y se pone con ello.', { icon: priv ? 'lock' : 'chat' }));
         if (!empty.isConnected) list.append(empty);
       } else if (empty && empty.isConnected) empty.remove();
       if (restoring && list.isConnected && !S.sent) place();
@@ -581,7 +585,7 @@
     const paintTeam = () => team.replaceChildren(...(priv
       ? [icon('lock', 12), h('span', null, 'Solo lo ves tú: ni el resto del equipo, ni los demás agentes, ni un administrador. Solo contesta ' + agentName + ', con todo el contexto del proyecto.')]
       : [h('span', null, 'Equipo:'), ...S.team.map((a) => h('span', { class: 'wp-tm', title: a.title || '' }, ui.avatar(a.id, 'xs'), a.name.split(/\s+/)[0]))]));
-    const foot = priv ? 'Lo que aportes o decidas aquí queda en el proyecto como aporte, sin el texto de la conversación.' : 'Sin @ contestan los que tengan algo que aportar (3 como máximo).';
+    const foot = priv ? 'Lo que aportes o decidas aquí queda en el proyecto como aporte, sin el texto de la conversación.' : 'Sin @ contesta quien mejor encaja (y otro solo si añade algo importante). Con @ contesta solo a quien nombras.';
     const wrap = h('div', { class: 'wp-chat' + (compact ? ' compact' : '') + (priv ? ' priv' : '') }, compact ? null : team, h('div', { class: 'wp-msgbox' }, list, pill),
       h('div', { class: 'wp-composer' }, reply, h('div', { class: 'wp-inputwrap' }, ta, pop), h('div', { class: 'row', style: 'gap:8px' }, h('span', { class: 'muted small grow' }, foot), sendBtn)));
     const view = () => {

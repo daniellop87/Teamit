@@ -1,4 +1,5 @@
 import { aiPaused } from './claude_auth.js';
+import { SEV, correctOwner, findSameOpen, selfNames } from './avisos_same.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { RunError } from './errors.js';
 import { callAgent } from './agentcall.js';
@@ -135,6 +136,10 @@ const hasOwner = (b) => !!b && (typeof b.owner === 'string' || typeof b.mine ===
 
 /** Cómo aparece la persona en sus sistemas, según los avisos suyos que ya quedaron marcados como suyos. */
 export function knownSelves(db, username) {
+  // Lo que se sabe seguro (su ficha de Personas, quien_soy de Gestión, Mi tiempo) manda: aprender de avisos que el modelo marcó
+  // «suyos» equivocándose metía a compañeros (Víctor, Sara…) como si fueran la persona.
+  const sure = selfNames(db, db.prepare('SELECT id, username FROM users WHERE username = ?').get(username) ?? { username });
+  if (sure.length) return sure.slice(0, 5);
   const rows = db.prepare(
     `SELECT i.brief FROM watch_items i JOIN watches w ON w.id = i.watch_id
      WHERE w.created_by = ? AND i.brief LIKE '%"mine":true%' ORDER BY i.created_at DESC LIMIT 200`,
@@ -587,9 +592,22 @@ export async function runWatch(db, runtime, vault, watchId, { env = process.env 
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (watch_id, source_key) DO NOTHING`,
     );
     const selves = knownSelves(db, watch.created_by);
+    const ownerRow = db.prepare('SELECT id, username FROM users WHERE username = ?').get(watch.created_by) ?? { username: watch.created_by };
+    const me = selfNames(db, ownerRow);
+    const exists = db.prepare('SELECT 1 AS x FROM watch_items WHERE watch_id = ? AND source_key = ?');
+    const refresh = db.prepare('UPDATE watch_items SET severity = ?, title = ?, summary = ?, research = ?, proposal = ?, tickets = ?, brief = ?, run_id = ? WHERE id = ?');
     for (const it of parseItems(db, redact(output))) {
       const id = randomUUID();
-      const brief = withSelf(it.brief ?? {}, selves);
+      // «Tuyo» solo si el responsable es la persona: si el modelo lo marcó suyo y es de otra persona, es del equipo.
+      const brief = correctOwner(withSelf(it.brief ?? {}, selves), me);
+      // Lo mismo que un aviso abierto (de esta u otra vigilancia): se actualiza ese en vez de crear otro.
+      const same = exists.get(watchId, it.source_key) ? null : findSameOpen(db, watch.created_by, { title: it.title, client: brief.client, ask: brief.ask }, { exceptRun: runId });
+      if (same) {
+        const sev = (SEV[it.severity] ?? 1) < (SEV[same.severity] ?? 1) ? it.severity : same.severity;
+        refresh.run(sev, it.title, it.summary, it.research, it.proposal, JSON.stringify(it.tickets), JSON.stringify(brief), runId, same.id);
+        logEvent(db, { actor: `agent:${manager.id}`, type: 'watch_item_refreshed', entity_type: 'watch_item', entity_id: same.id, project_id: watch.project_id, detail: { watch: watch.name, source_key: it.source_key } });
+        continue;
+      }
       const sc = classify(brief, watch);
       const r = insert.run(id, watchId, runId, it.source_key, it.severity, it.title, it.summary, it.research, it.proposal, JSON.stringify(it.tickets), JSON.stringify(brief), Date.now(), sc.scope, sc.why, tag);
       if (Number(r.changes) === 1) {
