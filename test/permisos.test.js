@@ -363,6 +363,8 @@ test('reglas a mano, edición de ámbito, caducidad y de «permitir» a «no», 
 });
 
 test('planes: una regla aprueba o rechaza sola, salvo los de prioridad alta', async () => {
+  await wait(() => !db.prepare("SELECT 1 AS x FROM jobs WHERE status IN ('queued', 'running')").get(), 'sin tareas en marcha');
+  for (const r of listRules(db, { admin: true })) if (r.state === 'active') await root.call('DELETE', `/api/permisos/reglas/${r.id}`);
   const mkPlan = (priority) => {
     const id = randomUUID();
     db.prepare("INSERT INTO tickets (id, title, description, status, priority, project_id, assignee_id, created_at, updated_at) VALUES (?, 'Plan', 'x', 'todo', ?, ?, 'sysadmin', 1, 1)").run(id, priority, A.id);
