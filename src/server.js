@@ -55,6 +55,8 @@ import { mcpApi } from './api_mcp.js';
 import { browserApi } from './api_browser.js';
 import { voiceApi } from './api_voice.js';
 import { openedScreen, watchApi } from './api_watch.js';
+import { managerApi } from './api_manager.js';
+import { useManagerWorker } from './manager.js';
 import { backupName, backupTo } from './backups.js';
 import { logEvent } from './events.js';
 import { cerebroApi } from './api_cerebro.js';
@@ -170,6 +172,8 @@ export function createApp({
     events.emit('event', { type: 'changed', resource: 'connectors', id: null });
   } }) : null;
   const jobs = worker ?? createWorker(db, runtime, { fetch: fetchImpl, bus: events, concurrency, vault, vms });
+  // Lo que el IT Manager encarga a un agente (src/manager.js) se pone en la misma cola.
+  useManagerWorker(jobs);
   const labTests = vault && vms ? createLabTests({ db, vault, vms, createClient: lab.createClient ?? createProxmox }) : null;
   const limiter = createLimiter({ max: 5 });
   const ipLimiter = createLimiter({ max: 30 });
@@ -379,6 +383,8 @@ export function createApp({
       if (await browserApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await voiceApi({ db, vault, req, res, url, user, parts, env: process.env, fetch: fetchImpl ?? globalThis.fetch, h: helpers })) return undefined;
       if (await watchApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access, caller: timeCaller })) return undefined;
+      // «El Manager digiere»: el parte del día, lo que haría, lo que ha hecho, lo que ha aprendido y «Qué vigilo».
+      if (await managerApi({ db, runtime, vault, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access, caller: timeCaller })) return undefined;
       if (await chatApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access, caller: timeCaller })) return undefined;
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       // Permisos recordados: reglas de «permitir siempre» / «no, nunca» y la respuesta de tres vías a cualquier petición de acceso.

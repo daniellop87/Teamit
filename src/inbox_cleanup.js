@@ -16,6 +16,7 @@ import { logEvent } from './events.js';
 import { classify, rescope } from './avisos_scope.js';
 import { retireItem } from './watch_recheck.js';
 import { SEV, correctOwner, duplicateGroups, json, keyWords, selfNames } from './avisos_same.js';
+import { retriageApply, retriagePlan } from './manager.js';
 
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t; };
 
@@ -27,7 +28,7 @@ const openItems = (db, user) => db.prepare(`SELECT i.*, w.name AS watch_name, w.
  * Revisa y limpia. Devuelve { dry, closed: [{ kind, id, title, reason }], rescoped: [{ id, title, owner }], remaining: [{ … }] }.
  * Con dry = true no cambia nada (para enseñarlo antes).
  */
-export function cleanupInbox(db, user, { dry = false, now = Date.now(), by = 'limpieza', admin = user.role === 'admin' } = {}) {
+export function cleanupInbox(db, user, { dry = false, now = Date.now(), by = 'limpieza', admin = user.role === 'admin', manager = false } = {}) {
   const closed = [];
   const rescoped = [];
   const items = openItems(db, user);
@@ -88,7 +89,14 @@ export function cleanupInbox(db, user, { dry = false, now = Date.now(), by = 'li
   const remaining = items.filter((x) => !closedIds.has(x.id) && x.scope !== 'team' && !(x.b.mine === false || x.b.owner_kind === 'other'))
     .map((x) => ({ id: x.id, title: x.title, severity: x.severity, client: x.client, due: x.b.due ?? null, ask: x.ask, watch: x.watch_name }))
     .sort((a, b) => (SEV[a.severity] ?? 1) - (SEV[b.severity] ?? 1) || String(a.due ?? '9999').localeCompare(String(b.due ?? '9999')));
-  return { dry, closed, rescoped, remaining, selves };
+  // 5. «El Manager digiere»: lo que queda sin pensar, el Manager lo piensa (qué haría con cada uno). En «Modo aprendizaje» no
+  //    ejecuta nada: todo pasa al «Parte del día» como propuesta. Con dry, solo cuenta qué haría.
+  //    Solo desde «Revisar y limpiar» (manager: true), nunca en la limpieza al actualizar: primero se ve qué haría.
+  let plan = null;
+  if (manager) {
+    try { plan = dry ? retriagePlan(db, user, { now }) : retriageApply(db, user, { now }); } catch (err) { plan = { error: err.message }; }
+  }
+  return { dry, closed, rescoped, remaining, selves, manager: plan };
 }
 
 /** Una vez al actualizar: la limpieza para cada persona con vigilancias (se apunta en app_settings para no repetirla). */
