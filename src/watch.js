@@ -1,5 +1,6 @@
 import { aiPaused } from './claude_auth.js';
 import { SEV, correctOwner, findSameOpen, selfNames } from './avisos_same.js';
+import { applyTriage, teachingLines } from './manager.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { RunError } from './errors.js';
 import { callAgent } from './agentcall.js';
@@ -377,9 +378,10 @@ export function itemInterrupts(i, level) {
 // cuenta como pendiente hasta que vuelve.
 export function countNew(db, user, now = Date.now()) {
   const level = avisoSettings(db, user).level;
-  return db.prepare(`SELECT i.id, i.title, i.brief, i.scope, w.name AS watch_name, w.kind AS watch_kind, w.interrupts AS watch_interrupts
+  // Lo que ya pensó el Manager solo cuenta si interrumpe (lo demás va al parte del día).
+  return db.prepare(`SELECT i.id, i.title, i.brief, i.scope, i.triage, i.triage_interrupt, w.name AS watch_name, w.kind AS watch_kind, w.interrupts AS watch_interrupts
     FROM watch_items i JOIN watches w ON w.id = i.watch_id WHERE w.created_by = ? AND i.status = 'new' AND (i.snoozed_until IS NULL OR i.snoozed_until <= ?)`)
-    .all(user.username, now).filter((i) => itemInterrupts(i, level)).length;
+    .all(user.username, now).filter((i) => (i.triage ? i.triage === 'decide' && i.triage_interrupt === 1 : itemInterrupts(i, level))).length;
 }
 
 /** Recordatorios de las últimas 24 h que siguen sin decidir: la pantalla los enseña una vez (toast y notificación). */
@@ -465,6 +467,9 @@ export function buildWatchPrompt({ db, watch, native = null, known = [], now = D
     CHECK_RULE,
     ...selfLines(knownSelves(db, watch.created_by)),
     ...actionRules(db),
+    // «El Manager digiere»: lo que va a hacer, no una pregunta; y lo que la persona le ha enseñado.
+    ...promptLines(db, 'watch.review.digiere', { persona: watch.created_by }),
+    ...teachingLines(db, watch.created_by),
     ...promptLines(db, 'watch.review.fechas'),
     ...panelPromptLines('watch', db),
     ...promptLines(db, 'watch.review.lectura_rapida'),
@@ -605,6 +610,8 @@ export async function runWatch(db, runtime, vault, watchId, { env = process.env 
       if (same) {
         const sev = (SEV[it.severity] ?? 1) < (SEV[same.severity] ?? 1) ? it.severity : same.severity;
         refresh.run(sev, it.title, it.summary, it.research, it.proposal, JSON.stringify(it.tickets), JSON.stringify(brief), runId, same.id);
+        // Lo que haría con él se vuelve a pensar con lo nuevo (si ya estaba pensado).
+        try { if (db.prepare('SELECT triage FROM watch_items WHERE id = ?').get(same.id)?.triage) applyTriage(db, same.id, { force: true }); } catch { /* pensar es un extra */ }
         logEvent(db, { actor: `agent:${manager.id}`, type: 'watch_item_refreshed', entity_type: 'watch_item', entity_id: same.id, project_id: watch.project_id, detail: { watch: watch.name, source_key: it.source_key } });
         continue;
       }
@@ -613,6 +620,8 @@ export async function runWatch(db, runtime, vault, watchId, { env = process.env 
       if (Number(r.changes) === 1) {
         created += 1;
         if (it.panel) savePanel(db, { kind: 'watch', refId: id, source: 'agente', panel: it.panel, createdBy: watch.created_by });
+        // El Manager piensa qué haría con él (y, si se lo has dejado, lo hace): src/manager.js.
+        try { applyTriage(db, id); } catch (err) { console.error('Manager: no se pudo pensar el aviso', err.message); }
         logEvent(db, { actor: `agent:${manager.id}`, type: it.severity === 'urgent' ? 'watch_item_urgent' : 'watch_item_new', entity_type: 'watch_item', entity_id: id, project_id: watch.project_id, detail: { watch: watch.name } });
       }
     }

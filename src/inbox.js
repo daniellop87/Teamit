@@ -13,6 +13,7 @@ import { vaultInboxItems } from './vault_view.js';
 import { reminderInboxItems } from './reminders.js';
 import { learnedInboxItems } from './userlearn.js';
 import { dudasInboxItems } from './aprendizaje.js';
+import { briefing, retriageOffer } from './manager.js';
 import { pendientesCount, pendientesInboxItems } from './pendientes.js';
 import { splitWho } from './watch_why.js';
 import { toolGapInboxItems, toolRequestsInboxItems } from './hub_requests.js';
@@ -247,8 +248,21 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
       });
       continue;
     }
+    // «El Manager digiere» (manager.js): lo ya pensado no es una tarjeta, va al «Parte del día». Solo lo que de verdad decides
+    // tú y puede interrumpir (lo crítico, dentro del tope del día) llega como tarjeta, diciendo qué revisó y qué propone.
+    let mgr = null;
+    if (i.triage) {
+      if (!(i.triage === 'decide' && i.triage_interrupt === 1)) {
+        if (scope === 'team') team.push({ ...tag, interrupt: false, key: `notice:${i.id}`, kind: 'notice', id: i.id, severity: 'info', who: who('it-manager'), title: i.title, ask: clip(b.ask, 300), body: clip(i.summary, 600), source: b.source || '', link: b.link || '#/avisos', created_at: i.created_at, ...glance(b, i), why: i.why, watch_name: i.watch_name, ...about(b), ...checkOf(i), actions: [] });
+        continue;
+      }
+      mgr = json(i.triage_info, {});
+    }
     // Los botones y las preguntas son dinámicos: los eligió el IT Manager del catálogo (o son los de reserva). Ver avisoAction.
-    const actions = (i.acciones ?? []).map((x, n) => avisoAction(i, x, { primary: n === 0 }));
+    let acciones = i.acciones ?? [];
+    const recKey = mgr?.plan?.key;
+    if (recKey) acciones = [...acciones.filter((x) => x.key === recKey), ...acciones.filter((x) => x.key !== recKey)];
+    const actions = acciones.map((x, n) => avisoAction(i, x, { primary: n === 0 }));
     const questions = (i.preguntas ?? []).map((q) => ({ text: q.text, answers: q.answers.map((r) => ({ label: r.label, action: avisoAction(i, { ...r.action, key: r.key }) })) }));
     sink.push({ ...tag,
       key: `notice:${i.id}`, kind: 'notice', id: i.id, severity: i.severity === 'urgent' ? 'urgent' : i.severity === 'info' ? 'info' : 'normal',
@@ -258,6 +272,7 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
       // Por qué te aviso: la misma frase en todas las pantallas (watch_why.js).
       why: i.why, watch_name: i.watch_name, ...about(b), ...checkOf(i),
       actions, questions, actions_from: i.origen,
+      ...(mgr ? { interrupt: true, decide: mgr.line || mgr.say || '', manager: { say: mgr.say, why: mgr.why, seen: mgr.seen, critical: !!mgr.critical, situation: mgr.situation } } : {}),
     });
   }
 
@@ -382,6 +397,10 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
     });
   }
 
+  // El «Parte del día» del IT Manager: un solo elemento con lo que haría (o hizo), aparte de la lista (bandeja_a lo pinta arriba).
+  let parte = null;
+  try { parte = briefing(db, user, { now }); if (parte && !parte.proposals.length && !parte.done.length && !parte.offers.length) parte = null; } catch { parte = null; }
+
   // Lo que un mismo proyecto de trabajo necesita de ti, junto: «Agora necesita 3 cosas de ti» (se contesta en su panel).
   groupByWork(db, items);
   // Lo que no es un aviso de una vigilancia (preguntas, aprobaciones, recordatorios…) es tuyo.
@@ -401,12 +420,14 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
 
   // Solo cuenta lo que te interrumpe: lo del equipo y lo silenciado no; el resumen del equipo, sí (sin subir).
   const loud = items.filter((i) => !i.quiet);
-  const waiting = loud.filter((i) => i.severity !== 'info').length + (digest ? 1 : 0);
+  const waiting = loud.filter((i) => i.severity !== 'info').length + (digest ? 1 : 0) + (parte ? 1 : 0);
   return {
     items,
     running,
     team: { total: team.length, people: groupByPerson(team, { personKey: (i) => i.belongs_to }) },
     settings: publicSettings(settings),
+    briefing: parte,
+    retriage: retriageOffer(db, user),
     offer: noiseOffer(db, user, now),
     ...(handInfo ? { hand: handInfo } : {}),
     counts: {

@@ -121,6 +121,36 @@ def('watch.brief.formato', 'Vigilancias', 'Resumir avisos antiguos: formato',
   'Entrega solo un bloque ```resumenes con un array JSON: [{"id": "...", "who": "...", "ask": "...", "action": "...", "source": "...", "link": "...", "tldr": "...", "facts": [{"label": "...", "value": "...", "kind": "..."}], "due": "", "decide": "...", "owner": "..."}]; añade "mine" (true o false) y "owner_kind" solo si se saben, y quita "owner" si no se sabe.',
   { locked: 'formato' });
 
+/* ================================================================ El Manager digiere (src/manager.js) */
+
+def('watch.review.digiere', 'Vigilancias', 'No pasar cada pelota a la persona',
+  'Cómo plantea cada aviso: qué va a hacer el equipo, no una pregunta abierta. Teamit decide después si lo hace solo o lo propone.',
+  L('Cada aviso dice lo que VAS A HACER, no una pregunta abierta: "action" empieza por verbo («Encargar a Sysadmin el reparto de las 47 tareas», «Pedir a Victor el estado de la 15356»). Nunca «¿Lo paso a X?» ni «¿Asigno a Y?»: si lo puede hacer un agente del equipo, propón la tarea con su assignee_id.',
+    'Lo que es de otra persona (otro técnico) no es una decisión de {{persona}}: como mucho, un toque a esa persona. "decide" solo si es una decisión de fondo que únicamente puede tomar {{persona}} (seguir o cerrar un proyecto, prioridades con un cliente, credenciales); y entonces con tu recomendación.'),
+  { vars: ['persona'] });
+def('manager.ensenado.intro', 'IT Manager', 'Lo que la persona te ha enseñado',
+  'Encabezado de las reglas de «Cómo actúo yo» que se añaden a las revisiones y a los encargos de los agentes.',
+  'Cómo quiere {{persona}} que se hagan estas situaciones (te lo ha enseñado; síguelo salvo que el caso sea claramente distinto):',
+  { vars: ['persona'] });
+def('manager.tarjeta.linea', 'IT Manager', 'La frase de cada tarjeta',
+  'Lo que dice una tarjeta que llega a la persona: qué revisó el Manager y qué propone. Nunca una pregunta abierta.',
+  'He revisado {{revisado}}; propongo {{propongo}}.',
+  { vars: ['revisado', 'propongo'] });
+def('manager.encargo.intro', 'IT Manager', 'Encargo a un agente',
+  'Primera línea de la tarea que el IT Manager encarga a un agente desde un aviso.',
+  'Te lo encarga el IT Manager desde un aviso de {{persona}}. Investiga con tus herramientas y deja una propuesta clara; nada se cambia en un sistema externo sin la aprobación de una persona.',
+  { vars: ['persona'] });
+def('manager.parte.titulo', 'IT Manager', 'Título del parte',
+  'El título del «Parte del día» cuando el Manager ya actúa solo en lo que le has dejado.',
+  'Parte del día');
+def('manager.parte.titulo_aprendizaje', 'IT Manager', 'Título del parte (modo aprendizaje)',
+  'El título del «Parte del día» en «Modo aprendizaje»: no hace nada sin ti, te dice lo que haría.',
+  'Parte del día: lo que haría hoy');
+def('manager.parte.intro', 'IT Manager', 'La frase de arriba del parte',
+  'Resume el parte en una frase. {{n}} propuestas en total; {{decidir}} que son tuyas; {{gestion}} cambios en Gestión; {{encargos}} encargos a agentes.',
+  'He revisado lo pendiente: {{n}} cosas. {{encargos}} las encargaría a un agente, {{gestion}} son cambios en Gestión y {{decidir}} las decides tú.',
+  { vars: ['n', 'decidir', 'gestion', 'encargos'] });
+
 /* ================================================================ IT Manager (chat) */
 
 def('chat.intro', 'IT Manager', 'Quién es el IT Manager en el chat',
