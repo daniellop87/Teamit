@@ -43,6 +43,9 @@ TM.view('hoy', {
     if (waiting.length > 8) waitCol.append(ui.btn('Ver las ' + waiting.length, { ghost: true, onclick: () => TM.go('bandeja') }));
 
     const right = h('div', { class: 'col', style: 'gap:14px' });
+    // Administradores: si el equipo no está listo para trabajar solo, un aviso con el botón para prepararlo.
+    const prep = TM.equipoListo ? await TM.equipoListo.banner().catch(() => null) : null;
+    if (prep) right.append(prep);
     // Mi tiempo: lo de hoy, en pequeño (solo si hay algo registrado).
     // Recordatorios: lo de hoy y lo vencido, en pequeño.
     const remCard = TM.remindersToday ? await TM.remindersToday().catch(() => null) : null;

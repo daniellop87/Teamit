@@ -69,3 +69,9 @@
 
 /* avisos urgentes: borde completo y fondo apenas teñidos, sin raya lateral */
 .item-card:has(.item.sev-urgent) { border-color: rgba(255,90,74,.34); background: linear-gradient(rgba(255,90,74,.04), rgba(255,90,74,.04)), var(--s1); }
+
+/* Poner el equipo a trabajar: el informe */
+.prep-report .prep-step { padding: 8px 0; border-bottom: 1px solid var(--bd, rgba(0,0,0,.08)); }
+.prep-items { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.prep-items .prep-name { font-weight: 600; }
+.prep-items .prep-bad { color: var(--bad); }
