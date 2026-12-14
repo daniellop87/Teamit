@@ -1,7 +1,7 @@
 import { WorkError, listWork, updateWork, workDetail, workDocument } from './work.js';
 import { ConnectorsError, setWorkConnectors, workConnectorsView } from './work_connectors.js';
 import { acceptTask, answerItem, canAct, decideItem, moveTask, recordQuestionAnswer, returnTask, workCockpit } from './work_cockpit.js';
-import { listMessages, postMessage, chatTeam } from './work_chat.js';
+import { listMessages, postMessage, postPrivate, privateThreads, chatTeam } from './work_chat.js';
 import { linksText, workLinks } from './work_links.js';
 import { CHANNEL_INFO } from './design_hub.js';
 import { answerQuestion } from './messaging.js';
@@ -21,6 +21,7 @@ import { FeedbackError, agentFeedback, deleteFeedback, giveFeedback, updateFeedb
  *   GET    /api/feedback?agent_id=             lo aprendido de un agente (su ficha en Equipo). Cualquiera con sesión.
  *   POST   /api/feedback                       lo mismo fuera de un encargo (desde su ficha). Administradores.
  *   PATCH  /api/feedback/:id  · DELETE         cambiarlo u olvidarlo. Quien lo dijo o un administrador.
+ *   GET    /api/work/:id/chat?with=<agente>    la conversación del equipo o, con «with», la privada de quien pregunta con ese agente.
  *   GET    /api/work/:id/flow                  el flujo de trabajo: pasos, su estado y comprobación, propuestas y plantillas.
  *   POST   /api/work/:id/flow/template|text|reorder|launch · /flow/steps (POST, PATCH/DELETE /:step, POST /:step/confirm)
  *          /flow/proposals/:p/accept|reject      cambiar el flujo, del texto a pasos, aceptar mejoras y «Relanzar según el flujo».
@@ -53,8 +54,15 @@ export async function workApi({ db, req, res, url, user, parts, h, access, runti
       }
     }
     if (sub === 'chat') {
-      if (m === 'GET') return send(200, { messages: listMessages(db, id, { since: Number(url.searchParams.get('since') ?? 0) || 0 }), team: chatTeam(db, id), can_post: canAct(user, work) });
-      if (m === 'POST') { act(); const b = await h.readJson(req); return send(201, postMessage(ctx, work, { user, body: b.body, replyTo: b.reply_to ?? null, as: b.as ?? null, itemId: b.item_id ?? null })); }
+      // ?with=<agente>: la conversación privada de quien pregunta con ese agente (nadie más la ve, tampoco un administrador).
+      const priv = url.searchParams.get('with') || null;
+      if (m === 'GET') return send(200, { messages: listMessages(db, id, { since: Number(url.searchParams.get('since') ?? 0) || 0, user, privateWith: priv }), team: chatTeam(db, id), private: privateThreads(db, id, user), with: priv, can_post: canAct(user, work) });
+      if (m === 'POST') {
+        act();
+        const b = await h.readJson(req);
+        if (b.private_agent) return send(201, postPrivate(ctx, work, { user, agentId: String(b.private_agent), body: b.body }));
+        return send(201, postMessage(ctx, work, { user, body: b.body, replyTo: b.reply_to ?? null, as: b.as ?? null, itemId: b.item_id ?? null }));
+      }
     }
     if (sub === 'items' && sub2 && m === 'POST') {
       act();
