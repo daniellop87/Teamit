@@ -9,8 +9,9 @@
 //      cualquier agente y proyecto. Lo que toca sistemas reales o ejecuta scripts (recoger, ejecutar, importar de un panel,
 //      generar scripts) sigue preguntando, y lo crítico (borrar…) nunca se recuerda.
 //   4. CMDB: solo `log_intervention` sin preguntar. Gestión: todo lo que escribe sigue preguntando (regla de la organización).
-//   5. Integraciones de infraestructura apagadas (Zabbix, NinjaOne, UniFi, phpIPAM): se intenta listar y activar; si no
-//      se puede, se quedan apagadas y se dice por qué y cómo arreglarlo.
+//   5. Integraciones de infraestructura apagadas (Zabbix, NinjaOne, UniFi, phpIPAM y las auditorías M365): se intenta listar
+//      y activar; si no se puede (o le faltan credenciales), se quedan apagadas y se dice por qué y cómo arreglarlo.
+//      Lo que escribe en el tenant de un cliente (panel de auditorías) nunca se deja sin preguntar: ni consulta, ni regla.
 //   6. Trabajo automático encendido y el proyecto General en «actúan solos».
 //   7. Resumen: qué hace el equipo solo, qué sigue preguntando y qué está bloqueado.
 // Nunca enciende TEAMIT_ALLOW_UNSANDBOXED_ACTIONS: eso lo decide la persona (Entorno).
@@ -22,6 +23,8 @@ import {
   discoverTools, getMcp, isNative, isPinned, listMcp, mcpEnabled, mcpOf, setMcpEnabled, setToolPolicy, toolsOf,
 } from './mcp/registry.js';
 import { classifyTool, createRule, criticalReason, ruleActive, toolForClassify } from './permissions.js';
+import { isAuditSpec, isTenantWrite } from './mcp/audit_tools.js';
+import { applyAuditPolicies, missingCredentials } from './auditoria_m365.js';
 
 export const DEFAULT_AUTHOR = 'Daniel (preparar equipo)';
 export const STATUS = { done: 'hecho', already: 'ya_estaba', failed: 'no_se_pudo', plan: 'se_haria', info: 'info' };
@@ -68,7 +71,8 @@ export function hubDesignRule(name) {
 const isCmdb = (c, tools) => tools.some((t) => t.name === 'log_intervention') || /cmdb/i.test(c.name);
 const isGestion = (c) => /gesti[oó]n/i.test(c.name);
 export const INFRA_RE = /zabbix|ninja\s*one|ninjaone|ninja[\s_-]*directo|unifi|php\s*ipam/i;
-const isInfra = (c) => INFRA_RE.test(`${c.name} ${mcpOf(c).slug ?? ''}`);
+const isAudit = (c) => isAuditSpec(mcpOf(c));
+const isInfra = (c) => isAudit(c) || INFRA_RE.test(`${c.name} ${mcpOf(c).slug ?? ''}`);
 const noHint = (tools) => tools.length > 0 && !tools.some((t) => t.read_only);
 
 /* ------------------------------------------------------------------ cómo arreglar una integración que no arranca */
@@ -121,13 +125,20 @@ function stepReads(db, { dry, actor }) {
   const items = [];
   for (const c of listMcp(db).filter((x) => x.enabled)) {
     const tools = toolsOf(db, c.id);
+    if (isAudit(c)) {
+      // El panel de auditorías: sus políticas van por nombre (consultas solas; el resto, y lo que toca el tenant, con aprobación).
+      const r = applyAuditPolicies(db, c.id, { actor, dry });
+      const moved = r.changed.length;
+      items.push({ ...item(c.name, moved ? (dry ? STATUS.plan : STATUS.done) : STATUS.already, `${r.allow} consultas que usan solos; ${r.approve} con aprobación (lanzar_auditoria y lo que escribe en el tenant del cliente, siempre)${r.kept ? `; ${r.kept} en «No usar» por decisión de una persona` : ''}${moved ? `; ${moved} ${dry ? 'se ajustarían' : 'ajustadas'}` : ''}.`), counts: { moved, already: r.allow + r.approve - moved, kept: r.kept, skipped: 0, review: 0 }, tools: r.changed.map((x) => x.name).slice(0, 60) });
+      continue;
+    }
     if (!noHint(tools)) continue;
     const changedNow = new Set(Array.isArray(mcpOf(c).last_discovery?.changed) ? mcpOf(c).last_discovery.changed : []);
     let moved = 0, already = 0, kept = 0, skipped = 0, review = 0;
     const names = [];
     for (const t of tools) {
       const cls = classifyByName(t.name);
-      if (cls !== 'read' || t.destructive) { kept += 1; continue; }
+      if (cls !== 'read' || t.destructive || isTenantWrite(t.name)) { kept += 1; continue; }
       if (t.policy === 'allow') { already += 1; continue; }
       // Lo que está en «No usar» a propósito no se toca: si lo puso una persona, o si Teamit la apagó porque cambió desde
       // que se revisó (eso lo revisa una persona en Integraciones).
@@ -210,6 +221,11 @@ function stepCmdb(db, { dry, author }) {
 async function stepInfra(db, vault, { dry, discover, actor }) {
   const items = [];
   for (const c of listMcp(db).filter((x) => !x.enabled && isInfra(x))) {
+    // Sin sus credenciales no se arranca: se dice cuáles faltan y dónde se pegan.
+    if (isAudit(c) && !isNative(c)) {
+      const missing = missingCredentials(vault, c);
+      if (missing.length) { items.push(item(c.name, STATUS.failed, `Se queda apagada: le ${missing.length === 1 ? 'falta' : 'faltan'} ${missing.map((m) => `«${m.label}»`).join(', ')}. Pégal${missing.length === 1 ? 'a' : 'as'} en Integraciones › ${c.name} › Credenciales y vuelve a pulsar.`)); continue; }
+    }
     if (dry) { items.push(item(c.name, STATUS.plan, 'Se intentaría listar sus herramientas y activarla (consultas solas, cambios con aprobación).')); continue; }
     try {
       if (!isNative(c)) await discover(db, vault, c.id, { actor });
@@ -219,8 +235,14 @@ async function stepInfra(db, vault, { dry, discover, actor }) {
         continue;
       }
       let reads = 0, writes = 0;
+      if (isAudit(c)) {
+        const r = applyAuditPolicies(db, c.id, { actor });
+        setMcpEnabled(db, c.id, true, actor);
+        items.push(item(c.name, STATUS.done, `Activa: ${r.allow} consultas que usan solos y ${r.approve} con aprobación (lanzar_auditoria y lo que escribe en el tenant del cliente).`));
+        continue;
+      }
       for (const t of tools) {
-        const read = !t.destructive && (t.read_only || classifyByName(t.name) === 'read');
+        const read = !t.destructive && !isTenantWrite(t.name) && (t.read_only || classifyByName(t.name) === 'read');
         setToolPolicy(db, c.id, t.name, read ? 'allow' : 'approve', { confirm: true, actor });
         if (read) reads += 1; else writes += 1;
       }
@@ -231,7 +253,7 @@ async function stepInfra(db, vault, { dry, discover, actor }) {
     }
   }
   if (!items.length) items.push(item('Infraestructura', STATUS.already, 'No hay integraciones de infraestructura apagadas.'));
-  return stepOf('infra', 'Integraciones de infraestructura (Zabbix, NinjaOne, UniFi, phpIPAM)', items);
+  return stepOf('infra', 'Integraciones de infraestructura (Zabbix, NinjaOne, UniFi, phpIPAM, auditorías M365)', items);
 }
 
 /** 6. Trabajo automático y autonomía del proyecto General. */

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { logEvent } from './events.js';
 import { isHubDesignWrite, looksLikeDesignHub } from './design_hub.js';
+import { isAuditKnownSafe, isTenantWrite } from './mcp/audit_tools.js';
 
 /** La herramienta de un conector tal y como la clasifica classifyTool (sabiendo si el conector es el hub de diseño). */
 export function toolForClassify(db, connectorId, name) {
@@ -54,6 +55,7 @@ export const CRITICAL_CLASSES = {
   assign: 'asigna trabajo en Gestión (lo aprueba siempre una persona)',
   priority: 'es de prioridad alta o urgente (esas las decide siempre una persona)',
   machine: 'da una sesión en una máquina o escritura en un sistema',
+  tenant: 'escribe en el tenant de Microsoft 365 de un cliente (lo aprueba siempre una persona)',
 };
 
 // Palabras (en el nombre de la herramienta, troceado) que ponen una acción en cada clase.
@@ -73,6 +75,8 @@ export function classifyTool(tool = {}, args = null) {
   const classes = new Set();
   const toks = tokens(tool.name);
   if (tool.destructive) classes.add('destructive');
+  // Escribir en el tenant de un cliente (panel de auditorías M365): límite duro, nunca se recuerda ni va solo.
+  if (isTenantWrite(tool.name)) classes.add('tenant');
   // El hub de diseño solo guarda diseños (no toca tenants): sus escrituras de diseño no son críticas y se pueden recordar.
   // Borrar elementos de un diseño sí (no entra en isHubDesignWrite).
   if (tool.hub && isHubDesignWrite(tool.name)) return [...classes];
@@ -83,6 +87,9 @@ export function classifyTool(tool = {}, args = null) {
     return [...classes];
   }
   for (const [cls, words] of Object.entries(WORDS)) if (toks.some((t) => words.includes(t))) classes.add(cls);
+  // «auditoria» en las herramientas del panel de auditorías M365 (lanzar_auditoria, indice_auditoria) no es el registro de
+  // auditoría de Teamit: lanzar una auditoría se puede recordar.
+  if (isAuditKnownSafe(tool.name)) classes.delete('audit');
   // Muchos elementos de golpe: una lista larga en los argumentos es un cambio masivo.
   if (args && typeof args === 'object') {
     for (const v of Object.values(args)) if (Array.isArray(v) && v.length > 10) classes.add('mass');

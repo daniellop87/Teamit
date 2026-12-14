@@ -1,6 +1,7 @@
 import { availableConnectors } from '../connectors.js';
 import { getPrompt } from '../prompts.js';
 import { resolveArgs } from './remote.js';
+import { isTenantWrite } from './audit_tools.js';
 import { MCP_AGENT_ID, autoWrite, isNative, isPinned, mcpEnabled, mcpOf, resolveCommand, toolsOf, validateSpec } from './registry.js';
 
 /**
@@ -62,7 +63,8 @@ export async function nativeMcp({ db, vault = null, projectId = 'general', runId
     const row = db.prepare('SELECT * FROM connectors WHERE id = ?').get(c.id);
     if (!row?.enabled) continue;
     const m = mcpOf(row);
-    const tools = toolsOf(db, row.id).filter((t) => SAFE.test(t.name) && (t.policy === 'allow' || (canWrite && t.policy === 'approve' && !t.destructive && t.decided)));
+    // Lo que escribe en el tenant de un cliente nunca va directo: siempre lo propone el agente y lo aprueba una persona.
+    const tools = toolsOf(db, row.id).filter((t) => SAFE.test(t.name) && !isTenantWrite(t.name) && (t.policy === 'allow' || (canWrite && t.policy === 'approve' && !t.destructive && t.decided)));
     if (!tools.length) continue;
 
     let server;
