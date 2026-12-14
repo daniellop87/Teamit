@@ -233,6 +233,7 @@ const server = createApp({
   app: {
     supervised,
     settingsFile: fileSettings.file,
+    dataDir: dirname(dbPath),
     locked: fileSettings.locked,
     setupToken,
     localToken: process.env.TEAMIT_LOCAL_TOKEN || null,

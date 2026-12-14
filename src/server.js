@@ -16,6 +16,7 @@ import { AgentError, createAgent, validateAgent } from './agents.js';
 import { makeAccess, targetOf } from './access.js';
 import { approvalsApi } from './api_approvals.js';
 import { permisosApi } from './api_permisos.js';
+import { createPrepTokens, equipoApi } from './api_equipo.js';
 import { inboxApi } from './inbox.js';
 import { avisosApi } from './api_avisos.js';
 import { timeApi } from './api_time.js';
@@ -324,6 +325,8 @@ export function createApp({
     }
     if (await systemPublicApi({ db, app, req, res, parts, h: { send, readJson, HttpError }, limiter: ipLimiter, secureCookie })) return undefined;
     if (resource === 'auth') return authApi(req, res, user, id);
+    // «Poner el equipo a trabajar»: el botón (administrador) o la línea de órdenes de este equipo con su código de un solo uso.
+    if (resource === 'equipo' && await equipoApi({ db, vault, app, tokens: prepTokens, req, res, user, parts, env: process.env, h: { send, readJson, HttpError } })) return undefined;
     if (!user) throw new HttpError(401, 'No has iniciado sesión');
     const isAdmin = user.role === 'admin';
     if (resource === 'users') {
@@ -912,6 +915,8 @@ export function createApp({
   // Teamit de escritorio no tiene sesión propia: el lanzador (Teamit.exe) le pasa el código local de este arranque y él lo
   // manda en X-Teamit-Desktop. Solo vale desde este equipo y sin Origin (no lo puede usar una página web). Actúa como la
   // última persona que entró en Teamit aquí; si nadie ha entrado todavía, como el primer administrador.
+  const prepTokens = createPrepTokens();
+
   function desktopUser(req) {
     const token = req.headers['x-teamit-desktop'];
     if (!token || !app?.localToken || req.headers.origin || !isLoopback(req.socket.remoteAddress) || !sameToken(token, app.localToken)) return null;
