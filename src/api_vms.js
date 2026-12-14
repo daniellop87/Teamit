@@ -2,6 +2,7 @@ import { logEvent } from './events.js';
 import { createProxmox, isInsecureTls } from './proxmox.js';
 import { checkProxmox } from './vm-check.js';
 import { normalizePolicy, parsePolicy } from './vm-policy.js';
+import { describeVmRow } from './permission_requests.js';
 
 /**
  * Rutas de las maquinas virtuales de los agentes:
@@ -57,7 +58,10 @@ export async function vmsApi({ db, vault, vms, req, res, user, parts, url, h, ac
 
   if (resource !== 'vms') return false;
   if (!vms) off();
-  const view = (v) => ({ ...v, project: db.prepare('SELECT name FROM projects WHERE id = ?').get(v.project_id)?.name ?? v.project_id });
+  const view = (v) => ({
+    ...v, project: db.prepare('SELECT name FROM projects WHERE id = ?').get(v.project_id)?.name ?? v.project_id,
+    ...(v.status === 'pending_approval' ? { perm: describeVmRow(db, db.prepare('SELECT * FROM vms WHERE id = ?').get(v.id), access) } : {}), // qué se pide y qué se puede recordar
+  });
 
   if (!id && req.method === 'GET') {
     const scope = access.sql('project_id');

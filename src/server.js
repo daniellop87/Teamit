@@ -15,6 +15,7 @@ import {
 import { AgentError, createAgent, validateAgent } from './agents.js';
 import { makeAccess, targetOf } from './access.js';
 import { approvalsApi } from './api_approvals.js';
+import { permisosApi } from './api_permisos.js';
 import { inboxApi } from './inbox.js';
 import { avisosApi } from './api_avisos.js';
 import { timeApi } from './api_time.js';
@@ -374,6 +375,8 @@ export function createApp({
       if (await watchApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access, caller: timeCaller })) return undefined;
       if (await chatApi({ db, runtime, vault, settings, worker: jobs, req, res, url, user, parts, env: process.env, h: helpers, access, caller: timeCaller })) return undefined;
       if (await approvalsApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      // Permisos recordados: reglas de «permitir siempre» / «no, nunca» y la respuesta de tres vías a cualquier petición de acceso.
+      if (await permisosApi({ db, vault, vms, runtime, req, res, user, parts, env: process.env, h: helpers, access })) return undefined;
       // Proyectos de trabajo (encargos del equipo) y reconocimientos a los agentes.
       if (await workApi({ db, req, res, url, user, parts, h: helpers, access, runtime })) return undefined;
       // Hoy pide la bandeja con ?open=1 al abrirse: los avisos pendientes se vuelven a comprobar si hace más de 10 min.

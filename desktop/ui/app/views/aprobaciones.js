@@ -22,7 +22,8 @@ TM.view('aprobaciones', {
     const canDecide = () => TM.isAdmin() || (TM.project() || {}).my_role === 'manager';
     const bad = (e) => TM.toast(e.message, { kind: 'bad' });
     const autoBy = (by) => /^autonom[ií]a/.test(String(by || ''));
-    const byLabel = (by) => (autoBy(by) ? 'la autonomía del proyecto' : String(by || '').replace(/^user:/, ''));
+    const ruleBy = (by) => /^regla:/.test(String(by || ''));
+    const byLabel = (by) => (autoBy(by) ? 'la autonomía del proyecto' : ruleBy(by) ? 'un permiso recordado' : String(by || '').replace(/^user:/, ''));
     const openTicket = (id) => TM.go('tablero', id);
 
     /* ---------- datos ---------- */
@@ -103,9 +104,10 @@ TM.view('aprobaciones', {
           h('div', { class: 'grow' }, h('div', null, h('b', null, aname(a.agent_id)), h('span', { class: 'muted' }, ' pide permiso para actuar')), ticketLink(a.ticket_id, a.ticket_title)),
           h('span', { class: 'muted small' }, TM.ago(a.created_at))),
         planBox(plans.has(a.id) ? plans.get(a.id) : a.plan_preview),
+        mine && a.perm ? TM.perm.bar(a.perm, { onDone: () => refresh(), labels: { once: 'Solo esta vez: aprobar y ejecutar', deny: 'No, rechazar' } }) : null,
         h('div', { class: 'row wrap' },
-          mine ? ui.btn('Aprobar y ejecutar', { primary: true, icon: 'check', onclick: () => decide(a, 'approve') }) : null,
-          mine ? ui.btn('Rechazar', { danger: true, onclick: () => decide(a, 'reject') }) : null,
+          mine && !a.perm ? ui.btn('Aprobar y ejecutar', { primary: true, icon: 'check', onclick: () => decide(a, 'approve') }) : null,
+          mine && !a.perm ? ui.btn('Rechazar', { danger: true, onclick: () => decide(a, 'reject') }) : null,
           ui.btn('Abrir la tarea', { ghost: true, icon: 'board', onclick: () => openTicket(a.ticket_id) }),
           mine ? null : h('span', { class: 'muted small' }, 'Solo un administrador o el responsable del proyecto puede decidir.')));
     }
@@ -116,10 +118,16 @@ TM.view('aprobaciones', {
     function changeCard(c, opts = {}) {
       const mine = canDecide();
       const row = h('div', { class: 'row wrap' });
-      row.append(
-        ui.btn('Hacer este cambio', { primary: true, icon: 'bolt', onclick: () => apply(c) }),
-        c.source_type === 'ticket' ? ui.btn('Pedir otra cosa', { icon: 'chat', onclick: () => redirect(c, row) }) : null,
-        ui.btn('Descartar', { ghost: true, onclick: () => dismiss(c) }));
+      // Las tres respuestas (solo esta vez, no, recordar) con el ámbito a la vista; «Pedir otra cosa» sigue donde estaba.
+      if (c.perm) {
+        row.append(TM.perm.bar(c.perm, { onDone: () => refresh(), labels: { once: 'Solo esta vez: hacer este cambio', deny: 'No, descartar' } }));
+        if (c.source_type === 'ticket') row.append(ui.btn('Pedir otra cosa', { ghost: true, icon: 'chat', onclick: () => redirect(c, row) }));
+      } else {
+        row.append(
+          ui.btn('Hacer este cambio', { primary: true, icon: 'bolt', onclick: () => apply(c) }),
+          c.source_type === 'ticket' ? ui.btn('Pedir otra cosa', { icon: 'chat', onclick: () => redirect(c, row) }) : null,
+          ui.btn('Descartar', { ghost: true, onclick: () => dismiss(c) }));
+      }
       return h('div', { class: 'card appr' },
         h('div', { class: 'appr-top' }, ui.avatar(c.agent_id),
           h('div', { class: 'grow' }, h('div', null, h('b', null, aname(c.agent_id)), h('span', { class: 'muted' }, ' quiere cambiar algo en ' + (c.connector_name || 'un sistema externo'))),
@@ -129,6 +137,7 @@ TM.view('aprobaciones', {
         c.sentence ? h('div', { class: 'appr-sentence' }, c.sentence) : null,
         c.origin ? Inbox.originLine(withOwner(c), { noTask: true }) : null,
         c.reason ? h('div', { class: 'muted small' }, c.reason) : null,
+        c.repeats ? h('div', { class: 'muted small' }, 'Lo ha vuelto a pedir ' + c.repeats + (c.repeats === 1 ? ' vez' : ' veces') + ' (es la misma petición, no se repite la tarjeta).') : null,
         c.sentence ? Inbox.rawDetails(c) : h('div', { class: 'appr-tool mono' }, icon('plug', 13), (c.connector_name || '?') + ' › ' + c.tool),
         c.sentence ? null : args(c),
         mine ? row
@@ -143,6 +152,7 @@ TM.view('aprobaciones', {
           h('div', { class: 'grow' }, h('div', { class: 'ellipsis' }, h('b', null, a.ticket_title)),
             h('div', { class: 'muted small ellipsis' }, aname(a.agent_id) + ' · ' + (a.decided_at ? TM.datetime(a.decided_at) : TM.datetime(a.created_at)))),
           auto && (a.status === 'approved' || a.status === 'consumed') ? ui.badge('Autonomía', 'blue', { title: 'Aprobado solo por la autonomía del proyecto' }) : null,
+          ruleBy(a.decided_by) ? ui.badge('Regla', 'blue', { title: 'Decidido por un permiso recordado' }) : null,
           ui.badge(st[0], st[1], { dot: true })),
         h('div', { class: 'appr-rowbody' },
           h('div', { class: 'small' }, auto && (a.status === 'approved' || a.status === 'consumed')
@@ -173,9 +183,10 @@ TM.view('aprobaciones', {
           h('div', { class: 'grow' }, h('div', { class: 'ellipsis' }, h('b', null, c.title)),
             h('div', { class: 'muted small ellipsis' }, (c.connector_name || '?') + ' › ' + c.tool + ' · ' + TM.datetime(c.decided_at || c.created_at))),
           auto ? ui.badge('Autonomía', 'blue', { title: 'Hecho solo por la autonomía del proyecto' }) : null,
+          ruleBy(c.decided_by) ? ui.badge('Regla', 'blue', { title: 'Decidido por un permiso recordado' }) : null,
           ui.badge(st[0], st[1], { dot: true })),
         h('div', { class: 'appr-rowbody' },
-          h('div', { class: 'small' }, auto ? h('b', null, 'Hecho solo por la autonomía del proyecto.') : c.decided_by ? 'Decidido por ' + byLabel(c.decided_by) + '.' : null),
+          h('div', { class: 'small' }, auto ? h('b', null, 'Hecho solo por la autonomía del proyecto.') : ruleBy(c.decided_by) ? h('span', null, h('b', null, c.status === 'dismissed' ? 'Frenado por un permiso recordado. ' : 'Permitido por un permiso recordado. '), h('a', { onclick: () => TM.go('permisos') }, 'Ver permisos')) : c.decided_by ? 'Decidido por ' + byLabel(c.decided_by) + '.' : null),
           c.status === 'redirected' && c.note ? h('div', { class: 'appr-note' }, h('b', null, 'Le pediste otra cosa: '), c.note) : null,
           c.sentence ? h('div', { class: 'small' }, c.sentence) : null,
           c.reason ? h('div', { class: 'muted small' }, c.reason) : null,
@@ -252,6 +263,7 @@ TM.view('aprobaciones', {
     const [lt, lx, tone] = AUTONOMY[level];
     root.replaceChildren(
       ui.head('Aprobaciones', 'Los agentes solo leen. Cuando uno quiere cambiar algo, te propone un plan y espera aquí tu decisión.',
+        ui.btn('Permisos recordados', { ghost: true, icon: 'shield', onclick: () => TM.go('permisos') }),
         ui.btn('Actualizar', { ghost: true, icon: 'refresh', onclick: () => refresh() })),
       h('div', { class: 'col', style: 'gap:10px;margin-bottom:18px' },
         ui.notice(h('div', null, h('b', null, 'Autonomía del proyecto: ' + lt.toLowerCase() + '. '), lx,

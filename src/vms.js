@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { logEvent } from './events.js';
 import { createProxmox, isInsecureTls, ProxmoxError } from './proxmox.js';
 import { parsePolicy } from './vm-policy.js';
+import { decide as decidePermission, noteUse as noteRuleUse } from './permissions.js';
+import { vmRequest } from './permission_requests.js';
 
 /**
  * Servicio de maquinas virtuales de los agentes. El agente NUNCA tiene el token de Proxmox: pide cosas a este servicio y el servicio
@@ -128,8 +130,15 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
     if (db.prepare(`SELECT 1 FROM vms WHERE project_id = ? AND name = ? AND status IN (${ACTIVE.map(() => '?').join(',')})`).get(ctx.projectId, name, ...ACTIVE)) throw new VmError(`Ya hay una maquina llamada ${name} en este proyecto`, 409, 'name');
     checkQuotas(policy, ctx.projectId, ctx.runId, { cores, memory_mb });
 
+    // Reglas recordadas: un «no, nunca» frena la petición; un «permitir siempre» salta la aprobación (la política y las cuotas ya se comprobaron arriba).
+    const verdict = decidePermission(db, vmRequest(db, { projectId: ctx.projectId, agentId: ctx.agentId, template: tpl.name }));
+    if (verdict.decision === 'deny') {
+      noteRuleUse(db, verdict.rule, { entityType: 'project', entityId: ctx.projectId, projectId: ctx.projectId, agentId: ctx.agentId, what: `máquina ${tpl.name}` });
+      throw new VmError(`NO AUTORIZADO: una regla recordada prohíbe a este agente pedir máquinas de la plantilla ${tpl.name}. No lo vuelvas a intentar: explica en tu informe qué querías probar.`, 403, 'rule');
+    }
     const id = randomUUID();
-    const needsApproval = tpl.approval === 'required';
+    const byRule = verdict.decision === 'allow' ? verdict.rule : null;
+    const needsApproval = tpl.approval === 'required' && !byRule;
     db.prepare(`INSERT INTO vms (id, project_id, ticket_id, run_id, agent_id, connection, node, name, template_vmid, template_name, os, cores, memory_mb, status, purpose, request, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, ctx.projectId, ctx.ticketId ?? null, ctx.runId ?? null, ctx.agentId ?? null, policy.connection, policy.node, name, tpl.vmid, tpl.name, tpl.os, cores, memory_mb,
@@ -139,7 +148,11 @@ export function createVmService({ db, vault, redactFor = null, now = () => Date.
       log('vm_requested', v, ctx.agentId ?? 'agent', { template: tpl.name, os: tpl.os, cores, memory_mb, purpose, approval: true });
       return { ...view(v), message: 'La plantilla exige aprobacion: queda pendiente hasta que una persona la apruebe. No esperes: sigue con otra cosa y se creara cuando se apruebe.' };
     }
-    log('vm_requested', v, ctx.agentId ?? 'agent', { template: tpl.name, os: tpl.os, cores, memory_mb, purpose });
+    log('vm_requested', v, ctx.agentId ?? 'agent', { template: tpl.name, os: tpl.os, cores, memory_mb, purpose, ...(byRule && tpl.approval === 'required' ? { by_rule: byRule.id } : {}) });
+    if (byRule && tpl.approval === 'required') {
+      update(id, { decided_by: `regla:${byRule.id}`, decided_at: now() });
+      noteRuleUse(db, byRule, { entityType: 'vm', entityId: id, projectId: ctx.projectId, agentId: ctx.agentId, what: `máquina ${tpl.name}` });
+    }
     await provision(id, ctx.agentId ?? 'agent');
     return view(row(id));
   }

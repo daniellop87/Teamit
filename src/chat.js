@@ -23,6 +23,9 @@ import { parsePolicy } from './vm-policy.js';
 import { startTickets } from './dispatch.js';
 import { DEPARTMENTS, createAgent, validateAgent } from './agents.js';
 import { changeSentence, forWhom } from './change_glance.js';
+import { makeAccess } from './access.js';
+import { decide as decidePermission, noteUse as noteRuleUse } from './permissions.js';
+import { changeRequest, describeChangeRow } from './permission_requests.js';
 import { applyTimeAction, chatTimeTurn, discardTimeAction } from './timeassist.js';
 import { applyChatAssignment, parseAssignAction, peopleContextLines } from './people.js';
 import { connectorCaller } from './timetrack.js';
@@ -291,7 +294,16 @@ export function getConversation(db, id) {
     ...parseMeta(meta),
     ...(panels.has(m.id) ? { panel: panels.get(m.id).panel, panel_source: panels.get(m.id).source } : {}),
     ...(vistas.has(m.id) ? { vista: vistas.get(m.id) } : {}) }));
-  const actions = db.prepare('SELECT * FROM chat_actions WHERE conversation_id = ? ORDER BY created_at, rowid').all(id).map(publicAction);
+  const actions = db.prepare('SELECT * FROM chat_actions WHERE conversation_id = ? ORDER BY created_at, rowid').all(id).map((a) => {
+    const pub = publicAction(a);
+    // Lo que se pide exactamente y qué se puede recordar (solo cambios en un sistema que aún esperan respuesta).
+    if (a.kind === 'connector_call' && a.status === 'proposed' && !pub.payload.assign && pub.payload.connector_id !== ACCESS_ID) {
+      try {
+        pub.perm = describeChangeRow(db, { id: a.id, chat: true, agent_id: MANAGER_ID, project_id: conversation.project_id ?? null, title: a.title, connector_id: pub.payload.connector_id, connector_name: pub.payload.connector_name, tool: pub.payload.tool, arguments: pub.payload.arguments, for_whom: pub.payload.for_whom }, null);
+      } catch { /* sin tarjeta de permisos */ }
+    }
+    return pub;
+  });
   const tool_calls = db
     .prepare('SELECT id, message_id, round, connector_name, tool, arguments, status, result_preview, error, duration_ms FROM chat_tool_calls WHERE conversation_id = ? ORDER BY created_at, rowid')
     .all(id).map((t) => ({ ...t, arguments: (() => { try { return JSON.parse(t.arguments); } catch { return {}; } })() }));
@@ -848,6 +860,7 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
         : isError ? 'No he podido responder. Te lo dejo en pantalla.'
         : spokenVersion({ output: output ?? body, visible: body, needsConfirm: actions.length > 0 }).text || null;
     }
+    const ruled = [];
     db.exec('BEGIN');
     try {
       const messageId = randomUUID();
@@ -856,7 +869,11 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
       if (panel) savePanel(db, { kind: 'chat', refId: messageId, source: 'agente', panel, createdBy: conv.created_by ?? '', now });
       if (vista) saveMessageVista(db, { messageId, conversationId, spec: vista, now });
       const insert = db.prepare('INSERT INTO chat_actions (id, conversation_id, message_id, kind, title, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
-      for (const a of actions) insert.run(randomUUID(), conversationId, messageId, a.kind, a.title, JSON.stringify(a.payload), now);
+      for (const a of actions) {
+        const aid = randomUUID();
+        insert.run(aid, conversationId, messageId, a.kind, a.title, JSON.stringify(a.payload), now);
+        if (a.kind === 'connector_call' && !a.payload.assign && a.payload.connector_id !== ACCESS_ID) ruled.push({ id: aid, payload: a.payload });
+      }
       db.prepare('UPDATE chat_tool_calls SET message_id = ? WHERE turn_id = ?').run(messageId, turnId);
       db.prepare("UPDATE chat_conversations SET status = 'idle', updated_at = ? WHERE id = ?").run(now, conversationId);
       db.exec('COMMIT');
@@ -864,6 +881,8 @@ async function runTurn(db, runtime, conversationId, message, env, vault, { propo
       db.exec('ROLLBACK');
       throw err;
     }
+    // Reglas recordadas: un «no, nunca» descarta el cambio; un «permitir siempre» lo hace sin preguntar (solo lo que no es crítico).
+    if (ruled.length) applyChatRules(db, runtime, vault, conv, ruled, env).catch(() => {});
   };
   let pool = null;
   let native = null;
@@ -1227,6 +1246,25 @@ const actionSignal = (db, user, action, kind, extra = {}) => {
   try { p = JSON.parse(action.payload); } catch { /* sin datos */ }
   recordSignal(db, user, { domain: 'chat', kind, rule: action.kind, scope: p.connector_name ?? '', scope_label: p.connector_name ?? '', ref: action.id, data: { tool: p.tool ?? '', ...extra } });
 };
+
+/** Aplica las reglas recordadas a los cambios que el IT Manager acaba de proponer en una conversación. */
+async function applyChatRules(db, runtime, vault, conv, list, env) {
+  const owner = db.prepare('SELECT * FROM users WHERE username = ?').get(conv.created_by ?? '');
+  for (const { id, payload } of list) {
+    const d = decidePermission(db, changeRequest(db, { agent_id: MANAGER_ID, project_id: conv.project_id ?? null, connector_id: payload.connector_id, tool: payload.tool, arguments: payload.arguments }));
+    const what = `${payload.connector_name ?? ''} › ${payload.tool}`;
+    if (d.decision === 'deny') {
+      db.prepare("UPDATE chat_actions SET status = 'dismissed', decided_at = ?, decided_by = ?, note = ? WHERE id = ? AND status = 'proposed'")
+        .run(Date.now(), `regla:${d.rule.id}`, `Frenado por una regla: ${d.rule.note || 'no permitido'}`, id);
+      noteRuleUse(db, d.rule, { entityType: 'chat_action', entityId: id, projectId: conv.project_id ?? null, agentId: MANAGER_ID, what });
+    } else if (d.decision === 'allow' && owner) {
+      try {
+        await applyAction(db, runtime, id, owner, makeAccess(db, owner), env, vault);
+        noteRuleUse(db, d.rule, { entityType: 'chat_action', entityId: id, projectId: conv.project_id ?? null, agentId: MANAGER_ID, what });
+      } catch { /* queda propuesta: la verá la persona */ }
+    }
+  }
+}
 
 /** Ejecuta una acción propuesta con los permisos de quien la aprueba. Si falla antes de empezar, la acción sigue pendiente. */
 export async function applyAction(db, runtime, actionId, user, access, env = process.env, vault = null, { worker = null, caller = null } = {}) {

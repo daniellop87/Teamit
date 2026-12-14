@@ -83,7 +83,8 @@ function dependsOnYou({ detail, open, reviewTasks, pendingQuestions }) {
   for (const n of open.filter((x) => x.kind === 'faltante').sort((a, b) => b.importance - a.importance)) {
     add({ type: 'faltante', id: n.id, title: n.title, detail: n.body, agent_id: n.agent_id, agent: nameOf(detail, n.agent_id), ticket_id: n.ticket_id, actions: ['aportar', 'no_se', 'derivar'] });
   }
-  for (const a of detail.waiting.filter((x) => x.kind === 'aprobacion')) add({ type: 'aprobacion', id: a.id, title: a.title, agent: a.agent, ticket_id: a.ticket_id, link: a.link, actions: ['abrir'] });
+  for (const a of detail.waiting.filter((x) => x.kind === 'aprobacion')) add({ type: 'aprobacion', id: a.id, title: a.title, agent: a.agent, ticket_id: a.ticket_id, link: a.link, perm: a.perm ?? null, actions: ['abrir'] });
+  for (const a of detail.waiting.filter((x) => x.kind === 'cambio')) add({ type: 'cambio', id: a.id, title: a.title, agent_id: a.agent_id, agent: a.agent, ticket_id: a.ticket_id, link: a.link, repeats: a.repeats, perm: a.perm ?? null, actions: ['permiso'] });
   for (const t of reviewTasks) add({ type: 'revision', id: t.id, title: t.title, agent_id: t.assignee_id, agent: t.assignee, ticket_id: t.id, result: t.result, actions: ['aceptar', 'devolver'] });
   return out;
 }

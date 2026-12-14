@@ -8,6 +8,7 @@
   const DEP = {
     decision: { label: 'Decisión', icon: 'flag' }, pregunta: { label: 'Pregunta', icon: 'chat' }, pregunta_agente: { label: 'Pregunta', icon: 'chat' },
     faltante: { label: 'No lo encuentran', icon: 'search' }, aprobacion: { label: 'Plan por aprobar', icon: 'check' }, revision: { label: 'Por revisar', icon: 'eye' },
+    cambio: { label: 'Permiso para un cambio', icon: 'shield' },
   };
   const COL_TONE = { pendiente: '', en_curso: 'blue', esperando: 'warn', revision: 'vio', hecha: 'ok' };
   const KIND_LABEL = { hallazgo: 'Hallazgo', riesgo: 'Riesgo', decision: 'Decisión tomada' };
@@ -87,6 +88,12 @@
         }
       }
       if (x.asked && x.asked.length) body.append(h('div', { class: 'muted small' }, 'Preguntado a ' + x.asked.map((a) => (T().agent(a) || {}).name || a).join(', ') + ' en la conversación.'));
+    } else if (x.type === 'cambio' || (x.type === 'aprobacion' && x.perm)) {
+      // Las tres respuestas en la misma tarjeta: solo esta vez, no o recordar (con su ámbito).
+      if (x.repeats) body.append(h('div', { class: 'muted small' }, 'Lo ha vuelto a pedir ' + x.repeats + (x.repeats === 1 ? ' vez.' : ' veces.')));
+      if (x.perm && act) body.append(T().perm.card(x.perm, { onDone: () => { c.reload(); } }));
+      else if (x.perm) body.append(T().perm.summary(x.perm), h('div', { class: 'muted small' }, 'Solo un administrador o el responsable del proyecto puede decidir.'));
+      if (x.type === 'aprobacion') body.append(ui.btn('Ver el plan entero', { small: true, ghost: true, icon: 'chev', onclick: () => { location.hash = x.link; } }));
     } else if (x.type === 'aprobacion') {
       body.append(ui.btn('Revisar el plan', { small: true, icon: 'chev', onclick: () => { location.hash = x.link; } }));
     } else if (x.type === 'revision') {

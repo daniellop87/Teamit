@@ -46,7 +46,9 @@ import { nativeMcp, nativePromptLines } from './mcp/native.js';
 import { browserForRun, finishRun as finishBrowser, withBrowser } from './browser/index.js';
 import { applyAction as applyChange, proposableCatalog, proposalPromptLines, recordProposals } from './connector_actions.js';
 import { AUTONOMY_ACCESS, AUTONOMY_USER, autoApproves, autoAppliesChanges, autonomyOf } from './autonomy.js';
-import { approve as approvePlan } from './approvals.js';
+import { approve as approvePlan, reject as rejectPlan } from './approvals.js';
+import { decide as decidePermission, noteUse as noteRuleUse } from './permissions.js';
+import { DENIED_TEXT, enforceChanges, planRequest, secretRequest, tellDenied } from './permission_requests.js';
 import { claudeCommand } from './claudebin.js';
 import { mockPendienteReply } from './pendientes_mock.js';
 import {
@@ -724,6 +726,8 @@ function buildPrompt({ db = null, ticket, comments, reports, project, connectors
     ...auditLines,
     ...actionLines,
     ...secretLines,
+    getPrompt(db, 'tickets.permisos'),
+    '',
     ...vmLines,
     ...(notices.length
       ? ['Avisos de otros agentes:', ...notices.map((n) => `- de ${n.from_agent}: ${n.body.slice(0, 1000)}`), '']
@@ -1042,8 +1046,24 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
     }
     if (opts.vault) {
       for (const r of parseBlock(output, 'acceso').slice(0, 3)) {
-        const rid = opts.vault.createRequest({ agent_id: agent.id, project_id: projectId, ticket_id: ticketId, secret: typeof r?.secret === 'string' ? r.secret : '', reason: typeof r?.reason === 'string' ? r.reason : '' });
+        // Antes de molestar a nadie: ¿hay una regla recordada para esta credencial? («no» frena; «sí» concede sin preguntar, salvo lo crítico)
+        const wanted = typeof r?.secret === 'string' ? r.secret : '';
+        let known = null;
+        try { known = opts.vault.list().find((x) => x.name === wanted.trim().toLowerCase()) ?? null; } catch { known = null; }
+        const verdict = decidePermission(db, secretRequest({ agentId: agent.id, projectId, secret: known ?? { name: wanted.trim().toLowerCase() } }));
+        if (verdict.decision === 'deny') {
+          noteRuleUse(db, verdict.rule, { entityType: 'ticket', entityId: ticketId, projectId, agentId: agent.id, what: `credencial ${wanted.slice(0, 80)}` });
+          tellDenied(db, ticketId, DENIED_TEXT(`usar la credencial «${wanted.slice(0, 80)}»`, verdict.rule));
+          continue;
+        }
+        const rid = opts.vault.createRequest({ agent_id: agent.id, project_id: projectId, ticket_id: ticketId, secret: wanted, reason: typeof r?.reason === 'string' ? r.reason : '' });
         if (rid) logEvent(db, { actor, type: 'secret_requested', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { secret: String(r.secret).slice(0, 80), agent: agent.id } });
+        if (rid && verdict.decision === 'allow' && known) {
+          try {
+            opts.vault.decideRequest(rid, 'approve', { actor: `regla:${verdict.rule.id}`, duration: verdict.rule.expires_at || verdict.rule.work_id ? '7d' : 'always', note: 'Permitido por una regla recordada' });
+            noteRuleUse(db, verdict.rule, { entityType: 'ticket', entityId: ticketId, projectId, agentId: agent.id, what: `credencial ${known.name}` });
+          } catch { /* queda pendiente para una persona */ }
+        }
       }
     }
     // Lo que el agente echa en falta en el hub de diseño: a «Mejoras pedidas» (se juntan las parecidas y se cuentan).
@@ -1120,13 +1140,24 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
     made.approval = requestApproval(db, { ticket: { ...ticket, assignee_id: agent.id }, runId, plan: stripBlocks(output) });
     // Con más autonomía, el plan se aprueba solo (queda en el registro como decidido por «autonomía»).
     // Tras «Pedir otra cosa», lo nuevo lo vuelve a ver una persona: no se aprueba solo.
-    if (autoApproves(level, ticket) && !proposeOnly) {
+    // Las reglas recordadas van antes que la autonomía: un «no, nunca» frena el plan; un «permitir siempre» lo aprueba sin preguntar.
+    let planRule = { decision: 'ask' };
+    try { planRule = decidePermission(db, planRequest(db, db.prepare('SELECT * FROM approvals WHERE id = ?').get(made.approval), ticket)); } catch { /* sin reglas */ }
+    if (planRule.decision === 'deny') {
       try {
-        approvePlan(db, made.approval, `autonomia:${level}`, `Aprobado solo: el proyecto deja actuar sin preguntar (${level})`);
+        rejectPlan(db, made.approval, `regla:${planRule.rule.id}`, `Prohibido por una regla recordada: ${planRule.rule.note || 'no se permiten planes de este agente aquí'}`);
+        noteRuleUse(db, planRule.rule, { entityType: 'approval', entityId: made.approval, projectId, agentId: agent.id, what: `plan de «${String(ticket.title).slice(0, 80)}»` });
+        made.ruleDenied = true;
+        tellDenied(db, ticketId, DENIED_TEXT('ejecutar acciones con tu plan', planRule.rule));
+      } catch { /* queda pendiente como siempre */ }
+    } else if ((planRule.decision === 'allow' || autoApproves(level, ticket)) && !proposeOnly) {
+      try {
+        approvePlan(db, made.approval, planRule.decision === 'allow' ? `regla:${planRule.rule.id}` : `autonomia:${level}`, planRule.decision === 'allow' ? 'Aprobado solo: una regla recordada lo permite' : `Aprobado solo: el proyecto deja actuar sin preguntar (${level})`);
         made.autoApproved = true;
+        if (planRule.decision === 'allow') noteRuleUse(db, planRule.rule, { entityType: 'approval', entityId: made.approval, projectId, agentId: agent.id, what: `plan de «${String(ticket.title).slice(0, 80)}»` });
       } catch { /* si no se puede, queda pendiente como siempre */ }
     }
-    notes.push(made.autoApproved ? `Propone acciones y se aprueban solas por el nivel de autonomía del proyecto (${level}).` : 'Propone acciones: queda pendiente de aprobacion de una persona.');
+    notes.push(made.ruleDenied ? 'Propone acciones, pero una regla recordada lo prohíbe: el plan se ha rechazado solo.' : made.autoApproved && planRule.decision === 'allow' ? 'Propone acciones y se aprueban solas porque una regla recordada lo permite.' : made.autoApproved ? `Propone acciones y se aprueban solas por el nivel de autonomía del proyecto (${level}).` : 'Propone acciones: queda pendiente de aprobacion de una persona.');
     db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticketId, agent.id, notes.at(-1), now);
     // Aprobado solo, pero este equipo no puede ejecutar acciones (sin aislamiento): el resultado ya está, queda para revisar.
     if (made.autoApproved && !(await canAct(runtime))) {
@@ -1140,8 +1171,18 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   const nextStatus = !ok ? 'blocked' : waiting ? 'in_progress' : made.autoApproved && !made.actBlocked ? 'todo' : openKids ? 'in_progress' : 'review';
   db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?').run(nextStatus, now, ticketId);
   // En autonomía total, los cambios propuestos en sistemas externos se hacen solos.
+  // Primero las reglas recordadas: «no» frena el cambio (y se le dice al agente), «sí» lo hace sin preguntar (si no es crítico).
+  let ruled = { handled: new Set(), allowed: 0, denied: 0 };
+  if (ok && made.changes.length) {
+    try { ruled = await enforceChanges(db, made.changes, { applyChange: (cid, u) => applyChange(db, opts.vault, cid, u, AUTONOMY_ACCESS), canApply: !!opts.vault && !proposeOnly }); } catch { /* quedan propuestos */ }
+    if (ruled.allowed || ruled.denied) {
+      db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(
+        randomUUID(), ticketId, 'Teamit', `Reglas recordadas: ${ruled.allowed ? `${ruled.allowed} cambio(s) permitido(s) sin preguntar` : ''}${ruled.allowed && ruled.denied ? '; ' : ''}${ruled.denied ? `${ruled.denied} frenado(s)` : ''}.`, now + 2,
+      );
+    }
+  }
   if (ok && made.changes.length && autoAppliesChanges(level) && opts.vault && !proposeOnly) {
-    for (const cid of made.changes) {
+    for (const cid of made.changes.filter((c) => !ruled.handled.has(c))) {
       try { await applyChange(db, opts.vault, cid, AUTONOMY_USER, AUTONOMY_ACCESS); made.autoApplied = (made.autoApplied ?? 0) + 1; } catch { /* queda propuesto */ }
     }
   }

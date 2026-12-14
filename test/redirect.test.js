@@ -118,8 +118,8 @@ test('el cambio propuesto se explica en castellano llano, con de dónde viene y 
   const item = (await mia.call('GET', '/api/inbox')).data.items.find((i) => i.key === `change:${ch.id}`);
   assert.equal(item.tldr, ch.sentence);
   assert.equal(item.group, t.id);
-  assert.deepEqual(item.actions.map((a) => a.id), ['apply', 'redirect', 'dismiss']);
-  assert.equal(item.actions[1].path, `/api/changes/${ch.id}/redirect`);
+  assert.deepEqual(item.actions.map((a) => a.id), ['apply', 'always', 'redirect', 'dismiss', 'never']); // + las respuestas de permisos recordados
+  assert.equal(item.actions.find((a) => a.id === 'redirect').path, `/api/changes/${ch.id}/redirect`);
   // Sin nombre, no hay «para»: un id nunca se enseña.
   assert.equal(forWhom({ assignee_id: 42 }), '');
   assert.equal(forWhom({ assignee: 'u-12ab9' }), '');
@@ -260,7 +260,7 @@ test('en el chat, pedir otra cosa sigue la conversación con la indicación', as
     .run(act, conv.id, msg, JSON.stringify({ connector_id: cmdb.id, connector_name: 'cmdb', tool: 'crear', arguments: { titulo: 'Switch' }, for_whom: 'Borja Suárez' }), Date.now());
 
   const item = (await mia.call('GET', '/api/inbox')).data.items.find((i) => i.key === `proposal:${act}`);
-  assert.deepEqual(item.actions.map((a) => a.id), ['apply', 'redirect', 'dismiss']);
+  assert.deepEqual(item.actions.map((a) => a.id), ['apply', 'always', 'redirect', 'dismiss', 'never']); // + las respuestas de permisos recordados
   assert.equal(item.sentence, 'Crear en cmdb “Switch”');
   assert.equal(item.for_whom, 'Borja Suárez');
   assert.equal(item.origin.chat, true);

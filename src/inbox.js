@@ -15,6 +15,7 @@ import { dudasInboxItems } from './aprendizaje.js';
 import { pendientesCount, pendientesInboxItems } from './pendientes.js';
 import { splitWho } from './watch_why.js';
 import { toolRequestsInboxItems } from './hub_requests.js';
+import { answerActions, describeChangeRow, describePlanRow, describeVmRow } from './permission_requests.js';
 
 /**
  * Bandeja de lo que espera a una persona, en un solo sitio: preguntas de los agentes, decisiones (planes, cambios,
@@ -155,14 +156,17 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
     ).all(...s.args);
     for (const a of rows) {
       if (!manager(a.project_id)) continue;
+      try { a.perm = describePlanRow(db, a, { title: a.ticket_title, priority: db.prepare('SELECT priority FROM tickets WHERE id = ?').get(a.ticket_id)?.priority }, access); } catch { a.perm = null; }
       items.push({
         key: `approval:${a.id}`, kind: 'approval', id: a.id, severity: 'normal', who: who(a.agent_id),
         title: a.ticket_title, ask: 'Pide permiso para actuar', body: clip(a.plan_text, 700), proposal: '',
         project_id: a.project_id, ticket_id: a.ticket_id, created_at: a.created_at, link: `#/tickets/${a.ticket_id}`,
-        actions: [
-          act('approve', 'Aprobar', 'POST', `/api/approvals/${a.id}/approve`, { primary: true, body: {} }),
-          act('reject', 'Rechazar', 'POST', `/api/approvals/${a.id}/reject`, { body: { reason: 'Rechazado desde el escritorio' } }),
-        ],
+        actions: a.perm
+          ? answerActions(a.perm, { onceId: 'approve', denyId: 'reject' })
+          : [
+            act('approve', 'Aprobar', 'POST', `/api/approvals/${a.id}/approve`, { primary: true, body: {} }),
+            act('reject', 'Rechazar', 'POST', `/api/approvals/${a.id}/reject`, { body: { reason: 'Rechazado desde el escritorio' } }),
+          ],
       });
     }
   }
@@ -177,10 +181,11 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
       tldr: c.sentence, sentence: c.sentence, for_whom: c.for_whom, origin: c.origin, ...ownerOf(c.origin),
       connector_name: c.connector_name, tool: c.tool, arguments: c.arguments, group: c.source_type === 'ticket' ? c.source_id : null,
       project_id: c.project_id, ticket_id: c.source_type === 'ticket' ? c.source_id : null, created_at: c.created_at, link: '#/aprobaciones',
+      perm: c.perm,
       actions: [
-        act('apply', 'Aplicar', 'POST', `/api/changes/${c.id}/apply`, { primary: true, body: {} }),
+        ...answerActions(c.perm, { onceId: 'apply', denyId: 'dismiss' }).filter((x) => x.id === 'apply' || x.id === 'always'),
         ...(c.source_type === 'ticket' ? [act('redirect', 'Pedir otra cosa', 'POST', `/api/changes/${c.id}/redirect`, { body: {}, redirect: true })] : []),
-        act('dismiss', 'Descartar', 'POST', `/api/changes/${c.id}/dismiss`, { body: {} }),
+        ...answerActions(c.perm, { onceId: 'apply', denyId: 'dismiss' }).filter((x) => x.id === 'dismiss' || x.id === 'never'),
       ],
     });
   }
@@ -238,6 +243,11 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
       const call = a.kind === 'connector_call';
       const canRedirect = call && manager(a.conv_project_id ?? 'general');
       const sentence = call ? changeSentence({ ...p, title: a.title }) : '';
+      // El cambio de un sistema propuesto en el chat se contesta con las mismas tres respuestas (menos «dar acceso» y «asignar», que son siempre de una persona).
+      let chatPerm = null;
+      if (call && canRedirect && !p.assign && p.connector_id !== 'teamit-integraciones') {
+        try { chatPerm = describeChangeRow(db, { id: a.id, chat: true, agent_id: 'it-manager', project_id: a.conv_project_id ?? null, title: a.title, connector_id: p.connector_id, connector_name: p.connector_name, tool: p.tool, arguments: p.arguments ?? {}, for_whom: p.for_whom }, access); } catch { chatPerm = null; }
+      }
       items.push({
         key: `proposal:${a.id}`, kind: 'proposal', id: a.id, severity: 'info', who: who('it-manager'),
         title: a.title, ask: 'Te lo propuso en una conversación', body: list.slice(0, 5).map((t) => '· ' + t).join('\n'),
@@ -246,7 +256,12 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
           tldr: sentence, sentence, for_whom: forWhom(p.arguments, p.for_whom), connector_name: p.connector_name, tool: p.tool, arguments: p.arguments ?? {},
           origin: { chat: true, conversation: { id: a.conversation_id, title: clip(a.conv_title, 120) } }, mine: true, owner_kind: 'user',
         } : {}),
-        actions: [
+        ...(chatPerm ? { perm: chatPerm } : {}),
+        actions: chatPerm ? [
+          ...answerActions(chatPerm, { onceId: 'apply', denyId: 'dismiss' }).filter((x) => x.id === 'apply' || x.id === 'always'),
+          ...(canRedirect ? [act('redirect', 'Pedir otra cosa', 'POST', `/api/chat/actions/${a.id}/redirect`, { body: {}, redirect: true })] : []),
+          ...answerActions(chatPerm, { onceId: 'apply', denyId: 'dismiss' }).filter((x) => x.id === 'dismiss' || x.id === 'never'),
+        ] : [
           act('apply', call ? 'Aplicar' : 'Adelante', 'POST', `/api/chat/actions/${a.id}/apply`, { primary: true, body: {} }),
           ...(canRedirect ? [act('redirect', 'Pedir otra cosa', 'POST', `/api/chat/actions/${a.id}/redirect`, { body: {}, redirect: true })] : []),
           act('dismiss', 'Descartar', 'POST', `/api/chat/actions/${a.id}/dismiss`, { body: {} }),
@@ -261,12 +276,14 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
     const rows = db.prepare(`SELECT v.* FROM vms v WHERE v.status = 'pending_approval' AND ${s.clause} ORDER BY v.created_at DESC LIMIT 20`).all(...s.args);
     for (const v of rows) {
       if (!manager(v.project_id)) continue;
+      try { v.perm = describeVmRow(db, v, access); } catch { v.perm = null; }
       items.push({
         key: `vm:${v.id}`, kind: 'vm', id: v.id, severity: 'normal', who: who(v.agent_id),
         title: `Máquina «${v.name}»`, ask: 'Pide una máquina de pruebas', body: clip(v.purpose, 400),
-        proposal: `${v.template} · ${v.cores} CPU · ${Math.round((v.memory_mb || 0) / 1024)} GB`,
+        proposal: `${v.template_name} · ${v.cores} CPU · ${Math.round((v.memory_mb || 0) / 1024)} GB`,
         project_id: v.project_id, ticket_id: v.ticket_id, created_at: v.created_at, link: '#/laboratorio',
-        actions: [
+        perm: v.perm,
+        actions: v.perm ? answerActions(v.perm, { onceId: 'approve', denyId: 'reject' }) : [
           act('approve', 'Aprobar', 'POST', `/api/vms/${v.id}/approve`, { primary: true, body: {} }),
           act('reject', 'Rechazar', 'POST', `/api/vms/${v.id}/reject`, { body: { reason: 'Rechazada desde el escritorio' } }),
         ],

@@ -183,6 +183,9 @@ TM.view('equipo', {
           h('div', { class: 'row wrap', style: 'gap:6px' }, team.map((x) => h('button', { class: 'chip', type: 'button', onclick: () => openAgent(x.id) }, ui.avatar(x, 'sm'), x.name)))));
       }
 
+      // Lo que puede hacer por su cuenta (permisos recordados): lo que has dejado y lo que le has prohibido.
+      if (a.kind !== 'sub' && TM.perm) nodes.push(ui.card({ title: 'Qué puede hacer solo', icon: 'shield', body: TM.perm.agentSection(a.id) }));
+
       const skills = a.skills || [];
       if (skills.length) {
         nodes.push(h('div', { class: 'col', style: 'gap:8px' }, h('div', { class: 'lbl' }, 'Habilidades'),
