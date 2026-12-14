@@ -167,17 +167,21 @@ test('reuniones y avisos: la tarjeta de reunión se despierta 15 minutos antes, 
       { source_key: 'ev-1', severity: 'normal', title: 'Comité con DAKS', starts_at: soon, who: 'Inés · DAKS', ask: 'Llevar la fecha de migración', action: 'Repasar incidencias', source: 'calendario', link: 'https://teams.example/reunion', summary: 's', research: 'r', proposal: 'p', tickets: [] },
       { source_key: 'ev-2', severity: 'normal', title: 'Revisión trimestral', starts_at: later, who: 'Luis · ACME', ask: 'x', action: 'y', source: 'calendario', summary: 's', research: 'r', proposal: 'p', tickets: [] },
       { source_key: 'ev-3', severity: 'normal', title: 'Mala fecha', starts_at: 'mañana a las 5', summary: 's', research: 'r', proposal: 'p', tickets: [] },
-      { source_key: 'mail-1', severity: 'urgent', title: 'El VPN no conecta', who: 'Marta', ask: 'Revisar el VPN', action: 'Encargar a redes', summary: 's', research: 'r', proposal: 'p', tickets: [{ title: 'Revisar VPN', description: 'd', assignee_id: 'sysadmin', priority: 'high' }] },
+      { source_key: 'mail-1', severity: 'urgent', title: 'El VPN no conecta', who: 'Marta', owner: 'root', mine: true, owner_kind: 'user', ask: 'Revisar el VPN', action: 'Encargar a redes', summary: 's', research: 'r', proposal: 'p', tickets: [{ title: 'Revisar VPN', description: 'd', assignee_id: 'sysadmin', priority: 'high' }] },
     ])
     : 'ok');
   const w = (await root.call('POST', '/api/watch', { name: 'Mis reuniones', instructions: 'Revisa mi calendario y prepárame las reuniones.', interval_minutes: 60 })).data;
+  // El IT Manager digiere los avisos: «Pregúntame» en esta vigilancia (lo urgente y tuyo te interrumpe como tarjeta) y el
+  // parte del día ya abierto, para ver ahí lo demás.
+  assert.equal((await root.call('PUT', `/api/manager/watches/${w.id}`, { mode: 'ask' })).status, 200);
+  assert.equal((await root.call('PUT', '/api/manager/settings', { briefing_times: ['00:00'] })).status, 200);
   assert.equal((await root.call('POST', `/api/watch/${w.id}/run`)).status < 300, true);
   await waitFor(() => db.prepare('SELECT COUNT(*) AS n FROM watch_items WHERE watch_id = ?').get(w.id).n === 4, 'llegan los avisos');
   assert.equal(startsAt('mañana a las 5'), null);
   const box = await inbox();
   const m1 = box.items.find((i) => i.title === 'Comité con DAKS');
   const m2 = box.items.find((i) => i.title === 'Revisión trimestral');
-  const bad = box.items.find((i) => i.title === 'Mala fecha');
+  const bad = box.briefing.proposals.find((i) => i.title === 'Mala fecha');
   assert.equal(m1.kind, 'meeting');
   assert.equal(m1.soon, true);
   assert.match(m1.key, /:soon$/, 'la clave cambia: el escritorio levanta la mano');
@@ -186,7 +190,8 @@ test('reuniones y avisos: la tarjeta de reunión se despierta 15 minutos antes, 
   assert.equal(m1.actions[0].path, 'https://teams.example/reunion');
   assert.equal(m2.kind, 'meeting');
   assert.equal(m2.severity, 'info', 'una reunión lejana no interrumpe');
-  assert.equal(bad.kind, 'notice', 'sin una hora válida, es un aviso normal');
+  assert.ok(bad, 'sin una hora válida, es un aviso normal: va al parte del día (no te interrumpe)');
+  assert.ok(!box.items.some((i) => i.title === 'Mala fecha'));
   assert.equal(box.items[0].severity, 'urgent', 'lo urgente primero');
 
   // Descartar el aviso urgente con la acción que trae la bandeja, y deshacerlo.

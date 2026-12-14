@@ -465,7 +465,10 @@ test('una revisión: solo consultas, avisos validados, sin repetir, con su gasto
   assert.deepEqual(JSON.parse(run.tool_calls), [{ connector: 'cmdb', tool: 'buscar', status: 'ok', arguments: '{}' }]);
   assert.ok(Math.abs(monthSpend(db, { projectId: A.id }) - before - 0.2) < 1e-9, 'el gasto cuenta en el presupuesto del proyecto');
   assert.ok(monthSpend(db, { agentId: 'it-manager' }) >= 0.2);
-  assert.equal((await root.call('GET', '/api/watch/count')).data.new >= 3, true);
+  // El IT Manager digiere los avisos: solo cuenta lo que de verdad te interrumpe (lo demás va al parte del día).
+  const loud = db.prepare("SELECT COUNT(*) AS n FROM watch_items WHERE watch_id = ? AND status = 'new' AND triage = 'decide' AND triage_interrupt = 1").get(w.id).n;
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM watch_items WHERE watch_id = ? AND triage IS NULL').get(w.id).n, 0, 'cada aviso nuevo, pensado');
+  assert.equal((await root.call('GET', '/api/watch/count')).data.new >= loud, true);
   assert.ok(db.prepare("SELECT 1 AS x FROM events WHERE type = 'watch_item_urgent'").get());
   await wait(() => sent.length > 0, 'el aviso urgente llega al canal de avisos');
   notifier.stop();
@@ -612,6 +615,8 @@ test('posponer un aviso lo quita de pendientes y vuelve como recordatorio cuando
   await runWatch(db, runtime, vault, w.id);
   const items = (await root.call('GET', '/api/watch')).data.items.filter((i) => i.watch_id === w.id);
   const s1 = items.find((i) => i.source_key === 's1');
+  // Que este te interrumpa (lo decides tú), para ver que posponerlo lo quita de lo pendiente.
+  db.prepare("UPDATE watch_items SET triage = 'decide', triage_interrupt = 1 WHERE id = ?").run(s1.id);
   const before = (await root.call('GET', '/api/watch/count')).data.new;
   assert.equal((await mia.call('POST', `/api/watch/items/${s1.id}/snooze`, { until: Date.now() + 3_600_000 })).status, 404);
   assert.equal((await root.call('POST', `/api/watch/items/${s1.id}/snooze`, { until: Date.now() - 1000 })).status, 400, 'en el pasado no');

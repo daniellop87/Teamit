@@ -24,6 +24,12 @@ const WORKER = fileURLToPath(import.meta.url);
  */
 export const CONDITIONAL_BLOCKS = {
   'tickets.modo_plan': 'Solo en proyectos cuya autonomía pide aprobar el plan antes de actuar.',
+  'manager.ensenado.intro': 'Solo cuando la persona le ha enseñado al IT Manager cómo actuar («Así no», «Hazlo siempre así»): encabeza esas reglas en las revisiones y en los encargos.',
+  'manager.encargo.intro': 'Solo en las tareas que el IT Manager encarga a un agente desde un aviso.',
+  'manager.tarjeta.linea': 'Solo en las tarjetas de aviso que llegan a la Bandeja (lo crítico): qué revisó y qué propone.',
+  'manager.parte.titulo': 'Solo en el «Parte del día» de la Bandeja, sin modo aprendizaje.',
+  'manager.parte.titulo_aprendizaje': 'Solo en el «Parte del día» de la Bandeja, en modo aprendizaje.',
+  'manager.parte.intro': 'Solo en el «Parte del día» de la Bandeja: la frase de arriba.',
   'expertos.reglas': 'Solo cuando hay expertos en el equipo (cada experto aparece en el mapa).',
   'agentes.consulta': 'Solo cuando un agente le pregunta algo a otro desde un ticket.',
   'agentes.consulta.cadena': 'Solo cuando el ticket cuelga de otro (una consulta o una delegación): a quién de la cadena ya no puede preguntar.',
