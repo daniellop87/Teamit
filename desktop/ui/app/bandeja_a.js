@@ -381,9 +381,32 @@
       return [
         h('div', { class: 'ba-hd' }, h('h1', null, title), h('div', { class: 'ba-tools' },
           TM.bandejaEquipo ? TM.bandejaEquipo.levelButton(env.box(), { reload: () => env.reload(300) }) : null,
-          ui.btn('Vigilancias', { ghost: true, icon: 'eye', onclick: () => env.openVigilancias(), title: 'Qué se vigila y cada cuánto' }), check, focus)),
+          ui.btn('Vigilancias', { ghost: true, icon: 'eye', onclick: () => env.openVigilancias(), title: 'Qué se vigila y cada cuánto' }),
+          ui.btn('Revisar y limpiar', { ghost: true, icon: 'check', onclick: () => cleanup(), title: 'Junta los repetidos, pasa al equipo lo que es de otra persona y cierra lo que ya no tiene sentido. Nunca aprueba nada.' }),
+          check, focus)),
         h('div', { class: 'ba-sub' }, sub),
       ];
+    }
+    // «Revisar y limpiar»: primero enseña qué haría (sin tocar nada) y, con el «sí», lo hace. Lo retirado se recupera en «Retirados».
+    async function cleanup() {
+      let plan;
+      try { plan = await TM.api('/api/inbox/cleanup?dry=1', { method: 'POST', body: {} }); } catch (e) { TM.toast(e.message, { kind: 'bad' }); return; }
+      const n = plan.closed.length + plan.rescoped.length;
+      if (!n) { TM.toast('Está limpia: no hay repetidos ni avisos de otras personas', { kind: 'ok' }); return; }
+      const list = (rows, fmt) => h('ul', { class: 'ba-clean' }, rows.slice(0, 40).map((r) => h('li', null, fmt(r))));
+      const body = h('div', null,
+        plan.closed.length ? h('p', null, h('b', null, plan.closed.length + ' se cierran'), ' (repetidos u obsoletos):') : null,
+        plan.closed.length ? list(plan.closed, (r) => r.title + ' — ' + r.reason) : null,
+        plan.rescoped.length ? h('p', null, h('b', null, plan.rescoped.length + ' pasan al equipo'), ' (son de otra persona):') : null,
+        plan.rescoped.length ? list(plan.rescoped, (r) => r.title + ' — de ' + r.owner) : null,
+        h('p', null, 'Quedan ' + plan.remaining.length + ' tuyos. No se aprueba nada y lo cerrado se puede recuperar en «Retirados».'));
+      const ok = await TM.modal({ title: 'Revisar y limpiar la Bandeja', wide: true, body, actions: [{ label: 'Cancelar', run: () => null }, { label: 'Limpiar', primary: true, run: () => true }] });
+      if (!ok) return;
+      try {
+        const r = await TM.api('/api/inbox/cleanup', { method: 'POST', body: {} });
+        TM.toast('Hecho: ' + r.closed.length + ' cerrados y ' + r.rescoped.length + ' pasados al equipo', { kind: 'ok' });
+        TM.emit('change'); env.reload(300);
+      } catch (e) { TM.toast(e.message, { kind: 'bad' }); }
     }
     function setF(patch) { f = { ...f, ...patch }; saveF(); showAll = false; paint(); }
     function pick(anchor, dim, label) {
