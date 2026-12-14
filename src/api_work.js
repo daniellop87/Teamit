@@ -5,6 +5,7 @@ import { listMessages, postMessage, chatTeam } from './work_chat.js';
 import { linksText, workLinks } from './work_links.js';
 import { CHANNEL_INFO } from './design_hub.js';
 import { answerQuestion } from './messaging.js';
+import { fixNeed } from './work_needs.js';
 import { FeedbackError, agentFeedback, deleteFeedback, giveFeedback, updateFeedback } from './agent_feedback.js';
 
 /**
@@ -19,6 +20,7 @@ import { FeedbackError, agentFeedback, deleteFeedback, giveFeedback, updateFeedb
  *   GET    /api/feedback?agent_id=             lo aprendido de un agente (su ficha en Equipo). Cualquiera con sesión.
  *   POST   /api/feedback                       lo mismo fuera de un encargo (desde su ficha). Administradores.
  *   PATCH  /api/feedback/:id  · DELETE         cambiarlo u olvidarlo. Quien lo dijo o un administrador.
+ *   POST   /api/work/:id/needs/:need/fix       arreglar lo que le falta (activar un conector, dejar las consultas del hub como consulta).
  * Un miembro solo llega a los encargos de sus proyectos (lo demás responde 404, como el resto de Teamit).
  */
 export async function workApi({ db, req, res, url, user, parts, h, access, runtime = null }) {
@@ -77,11 +79,13 @@ export async function workApi({ db, req, res, url, user, parts, h, access, runti
     if (sub === 'tasks' && sub2 && m === 'POST') {
       act();
       const b = await h.readJson(req);
-      const c = { user, comment: b.comment };
+      const c = { user, comment: b.comment, force: !!b.force, reason: b.reason ?? '' };
       if (sub3 === 'accept') return send(200, acceptTask(db, h.jobs, work, sub2, c));
       if (sub3 === 'return') return send(200, returnTask(db, h.jobs, work, sub2, { comment: b.comment }, { user }));
       if (sub3 === 'move') return send(200, moveTask(db, h.jobs, work, sub2, b.column, c));
     }
+    // Arreglo de un clic de lo que le falta al proyecto (un conector apagado, consultas del hub por aprobar).
+    if (sub === 'needs' && sub2 && sub3 === 'fix' && m === 'POST') { act(); return send(200, fixNeed(db, work, decodeURIComponent(sub2), { user })); }
     return false;
   }
   try {
@@ -95,7 +99,7 @@ export async function workApi({ db, req, res, url, user, parts, h, access, runti
         const d = workDetail(db, id, { user, access });
         return send(200, { ...d, ...workCockpit(db, d), channels: Object.fromEntries(Object.entries(CHANNEL_INFO).map(([k, v]) => [k, v.label])) });
       }
-      if (id && sub && ['connectors', 'chat', 'items', 'questions', 'tasks', 'links'].includes(sub)) return await cockpitRoutes({ id, sub, sub2, parts });
+      if (id && sub && ['connectors', 'chat', 'items', 'questions', 'tasks', 'links', 'needs'].includes(sub)) return await cockpitRoutes({ id, sub, sub2, parts });
       if (id && !sub && m === 'PATCH') {
         updateWork(db, id, await h.readJson(req), { user, access });
         return send(200, workDetail(db, id, { user, access }));

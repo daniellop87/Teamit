@@ -113,7 +113,7 @@ test('estado del encargo: planificando, en marcha, bloqueado, te espera, en revi
   assert.equal(done.state, 'done');
   assert.equal(done.progress, 100);
   const mid = workState({ tickets: [t('done'), t('review'), t('in_progress'), t('todo')] });
-  assert.equal(mid.progress, Math.round(((1 + 0.85 + 0.5) / 4) * 100));
+  assert.equal(mid.progress, Math.round(((1 + 0.6 + 0.5) / 4) * 100), "en revisión no es hecha");
   assert.equal(mid.counts.total, 4);
 });
 

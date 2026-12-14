@@ -5,6 +5,8 @@ import { rollupParents } from './rollup.js';
 import { WorkError, workOfTicket } from './work.js';
 import { workConnectorsView } from './work_connectors.js';
 import { workLinks } from './work_links.js';
+import { evidenceOf, ticketVerified } from './work_evidence.js';
+import { connectorNeeds } from './work_needs.js';
 
 /**
  * El panel de control del proyecto de trabajo (lo que ve la persona al abrirlo): resumen, panel de hallazgos y decisiones,
@@ -43,14 +45,17 @@ const STATUS_OF_COLUMN = { pendiente: 'todo', en_curso: 'in_progress', esperando
 
 /* ---------------------------------------------------------------- resumen */
 
-const DEP_LABEL = { decision: ['decisión', 'decisiones'], pregunta: ['pregunta', 'preguntas'], faltante: ['dato que no encuentran', 'datos que no encuentran'], aprobacion: ['plan por aprobar', 'planes por aprobar'], revision: ['tarea por revisar', 'tareas por revisar'] };
+const DEP_LABEL = { conector: ['conector por arreglar', 'conectores por arreglar'], comprobar: ['tarea sin evidencia', 'tareas sin evidencia'], decision: ['decisión', 'decisiones'], pregunta: ['pregunta', 'preguntas'], faltante: ['dato que no encuentran', 'datos que no encuentran'], aprobacion: ['plan por aprobar', 'planes por aprobar'], revision: ['tarea por revisar', 'tareas por revisar'] };
 
 /**
  * La frase de estado de un vistazo (función pura, probada). Prioridad: terminado; te espera (algo depende de ti); bloqueado; sin arrancar;
  * en marcha. `depends`: [{ type }], `blocked`: [{ title, agent }].
  */
-export function summaryState({ state = 'planning', progress = 0, depends = [], blocked = [] } = {}) {
-  if (state === 'done') return { key: 'done', tone: 'ok', headline: 'Terminado · 100 %', reason: 'Todas las tareas están cerradas. Falta revisar los entregables.' };
+export function summaryState({ state = 'planning', progress = 0, depends = [], blocked = [], missing = [] } = {}) {
+  if (state === 'done') return { key: 'done', tone: 'ok', headline: 'Terminado · 100 %', reason: 'Todas las tareas están cerradas con evidencia de lo hecho.' };
+  if (state === 'incomplete' && !depends.some((d) => d.type !== 'comprobar')) {
+    return { key: 'incomplete', tone: 'warn', headline: `Falta comprobar · ${progress} %`, reason: missing.length ? `Las tareas están cerradas, pero falta ${missing.join(' y ')}.` : 'Hay tareas cerradas sin evidencia de lo hecho.' };
+  }
   if (depends.length) {
     const by = {};
     for (const d of depends) { const t = d.type === 'pregunta_agente' ? 'pregunta' : d.type; by[t] = (by[t] ?? 0) + 1; }
@@ -69,9 +74,11 @@ const rankOf = (n, now) => (n.importance ?? 0) + Math.max(0, 20 - Math.floor((no
 const levelOf = (imp) => (imp >= 70 ? 'alta' : imp >= 45 ? 'media' : 'baja');
 
 /** Todo lo que el proyecto necesita de la persona, numerado. Cada elemento lleva las acciones que admite en línea. */
-function dependsOnYou({ detail, open, reviewTasks, pendingQuestions }) {
+function dependsOnYou({ detail, open, reviewTasks, pendingQuestions, needs = [] }) {
   const out = [];
   const add = (x) => out.push({ n: out.length + 1, ...x });
+  // Lo primero: los conectores que faltan (sin ellos el equipo trabaja a ciegas).
+  for (const n of needs) add({ type: 'conector', id: n.id, title: n.title, detail: n.detail, connector: n.connector, fix: n.fix, label: n.label, link: n.link ?? '', blocking: n.blocking, tools: n.tools ?? [], actions: ['arreglar'] });
   for (const n of open.filter((x) => x.kind === 'por_decidir').sort((a, b) => b.importance - a.importance)) {
     const meta = parse(n.meta, {});
     add({ type: 'decision', id: n.id, title: n.title, agent_id: n.agent_id, agent: nameOf(detail, n.agent_id), ticket_id: n.ticket_id, options: meta.options ?? [], recommendation: meta.recommendation ?? '', why: meta.why ?? '', actions: ['decidir'] });
@@ -85,9 +92,12 @@ function dependsOnYou({ detail, open, reviewTasks, pendingQuestions }) {
   }
   for (const a of detail.waiting.filter((x) => x.kind === 'aprobacion')) add({ type: 'aprobacion', id: a.id, title: a.title, agent: a.agent, ticket_id: a.ticket_id, link: a.link, perm: a.perm ?? null, actions: ['abrir'] });
   for (const a of detail.waiting.filter((x) => x.kind === 'cambio')) add({ type: 'cambio', id: a.id, title: a.title, agent_id: a.agent_id, agent: a.agent, ticket_id: a.ticket_id, link: a.link, repeats: a.repeats, perm: a.perm ?? null, actions: ['permiso'] });
-  for (const t of reviewTasks) add({ type: 'revision', id: t.id, title: t.title, agent_id: t.assignee_id, agent: t.assignee, ticket_id: t.id, result: t.result, actions: ['aceptar', 'devolver'] });
+  for (const t of reviewTasks) add({ type: 'revision', id: t.id, title: t.title, agent_id: t.assignee_id, agent: t.assignee, ticket_id: t.id, result: t.result, verified_ok: hasEvidence(t), actions: ['aceptar', 'devolver'] });
+  // Cerradas sin evidencia: relanzarlas (vuelven al agente) o darlas por buenas diciendo por qué.
+  for (const t of detail.tasks.filter((x) => x.status === 'done' && x.verified === false && x.kind !== 'consulta')) add({ type: 'comprobar', id: t.id, title: t.title, agent_id: t.assignee_id, agent: t.assignee, ticket_id: t.id, actions: ['relanzar', 'dar_por_buena'] });
   return out;
 }
+const hasEvidence = (t) => !!t.evidence && (t.evidence.reads + t.evidence.writes) > 0;
 const nameOf = (detail, id) => detail.team.find((m) => m.id === id)?.name ?? (id ? id : '');
 
 /** Todo el panel de control de un proyecto de trabajo a partir de su detalle. */
@@ -99,7 +109,9 @@ export function workCockpit(db, detail, { now = Date.now() } = {}) {
   const questionTickets = new Set(detail.waiting.filter((x) => x.kind === 'pregunta').map((x) => x.ticket_id));
   const pendingQuestions = detail.waiting.filter((x) => x.kind === 'pregunta').map((x) => ({ id: x.id, title: x.title, agent: x.agent, ticket_id: x.ticket_id, agent_id: detail.tasks.find((t) => t.id === x.ticket_id)?.assignee_id ?? null }));
   const reviewTasks = detail.tasks.filter((t) => t.status === 'review' && t.kind !== 'consulta');
-  const depends = dependsOnYou({ detail, open, reviewTasks, pendingQuestions });
+  let needs = [];
+  try { needs = connectorNeeds(db, { name: detail.name, goal: detail.goal, project_id: detail.project?.id }); } catch { needs = []; }
+  const depends = dependsOnYou({ detail, open, reviewTasks, pendingQuestions, needs });
 
   // Tablero
   const cards = detail.tasks.map((t) => {
@@ -111,7 +123,7 @@ export function workCockpit(db, detail, { now = Date.now() } = {}) {
       assignee_id: t.assignee_id, assignee: t.assignee, area: agent?.title || '', parent_id: t.parent_id,
       depends_on: deps.map((d) => ({ id: d.id, title: clip(d.title, 70), status: d.status })), created_at: t.created_at, updated_at: t.updated_at,
       age_since: t.status === 'done' ? (t.ended_at ?? t.updated_at) : (t.updated_at ?? t.created_at), result: clip(t.result, 200),
-      can_accept: t.status === 'review', liked: t.liked,
+      can_accept: t.status === 'review', liked: t.liked, verified: t.verified, evidence: t.evidence,
     };
   });
   const columns = BOARD_COLUMNS.map((c) => ({ ...c, count: cards.filter((x) => x.column === c.id).length }));
@@ -120,15 +132,17 @@ export function workCockpit(db, detail, { now = Date.now() } = {}) {
   // Estado por agente
   const byAgent = detail.team.filter((m) => m.tasks.some((t) => t.kind !== 'consulta')).map((m) => {
     const own = m.tasks.filter((t) => t.kind !== 'consulta');
+    const verifiedOf = (t) => detail.tasks.find((x) => x.id === t.id)?.verified !== false;
     const done = own.filter((t) => t.status === 'done').length, review = own.filter((t) => t.status === 'review').length;
-    return { id: m.id, name: m.name, total: own.length, done, review, ratio: own.length ? Math.round(((done + review * 0.85) / own.length) * 100) : 0, now: m.now ?? null };
+    const solid = own.filter((t) => t.status === 'done' && verifiedOf(t)).length;
+    return { id: m.id, name: m.name, total: own.length, done, review, ratio: own.length ? Math.round(((solid + (done - solid) * 0.6 + review * 0.6) / own.length) * 100) : 0, now: m.now ?? null };
   });
 
   // Lo importante
   const important = notes.filter((n) => ['hallazgo', 'riesgo', 'decision'].includes(n.kind)).sort((a, b) => rankOf(b, now) - rankOf(a, now)).slice(0, 6)
     .map((n) => ({ id: n.id, kind: n.kind, title: n.title, body: n.body, level: n.level, importance: n.importance, importance_label: levelOf(n.importance), agent_id: n.agent_id, agent: nameOf(detail, n.agent_id) || (n.kind === 'decision' ? 'Tú' : ''), ticket_id: n.ticket_id, at: n.created_at }));
 
-  const state = summaryState({ state: detail.state, progress: detail.progress, depends, blocked });
+  const state = summaryState({ state: detail.state, progress: detail.progress, depends, blocked, missing: detail.evidence?.deliverable?.missing ?? [] });
   const connectors = workConnectorsView(db, detail.id);
   const links = workLinks(db, detail.id);
 
@@ -153,7 +167,8 @@ export function workCockpit(db, detail, { now = Date.now() } = {}) {
   return {
     summary: {
       ...state, progress: detail.progress, counts: Object.fromEntries(columns.map((c) => [c.id, c.count])), total: cards.length,
-      depends, blocked, by_agent: byAgent, important, last: detail.feed.slice(0, 5),
+      depends, blocked, by_agent: byAgent, important, last: detail.feed.slice(0, 5), blind: needs.some((n) => n.blocking),
+      evidence: detail.evidence ?? null, steps: detail.steps ?? null,
       connectors: { narrowed: connectors.narrowed, used: connectors.items.filter((c) => c.selected && c.usable).map((c) => ({ id: c.id, name: c.name, state: c.state })), total: connectors.items.length },
       links: links.slice(0, 6),
     },
@@ -284,12 +299,13 @@ export function recordQuestionAnswer(db, worker, work, { question, answer, by, n
 }
 
 /** Acepta una tarea en revisión (pasa a Hecha) o mueve cualquier tarea a otra columna. Los padres se ponen al día (rollup). */
-export function moveTask(db, worker, work, ticketId, column, { user, comment = '', now = Date.now() }) {
+export function moveTask(db, worker, work, ticketId, column, { user, comment = '', force = false, reason = '', now = Date.now() }) {
   const t = T(db, ticketId);
   if (!t || workOfTicket(db, ticketId) !== work.id) throw new WorkError('Tarea no encontrada', 404);
   const to = STATUS_OF_COLUMN[column];
   if (!to) throw new WorkError('Columna desconocida', 400);
   if (to === 'done' && Number(db.prepare("SELECT COUNT(*) AS n FROM tickets WHERE parent_id = ? AND status NOT IN ('done')").get(t.id).n) > 0) throw new WorkError('Tiene tareas hijas sin cerrar', 409);
+  if (to === 'done' && t.status !== 'done') requireEvidence(db, work, t, { force, reason, user, now });
   const from = t.status;
   if (to !== from) db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?').run(to, now, t.id);
   const by = user.username;
@@ -298,6 +314,27 @@ export function moveTask(db, worker, work, ticketId, column, { user, comment = '
   if (to === 'in_progress' && from !== 'in_progress' && t.assignee_id) { try { worker?.enqueue(t.id, `user:${by}`); } catch { /* ya en cola */ } }
   logEvent(db, { actor: `user:${by}`, type: 'work_task_moved', entity_type: 'ticket', entity_id: t.id, project_id: work.project_id, detail: { from, to } });
   return T(db, t.id);
+}
+
+/**
+ * Una tarea pasa a «Hecha» solo con evidencia de lo hecho (alguna herramienta usada con éxito, suya o de sus subtareas, o un
+ * cambio aplicado). Sin ella, la persona puede darla por buena igualmente (force) diciendo por qué: queda anotado en la
+ * tarea y en la actividad del proyecto.
+ */
+export function requireEvidence(db, work, t, { force = false, reason = '', user, now = Date.now() }) {
+  const tickets = db.prepare('SELECT id, title, status, parent_id, evidence_override FROM tickets WHERE work_id = ? OR id = ?').all(work.id, t.id);
+  const runs = db.prepare(`SELECT id, ticket_id, agent_id, status, started_at, finished_at, tool_calls FROM runs WHERE ticket_id IN (${tickets.map(() => '?').join(',')})`).all(...tickets.map((x) => x.id));
+  const shaped = tickets.map((x) => ({ ...x, runs: runs.filter((r) => r.ticket_id === x.id), status: x.id === t.id ? 'done' : x.status }));
+  const me = shaped.find((x) => x.id === t.id) ?? { ...t, status: 'done', runs: [] };
+  if (/^Consulta de /.test(t.title ?? '') && t.parent_id) return;
+  if (ticketVerified(me, shaped, evidenceOf(db, shaped))) return;
+  const why = String(reason ?? '').trim();
+  if (!force) throw new WorkError('No hay evidencia de lo hecho: ninguna herramienta usada ni cambio aplicado. Relánzala o dala por buena diciendo por qué.', 409);
+  if (!why) throw new WorkError('Di por qué la das por buena sin evidencia', 400);
+  const by = user?.username ?? '';
+  db.prepare('UPDATE tickets SET evidence_override = ? WHERE id = ?').run(JSON.stringify({ by, reason: clip(why, 300), at: now }), t.id);
+  db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), t.id, 'humano', clip(`${by}: la doy por hecha sin evidencia: ${why}`, 4000), now);
+  logEvent(db, { actor: `user:${by}`, type: 'work_task_forced_done', entity_type: 'ticket', entity_id: t.id, project_id: work.project_id, detail: { reason: clip(why, 300) } });
 }
 
 /** Acepta el resultado de una tarea en revisión. */

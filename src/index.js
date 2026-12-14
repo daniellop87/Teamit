@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { dirname, join } from 'node:path';
 import { openDb, migrate } from './db.js';
 import { seedDefaultTeam } from './seed.js';
-import { backfillWork } from './work.js';
+import { backfillWork, recomputeWorkProgress } from './work.js';
 import { canAct, getRuntime, recoverOrphans, startHeartbeat, startWatchdog } from './runner.js';
 import { repairStuckWork } from './rollup.js';
 import { startTickets } from './dispatch.js';
@@ -148,6 +148,12 @@ try {
     startTickets(db, worker, fixed.requeue);
   }
 } catch (err) { console.error('No se pudieron revisar las tareas atascadas:', err.message); }
+// Una vez: el progreso de los proyectos de trabajo cuenta con la evidencia (lo cerrado sin evidencia o sin entregable deja de
+// ser 100 %). Solo deja una nota en su actividad: no relanza nada.
+try {
+  const recomputed = recomputeWorkProgress(db);
+  if (recomputed.length) console.log(`Proyectos de trabajo: progreso recalculado con la evidencia en ${recomputed.length} (${recomputed.map((w) => `${w.name} ${w.progress} %`).join(', ')}).`);
+} catch (err) { console.error('No se pudo recalcular el progreso de los proyectos de trabajo:', err.message); }
 
 // Copias de seguridad automaticas (cada 24 h, se conservan 7). TEAMIT_BACKUP_EVERY_HOURS=0 las desactiva.
 const backups = startBackups(db, {

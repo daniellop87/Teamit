@@ -10,7 +10,9 @@ import { findDesignHub, isHubDesignWrite, isHubReadTool, looksLikeDesignHub, all
 import { classifyTool, createRule, toolForClassify } from '../src/permissions.js';
 import { addNative, CMDB_TOOLS, HUB_TOOLS } from './helpers/native-connectors.mjs';
 import { randomUUID } from 'node:crypto';
-import { createWork } from '../src/work.js';
+import { createWork, recomputeWorkProgress, workDetail, workState } from '../src/work.js';
+import { acceptTask, workCockpit } from '../src/work_cockpit.js';
+import { blindNeeds, connectorNeeds, fixNeed } from '../src/work_needs.js';
 import { runTicket } from '../src/runner.js';
 import { INFRA_AGENTS, infraLines, routeTopic } from '../src/infra_sources.js';
 import { MAX_BOUNCES, isAccessAsk, shouldBounce } from '../src/tools_first.js';
@@ -195,4 +197,105 @@ test('la habilidad de infraestructura ya sembrada recibe una vez la sección de 
   const body = db.prepare("SELECT body FROM skill_docs WHERE id = 'hab-infra-cliente'").get().body;
   assert.equal(body.match(/Microsoft 365, Entra ID e Intune en la CMDB/g).length, 1);
   assert.deepEqual(ensureInfraSkill(db), [], 'idempotente');
+});
+
+/* ---------------------------------------------------------------- hecho con evidencia; el progreso de verdad */
+
+export function runWith(db, ticketId, agentId, tools) {
+  const now = Date.now();
+  db.prepare("INSERT INTO runs (id, ticket_id, agent_id, status, started_at, finished_at, output, tool_calls) VALUES (?, ?, ?, 'succeeded', ?, ?, 'ok', ?)").run(randomUUID(), ticketId, agentId, now - 1000, now, JSON.stringify(tools));
+}
+const ok = (connector, tool, extra = {}) => ({ connector, tool, status: 'ok', ...extra });
+/** Como Agora: seis tareas «hechas», solo lecturas de la CMDB y del hub, ningún diseño escrito. */
+function agoraDone(db) {
+  const s = seedAgora(db);
+  const ids = ['Inventario AD', 'Estado Entra ID', 'Riesgos', 'Diseñar flujo', 'Inventario Intune', 'Reverificar'].map((title) => addTicket(db, s.w.id, { title, status: 'done', assignee: 'sysadmin' }));
+  allowHubReads(db);
+  for (const id of ids.slice(0, 5)) runWith(db, id, 'sysadmin', [ok('Bandit CMDB', 'customer_overview'), ok('Diseñador de Migración IT — toda la aplicación', 'intune_listar_proyectos')]);
+  return { ...s, ids };
+}
+
+test('todo «hecho» sin diseño en el hub ni evidencia no es 100 %: falta comprobar y se dice qué', () => {
+  const db = freshDb();
+  const { w, ids } = agoraDone(db);
+  const d = workDetail(db, w.id);
+  assert.equal(d.state, 'incomplete');
+  assert.ok(d.progress < 100);
+  assert.equal(d.evidence.deliverable.missing.length, 2);
+  assert.deepEqual(d.evidence.unverified.map((t) => t.id), [ids[5]], 'la que no usó ninguna herramienta');
+  const c = workCockpit(db, d);
+  assert.equal(c.summary.key, 'incomplete');
+  assert.match(c.summary.headline, /^Falta comprobar · \d+ %$/);
+  assert.ok(c.summary.depends.some((x) => x.type === 'comprobar' && x.id === ids[5]));
+  // Con el diseño escrito en el hub y sus huecos revisados, y la última con evidencia: terminado.
+  runWith(db, ids[3], 'sysadmin', [ok('Diseñador de Migración IT — toda la aplicación', 'intune_set_migracion_entra', { arguments: JSON.stringify({ proyecto_id: 'p-42' }), preview: JSON.stringify({ version: 3 }) }), ok('Diseñador de Migración IT — toda la aplicación', 'intune_huecos')]);
+  runWith(db, ids[5], 'sysadmin', [ok('Bandit CMDB', 'search_cis')]);
+  const d2 = workDetail(db, w.id);
+  assert.equal(d2.state, 'done');
+  assert.equal(d2.progress, 100);
+  assert.deepEqual(d2.evidence.design.ids, ['p-42']);
+  assert.equal(d2.evidence.design.written[0].version, '3');
+});
+
+test('en revisión no es hecha', () => {
+  const t = (status) => ({ id: randomUUID(), status });
+  const a = workState({ tickets: [t('review'), t('review')] });
+  assert.equal(a.state, 'review');
+  assert.ok(a.progress <= 60);
+  const tickets = [t('done'), t('done')];
+  const b = workState({ tickets, verified: new Set([tickets[0].id]) });
+  assert.equal(b.state, 'incomplete', 'cerrada sin evidencia');
+  assert.equal(workState({ tickets, verified: new Set(tickets.map((x) => x.id)) }).state, 'done');
+  assert.equal(workState({ tickets, verified: new Set(tickets.map((x) => x.id)), deliverable: { ok: false, missing: ['x'] } }).state, 'incomplete');
+});
+
+test('aceptar una tarea sin evidencia: no, salvo que la persona la dé por buena diciendo por qué', () => {
+  const db = freshDb();
+  const { w } = seedAgora(db);
+  const user = { username: 'ana', role: 'admin' };
+  const t = addTicket(db, w.id, { title: 'Revisar licencias', status: 'review' });
+  assert.throws(() => acceptTask(db, null, w, t, { user }), /No hay evidencia/);
+  assert.throws(() => acceptTask(db, null, w, t, { user, force: true }), /Di por qué/);
+  acceptTask(db, null, w, t, { user, force: true, reason: 'Lo revisé yo en el portal' });
+  assert.equal(db.prepare('SELECT status FROM tickets WHERE id = ?').get(t).status, 'done');
+  assert.match(db.prepare('SELECT evidence_override FROM tickets WHERE id = ?').get(t).evidence_override, /Lo revisé yo/);
+  const t2 = addTicket(db, w.id, { title: 'Inventario', status: 'review' });
+  runWith(db, t2, 'sysadmin', [ok('Bandit CMDB', 'search_cis')]);
+  acceptTask(db, null, w, t2, { user });
+  assert.equal(db.prepare('SELECT status FROM tickets WHERE id = ?').get(t2).status, 'done');
+});
+
+test('recalcular Agora al arrancar: una vez, nota en la actividad, sin relanzar nada', () => {
+  const db = freshDb();
+  const { w } = agoraDone(db);
+  const r = recomputeWorkProgress(db);
+  assert.equal(r.length, 1);
+  assert.ok(r[0].progress < 100);
+  assert.deepEqual(recomputeWorkProgress(db), [], 'idempotente');
+  const notes = db.prepare("SELECT * FROM work_notes WHERE work_id = ? AND title = 'Progreso recalculado con la evidencia'").all(w.id);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].body, /Antes 100 %, ahora \d+ %/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM jobs').get().n, 0, 'no se relanza nada');
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM tickets WHERE status != 'done'").get().n, 0, 'ninguna tarea cambia');
+});
+
+/* ---------------------------------------------------------------- conectores que faltan */
+
+test('estudio de diseño sin hub: aviso que bloquea; con hub, «Dejarlas como consulta» de un clic', () => {
+  const db = freshDb();
+  const { w } = seedAgora(db, { hub: false });
+  const n1 = connectorNeeds(db, w);
+  assert.deepEqual(n1.map((n) => [n.fix, n.blocking]), [['import', true]]);
+  assert.equal(blindNeeds(db, w).length, 1);
+  addNative(db, 'Diseñador de Migración IT — toda la aplicación', HUB_TOOLS);
+  const n2 = connectorNeeds(db, w);
+  assert.equal(n2[0].fix, 'allow_reads');
+  assert.equal(n2[0].blocking, false);
+  assert.throws(() => fixNeed(db, w, n2[0].id, { user: { username: 'ana', role: 'member' } }), /administrador/);
+  const r = fixNeed(db, w, n2[0].id, { user: { username: 'root', role: 'admin' } });
+  assert.ok(r.changed.includes('intune_huecos'));
+  assert.equal(connectorNeeds(db, w).length, 0);
+  // Hub importado pero apagado: «Activarlo».
+  db.prepare("UPDATE connectors SET enabled = 0 WHERE name LIKE 'Diseñador%'").run();
+  assert.equal(connectorNeeds(db, w)[0].fix, 'enable');
 });
