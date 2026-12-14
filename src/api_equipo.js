@@ -92,13 +92,13 @@ export async function equipoApi({ db, vault, app, tokens, req, res, user, parts,
   if (!who) throw new h.HttpError(401, 'No has iniciado sesión');
   if (who.role !== 'admin') throw new h.HttpError(403, 'Solo para administradores');
   if (req.method === 'GET') {
-    h.send(res, 200, { ...(await prepNeeded(db, { env })), unsandboxed: unsandboxedState(env) });
+    h.send(res, 200, { ...(await prepNeeded(db, { env, settingsFile: app?.settingsFile ?? null, locked: app?.locked ?? [] })), unsandboxed: unsandboxedState(env) });
     return true;
   }
   if (req.method !== 'POST') throw new h.HttpError(405, 'Método no permitido');
   const body = await h.readJson(req).catch(() => ({}));
   const report = await prepareTeam(db, vault, {
-    dryRun: !!body?.dry_run, author: authorOf(who), env, settingsFile: app?.settingsFile ?? null, ...(discover ? { discover } : {}),
+    dryRun: !!body?.dry_run, author: authorOf(who), env, settingsFile: app?.settingsFile ?? null, locked: app?.locked ?? [], ...(discover ? { discover } : {}),
   }).catch((e) => { throw new h.HttpError(e.status ?? 500, e.message); });
   res.auditEntity = report.dry_run ? 'simulacion' : 'preparar';
   h.send(res, 200, report);

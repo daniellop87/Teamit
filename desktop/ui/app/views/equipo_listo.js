@@ -34,6 +34,7 @@
     let r;
     try { r = await api('equipo/preparar', { method: 'POST', body: { dry_run: dry } }); } catch (e) { TM.toast(e.message || 'No se pudo', { kind: 'bad' }); return; }
     await TM.modal({ title: dry ? 'Poner el equipo a trabajar · simulación' : 'El equipo, listo para trabajar', wide: true, body: report(r),
+      cancelLabel: 'Cerrar',
       actions: dry ? [{ label: 'Hacerlo de verdad', primary: true, run: () => { setTimeout(() => run(false, after), 0); return true; } }] : [] });
     if (!dry && after) after(r);
   }

@@ -235,11 +235,13 @@ async function stepInfra(db, vault, { dry, discover, actor }) {
 }
 
 /** 6. Trabajo automático y autonomía del proyecto General. */
-function stepAutonomy(db, { dry, actor, env, settingsFile }) {
+function stepAutonomy(db, { dry, actor, env, settingsFile, locked = [] }) {
   const items = [];
   const on = env.TEAMIT_AUTORUN !== '0';
+  const saved = settingsFile ? readSettingsFile(settingsFile).autorun : undefined;
   if (on) items.push(item('Trabajo automático', STATUS.already, 'Encendido: los agentes empiezan solos lo que tienen asignado.'));
-  else if (!settingsFile || readSettingsFile(settingsFile).autorun !== false) items.push(item('Trabajo automático', STATUS.failed, 'Lo apaga la variable TEAMIT_AUTORUN=0 al arrancar: quítala y reinicia Teamit.'));
+  else if (!settingsFile || locked.includes('autorun')) items.push(item('Trabajo automático', STATUS.failed, 'Lo apaga la variable TEAMIT_AUTORUN=0 al arrancar: quítala y reinicia Teamit.'));
+  else if (saved === true) items.push(item('Trabajo automático', STATUS.already, 'Guardado como encendido: se aplica al reiniciar Teamit.'));
   else if (dry) items.push(item('Trabajo automático', STATUS.plan, 'Se encendería (al reiniciar Teamit).'));
   else {
     try { writeSettingsFile(settingsFile, { ...readSettingsFile(settingsFile), autorun: true }); items.push(item('Trabajo automático', STATUS.done, 'Encendido: se aplica al reiniciar Teamit.')); } catch (e) { items.push(item('Trabajo automático', STATUS.failed, err(e))); }
@@ -291,7 +293,7 @@ let running = null;
  * { dry_run, author, at, steps: [{ id, title, status, items: [{ name, status, detail }] }], status: { alone, asks, blocked } }.
  * Dos a la vez no: el segundo recibe un 409.
  */
-export async function prepareTeam(db, vault, { dryRun = false, author = DEFAULT_AUTHOR, env = process.env, settingsFile = null, discover = discoverTools } = {}) {
+export async function prepareTeam(db, vault, { dryRun = false, author = DEFAULT_AUTHOR, env = process.env, settingsFile = null, locked = [], discover = discoverTools } = {}) {
   if (running) throw Object.assign(new Error('Ya se está preparando el equipo: espera a que termine'), { status: 409 });
   const dry = !!dryRun;
   const actor = String(author || DEFAULT_AUTHOR).slice(0, 120);
@@ -302,7 +304,7 @@ export async function prepareTeam(db, vault, { dryRun = false, author = DEFAULT_
     steps.push(stepHubRules(db, { dry, author: actor }));
     steps.push(stepCmdb(db, { dry, author: actor }));
     steps.push(await stepInfra(db, vault, { dry, discover, actor }));
-    steps.push(stepAutonomy(db, { dry, actor, env, settingsFile }));
+    steps.push(stepAutonomy(db, { dry, actor, env, settingsFile, locked }));
     const report = { dry_run: dry, author: actor, at: Date.now(), steps, status: teamStatus(db, { env }) };
     if (!dry) {
       // Lo que cambió, paso a paso, en el registro (quién y qué); y el resumen al final.
@@ -319,9 +321,9 @@ export async function prepareTeam(db, vault, { dryRun = false, author = DEFAULT_
 }
 
 /** ¿Falta algo? (para el aviso de Hoy): lo que haría sin tocar nada, salvo volver a listar e infraestructura. */
-export async function prepNeeded(db, { env = process.env } = {}) {
+export async function prepNeeded(db, { env = process.env, settingsFile = null, locked = [] } = {}) {
   const ran = db.prepare("SELECT MAX(at) AS at FROM events WHERE type = 'preparar_equipo' AND entity_id = 'resumen'").get()?.at ?? null;
-  const steps = [stepReads(db, { dry: true }), stepHubRules(db, { dry: true }), stepCmdb(db, { dry: true }), stepAutonomy(db, { dry: true, env, settingsFile: null })];
+  const steps = [stepReads(db, { dry: true }), stepHubRules(db, { dry: true }), stepCmdb(db, { dry: true }), stepAutonomy(db, { dry: true, env, settingsFile, locked })];
   const pending = steps.flatMap((s) => s.items.filter((i) => i.status === STATUS.plan).map((i) => `${s.title}: ${i.name}`));
   return { incomplete: !ran || pending.length > 0, last_run: ran, pending: pending.slice(0, 20), pending_count: pending.length };
 }
