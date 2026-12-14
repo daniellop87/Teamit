@@ -182,7 +182,7 @@
             h('div', { class: 'grow pm-rsent selectable' }, r.sentence),
             ui.badge(st[0], st[1], { dot: true })),
           h('div', { class: 'pm-rmeta' },
-            h('span', null, 'Alcance: ' + (r.scope || '—')),
+            h('span', null, 'Alcance: ' + [r.agent_name || 'cualquier agente', r.project_name || 'todos los proyectos', r.connector_name || null, r.tool ? 'solo «' + r.tool + '»' : r.kind === 'tool' ? 'acciones ordinarias' : null, r.target].filter(Boolean).join(' · ')),
             h('span', null, 'Creada por ' + String(r.created_by || '').replace(/^user:/, '') + ' · ' + when(r.created_at)),
             h('span', null, r.uses ? 'Usada ' + r.uses + (r.uses === 1 ? ' vez' : ' veces') + ' · última ' + when(r.last_used_at) : 'Sin usar todavía'),
             r.expires_at ? h('span', null, 'Caduca ' + when(r.expires_at)) : r.work_id ? h('span', null, 'Hasta que acabe el proyecto') : h('span', null, 'Sin caducidad'),
