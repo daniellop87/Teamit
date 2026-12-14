@@ -36,7 +36,15 @@ export async function watchApi({ db, runtime, vault, settings, worker = null, re
         return true;
       }
       if (id && req.method === 'POST' && (sub === 'apply' || sub === 'dismiss')) {
-        send(200, sub === 'apply' ? await applyAction(db, vault, id, user, access) : dismissAction(db, id, user, access));
+        const done = sub === 'apply' ? await applyAction(db, vault, id, user, access) : dismissAction(db, id, user, access);
+        // Hecho el cambio, la tarea que lo propuso sigue con su resultado (si ya no le queda nada pendiente).
+        if (sub === 'apply' && worker && done.source_type === 'ticket') {
+          const t = db.prepare('SELECT status, assignee_id FROM tickets WHERE id = ?').get(done.source_id);
+          const pending = db.prepare("SELECT 1 AS x FROM connector_actions WHERE source_type = 'ticket' AND source_id = ? AND status = 'proposed'").get(done.source_id)
+            ?? db.prepare("SELECT 1 AS x FROM approvals WHERE ticket_id = ? AND status = 'pending'").get(done.source_id);
+          if (t && t.status !== 'done' && t.assignee_id && !pending) { try { worker.enqueue(done.source_id, `user:${user.username}`); } catch { /* queda en su estado */ } }
+        }
+        send(200, done);
         return true;
       }
       // «Pedir otra cosa»: { text } con lo que la persona quiere en su lugar. Vuelve al agente que lo propuso.

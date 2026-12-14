@@ -509,6 +509,10 @@
         parts.push(ui.notice('No se pueden leer los ajustes de esta instalación: ' + s.error, 'bad'));
       }
 
+      /* acciones sin aislamiento: se explica qué supone; nunca se enciende desde aquí */
+      const unsb = TM.equipoListo && TM.isAdmin() ? await TM.equipoListo.entorno().catch(() => null) : null;
+      if (unsb) parts.push(ui.section('Seguridad de los agentes'), unsb);
+
       /* voz */
       parts.push(ui.section('Voz'), await voiceCard());
 
@@ -518,7 +522,7 @@
         const q = st.queue || {};
         const n = st.notifications || {};
         const sandboxText = sb.mode === 'none'
-          ? 'Desactivado: los agentes corren en el servidor con un entorno mínimo. ' + (sb.unsandboxed_actions_allowed ? 'Las acciones aprobadas se permiten sin aislamiento.' : 'Las acciones aprobadas se rechazan hasta activarlo.')
+          ? 'Desactivado: los agentes corren en el servidor con un entorno mínimo. ' + (sb.unsandboxed_actions_allowed ? 'Pueden ejecutar órdenes en este PC (acciones sin aislamiento encendidas).' : 'No ejecutan órdenes en este PC: el trabajo aprobado se hace con los conectores.')
           : sb.mode + ' · imagen ' + sb.image + ' · red ' + (sb.network === 'proxy' ? 'sin red, con proxy filtrado' : sb.network === 'open' ? 'libre (inseguro)' : 'ninguna') + ' · ' + sb.memory + ' / ' + sb.cpus + ' CPU / ' + sb.pids + ' procesos';
         const backup = st.last_backup ? TM.datetime(st.last_backup) : (st.backups_every_hours ? 'Todavía ninguna' : 'Desactivadas');
         const notify = n.enabled

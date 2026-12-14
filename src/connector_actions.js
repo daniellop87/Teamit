@@ -19,6 +19,12 @@ import { describeChangeRow } from './permission_requests.js';
 export class ActionError extends RunError {}
 
 export const MAX_PROPOSALS_PER_RUN = 5;
+// Lo que devolvió el sistema al hacer un cambio, en la conversación de la tarea: así el agente sigue con ese resultado.
+export const RESULT_NOTE_MAX = 1500;
+const resultNote = (out) => {
+  const t = String(out ?? '').replace(/\s+/g, ' ').trim();
+  return t ? ` Resultado: ${t.slice(0, RESULT_NOTE_MAX)}${t.length > RESULT_NOTE_MAX ? '…' : ''}` : '';
+};
 const clean = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
 /** Herramientas que un agente puede PROPONER (política «pedir aprobación») en un proyecto. */
@@ -57,6 +63,11 @@ export function recordProposals(db, { output, ticket, agent, projectId }) {
     const tool = conn?.tools.find((t) => t.name === raw.tool);
     const args = raw.arguments && typeof raw.arguments === 'object' && !Array.isArray(raw.arguments) ? raw.arguments : {};
     if (!conn || !tool || checkArgs(tool.raw_schema, args)) continue;
+    // Lo mismo ya hecho en esta tarea (mismo conector, herramienta y argumentos, en las últimas 24 h) no se vuelve a hacer:
+    // al seguir con los resultados, un agente que repite el paso crearía el elemento dos veces.
+    const done = db.prepare("SELECT id FROM connector_actions WHERE status = 'applied' AND source_type = 'ticket' AND source_id = ? AND connector_id = ? AND tool = ? AND arguments = ? AND decided_at >= ?")
+      .get(ticket.id, conn.id, tool.name, JSON.stringify(args), now - 86_400_000);
+    if (done) continue;
     // La misma propuesta ya pendiente (mismo agente, conector, herramienta y argumentos) no abre otra tarjeta: se cuenta.
     const twin = db.prepare("SELECT id FROM connector_actions WHERE status = 'proposed' AND agent_id IS ? AND connector_id = ? AND tool = ? AND arguments = ? AND project_id IS ?")
       .get(agent.id, conn.id, tool.name, JSON.stringify(args), ticket.project_id ?? null);
@@ -134,7 +145,7 @@ export async function applyAction(db, vault, id, user, access) {
   if (a.source_type === 'ticket' && db.prepare('SELECT 1 AS x FROM tickets WHERE id = ?').get(a.source_id)) {
     db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(
       randomUUID(), a.source_id, user.username,
-      status === 'applied' ? `Cambio aprobado y hecho: ${a.title} (${a.connector_name} › ${a.tool}).` : `Cambio aprobado pero NO se pudo hacer: ${a.title} (${a.connector_name} › ${a.tool}). ${error}`, now,
+      status === 'applied' ? `Cambio aprobado y hecho: ${a.title} (${a.connector_name} › ${a.tool}).${resultNote(result.output)}` : `Cambio aprobado pero NO se pudo hacer: ${a.title} (${a.connector_name} › ${a.tool}). ${error}`, now,
     );
   }
   logEvent(db, { actor: `user:${user.username}`, type: 'mcp_action_applied', entity_type: 'connector', entity_id: conn.id, project_id: a.project_id, detail: { tool: a.tool, status, ms: Date.now() - t0, source: a.source_type, arguments: Object.keys(args) } });

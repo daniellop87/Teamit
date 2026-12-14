@@ -25,6 +25,7 @@ const usage = () => {
       '     node src/cli.js proxmox-check <proyecto> [--create-test]  comprueba Proxmox y la politica del proyecto (con --create-test crea, usa y borra una maquina de prueba)\n' +
       '     node src/cli.js vault-backup [fichero]     copia del vault (cifrada; guarda la clave APARTE)\n' +
       '     node src/cli.js vault-rotate-key           cambia la clave maestra del vault\n' +
+      '     node src/cli.js preparar-equipo [--dry-run]  pone el equipo a trabajar (lo mismo que el boton de Integraciones; --dry-run solo lo cuenta)\n' +
       '(La contrasena sale de TEAMIT_NEW_PASSWORD o se genera.)',
   );
   process.exitCode = 1;
@@ -123,6 +124,11 @@ try {
     mkdirSync(dirname(file), { recursive: true });
     backupTo(db, file);
     console.log(`Copia creada: ${file}`);
+  } else if (cmd === 'preparar-equipo') {
+    const { runPrepareCli } = await import('./preparar_cli.js');
+    const r = await runPrepareCli({ args: process.argv.slice(3) });
+    console.log(r.text);
+    process.exitCode = r.code;
   } else if (cmd === 'create-user' && name) {
     const db = openDb(dbPath);
     migrate(db);

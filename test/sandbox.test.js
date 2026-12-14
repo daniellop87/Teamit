@@ -409,14 +409,17 @@ async function call(method, path, body) {
 test('la aprobacion NO se gasta si no hay aislamiento suficiente: se rechaza antes y se puede reintentar al arreglarlo', async () => {
   let ready = false;
   const seen = [];
-  const runtime = async (_p, _a, ctx) => { seen.push(ctx); return 'Plan:\n1. Cambiar la configuracion'; };
+  // Un plan con órdenes de consola (necesita la fase «acción»): sin aislamiento no se ejecuta, y la aprobación espera.
+  const runtime = async (_p, _a, ctx) => { seen.push(ctx); return 'Plan:\n1. Cambiar la configuracion\n```bash\nsed -i s/a/b/ app.conf\n```'; };
   runtime.preflight = ({ permissionMode }) => { if (permissionMode !== 'plan' && !ready) throw new Error('Las acciones aprobadas solo se ejecutan aisladas'); };
   await boot(runtime);
   const p = (await call('POST', '/api/projects', { name: 'Con acciones' })).data;
   await call('POST', `/api/projects/${p.id}/audit/waive`, { reason: 'Proyecto de pruebas sin auditoria' });
   await call('PATCH', `/api/projects/${p.id}`, { allow_actions: true });
   const t = (await call('POST', '/api/tickets', { title: 'Cambiar config', project_id: p.id, assignee_id: 'docs', priority: 'low' })).data;
+  ready = true; // el plan se propuso cuando el aislamiento funcionaba…
   assert.equal((await call('POST', `/api/tickets/${t.id}/run`)).status, 200); // plan: siempre se puede
+  ready = false; // …y luego dejó de funcionar
   const approval = (await call('GET', `/api/tickets/${t.id}`)).data.approval;
   assert.equal((await call('POST', `/api/approvals/${approval.id}/approve`, { run: false })).status, 200);
   const blocked = await call('POST', `/api/tickets/${t.id}/run`);
