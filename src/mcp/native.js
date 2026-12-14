@@ -1,5 +1,6 @@
 import { availableConnectors } from '../connectors.js';
 import { getPrompt } from '../prompts.js';
+import { resolveArgs } from './remote.js';
 import { MCP_AGENT_ID, autoWrite, isNative, isPinned, mcpEnabled, mcpOf, resolveCommand, toolsOf, validateSpec } from './registry.js';
 
 /**
@@ -89,7 +90,7 @@ export async function nativeMcp({ db, vault = null, projectId = 'general', runId
         if (r.redact) redactors.push(r.redact);
         if (r.cleanup) cleanups.push(r.cleanup);
       }
-      const cmd = winShim(resolveCommand(spec.command), spec.args, platform);
+      const cmd = winShim(resolveCommand(spec.command), resolveArgs(spec.args), platform);
       mcpServers[server] = { command: cmd.command, args: cmd.args, env: { ...spec.env, ...secretEnv } };
       n += 1;
     }

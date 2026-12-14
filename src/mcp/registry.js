@@ -5,6 +5,7 @@ import { logEvent } from '../events.js';
 import { McpClient, McpError, formatToolResult } from './client.js';
 import { isSensitiveName } from './desktop.js';
 import { validWebLinks } from './weblinks.js';
+import { isRemoteSpec, remoteUrlOf, resolveArgs } from './remote.js';
 
 /**
  * Conectores MCP (los servidores de Claude Desktop) registrados en Teamit.
@@ -208,7 +209,7 @@ export async function discoverTools(db, vault, connectorId, { timeoutMs = 30_000
   if (isNative(connector)) throw new McpConfigError('Este conector es de la cuenta de Claude Code: sus herramientas se actualizan con «Buscar en Claude Code»', 400);
   const spec = validateSpec(mcpOf(connector));
   const secrets = await envFor({ vault, connector, mode: 'plan', runId: `mcp-discover-${connectorId}` });
-  const client = new McpClient({ command: resolveCommand(spec.command), args: spec.args, env: { ...spec.env, ...secrets.env }, cwd: spec.cwd, timeoutMs, ...(hostEnv ? { hostEnv } : {}) });
+  const client = new McpClient({ command: resolveCommand(spec.command), args: resolveArgs(spec.args), env: { ...spec.env, ...secrets.env }, cwd: spec.cwd, timeoutMs, ...(hostEnv ? { hostEnv } : {}) });
   let found, server, log = '';
   // Lo que el conector escribe en su salida de errores explica por qué ofrece menos herramientas de las esperadas
   // (p. ej. «no se pudieron leer las herramientas de la CMDB: 401»). Se guarda el final, con las credenciales tapadas.
@@ -617,7 +618,7 @@ export function createMcpPool({ db, vault, projectId, mode, hostEnv, timeoutMs =
       let entry = live.get(connector.id);
       if (!entry) {
         const secrets = await envFor({ vault, connector, projectId, mode, runId: `mcp-${mode}-${connector.id}-${Date.now()}` });
-        const client = new McpClient({ command: resolveCommand(spec.command), args: spec.args, env: { ...spec.env, ...secrets.env }, cwd: spec.cwd, timeoutMs: 30_000, ...(hostEnv ? { hostEnv } : {}) });
+        const client = new McpClient({ command: resolveCommand(spec.command), args: resolveArgs(spec.args), env: { ...spec.env, ...secrets.env }, cwd: spec.cwd, timeoutMs: 30_000, ...(hostEnv ? { hostEnv } : {}) });
         try { await client.start(); } catch (err) { secrets.cleanup(); throw new McpError(secrets.redact(String(err.message)).slice(0, 300), err.code); }
         entry = { client, secrets };
         live.set(connector.id, entry);
@@ -671,6 +672,8 @@ export function publicMcp(db, connector, vault = null) {
     id: connector.id, name: connector.name, slug: m.slug, description: m.description ?? '', source: m.source, scope: connector.scope,
     project_id: connector.project_id, enabled: !!connector.enabled, pinned: isNative(connector) || isPinned(connector),
     native: isNative(connector), server: m.server ?? null,
+    // Remota (MCP por HTTP a través del puente de Teamit): su dirección. Las cabeceras están en el Vault.
+    remote: isRemoteSpec(m) ? { url: remoteUrlOf(m) } : null,
     command: m.command ?? '', args: m.args ?? [], env: m.env ?? {}, cwd: m.cwd ?? null,
     needs: (m.needs ?? []).map((n) => ({ ...n, stored: stored.has(n.env) })),
     secrets: bound.map((s) => ({ name: s.name, level: s.level, enabled: s.enabled, env: s.env.map((e) => e.env) })),

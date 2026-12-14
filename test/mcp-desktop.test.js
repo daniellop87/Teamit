@@ -67,9 +67,11 @@ test('configuración clásica: comando y argumentos tal cual; lo sensible no se 
   assert.deepEqual(gh.env, { GITHUB_API: 'https://api.github.com' }, 'solo lo no sensible');
   assert.deepEqual(gh._secrets, { GITHUB_TOKEN: 'ghp_supersecreto' });
   assert.deepEqual(gh.needs, [{ env: 'GITHUB_TOKEN', label: 'GITHUB_TOKEN', found: true }, { env: 'MI_PASSWORD', label: 'MI_PASSWORD', found: false }]);
+  // Una remota (solo url) se importa con el puente HTTP de Teamit; sin cabeceras no necesita credenciales.
   const remote = by(r, 'cfg:remoto');
-  assert.equal(remote.importable, false);
-  assert.match(remote.warnings[0], /no se puede importar/);
+  assert.equal(remote.importable, true);
+  assert.deepEqual([remote.command, remote.args], ['node', ['teamit:mcp-http-bridge', '--url', 'https://mcp.ejemplo.com/sse']]);
+  assert.deepEqual([remote.env, remote._secrets, remote.needs], [{}, {}, []]);
 });
 
 test('extensión .dxt: sustituye ${__dirname} y la configuración, usa el valor por defecto y separa lo sensible', () => {
