@@ -309,7 +309,8 @@ export function moveTask(db, worker, work, ticketId, column, { user, comment = '
   const to = STATUS_OF_COLUMN[column];
   if (!to) throw new WorkError('Columna desconocida', 400);
   if (to === 'done' && Number(db.prepare("SELECT COUNT(*) AS n FROM tickets WHERE parent_id = ? AND status NOT IN ('done')").get(t.id).n) > 0) throw new WorkError('Tiene tareas hijas sin cerrar', 409);
-  if (to === 'done' && t.status !== 'done') requireEvidence(db, work, t, { force, reason, user, now });
+  // Ya cerrada sin evidencia («Falta comprobar»): darla por buena con su porqué también pasa por aquí.
+  if (to === 'done' && (t.status !== 'done' || force)) requireEvidence(db, work, t, { force, reason, user, now });
   const from = t.status;
   if (to !== from) db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?').run(to, now, t.id);
   const by = user.username;

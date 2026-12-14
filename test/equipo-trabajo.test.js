@@ -11,7 +11,7 @@ import { classifyTool, createRule, toolForClassify } from '../src/permissions.js
 import { addNative, CMDB_TOOLS, HUB_TOOLS } from './helpers/native-connectors.mjs';
 import { randomUUID } from 'node:crypto';
 import { createWork, recomputeWorkProgress, workDetail, workState } from '../src/work.js';
-import { acceptTask, workCockpit } from '../src/work_cockpit.js';
+import { acceptTask, moveTask, workCockpit } from '../src/work_cockpit.js';
 import { blindNeeds, connectorNeeds, fixNeed } from '../src/work_needs.js';
 import { runTicket } from '../src/runner.js';
 import { INFRA_AGENTS, infraLines, routeTopic } from '../src/infra_sources.js';
@@ -263,6 +263,10 @@ test('aceptar una tarea sin evidencia: no, salvo que la persona la dé por buena
   runWith(db, t2, 'sysadmin', [ok('Bandit CMDB', 'search_cis')]);
   acceptTask(db, null, w, t2, { user });
   assert.equal(db.prepare('SELECT status FROM tickets WHERE id = ?').get(t2).status, 'done');
+  // Ya cerrada sin evidencia («Falta comprobar»): «Darla por buena» desde el resumen la deja comprobada con su porqué.
+  const t3 = addTicket(db, w.id, { title: 'Revisar GPO', status: 'done' });
+  moveTask(db, null, w, t3, 'hecha', { user, force: true, reason: 'Las GPO las revisé en la reunión' });
+  assert.match(db.prepare('SELECT evidence_override FROM tickets WHERE id = ?').get(t3).evidence_override, /reunión/);
 });
 
 test('recalcular Agora al arrancar: una vez, nota en la actividad, sin relanzar nada', () => {

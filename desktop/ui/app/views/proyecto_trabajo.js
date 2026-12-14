@@ -315,6 +315,7 @@
       const tabs = [
         { id: 'resumen', label: 'Resumen', count: wait || '' },
         { id: 'panel', label: 'Hallazgos y decisiones', count: d.panel.decisiones.length + d.panel.necesitan.length || '' },
+        { id: 'flujo', label: 'Flujo', count: d.flow && d.flow.steps.length ? d.flow.steps.filter((s) => s.verified).length + '/' + d.flow.steps.length : '' },
         { id: 'tablero', label: 'Tablero', count: d.tasks.length },
         { id: 'tareas', label: 'Tareas', count: d.tasks.length },
         { id: 'conversacion', label: 'Conversación', count: '' },
@@ -329,10 +330,11 @@
       const snap = snapshot();
       const body = h('div', { class: 'wk-body' });
       const seq = (paint.n = (paint.n || 0) + 1);
-      const put = (node) => { if (seq === paint.n) { body.replaceChildren(node); restore(snap); if (scroller) scroller.scrollTop = y; } };
+      // Las conversaciones se reutilizan (no se vuelven a crear): al volver a colocarlas recuperan su scroll.
+      const put = (node) => { if (seq === paint.n) { body.replaceChildren(node); restore(snap); if (scroller) scroller.scrollTop = y; if (c.chatViews) c.chatViews.forEach((v) => v.reattach()); } };
       if (!c.chat) c.chat = P().chatState(c), c.chat.load();
       if (!dock) dock = P().dock(c);
-      const sync = () => (tab === 'resumen' ? P().resumen(c) : tab === 'panel' ? P().panel(c) : tab === 'tablero' ? P().board(c) : tab === 'tareas' ? tasks() : tab === 'conversacion' ? P().chat(c)
+      const sync = () => (tab === 'resumen' ? P().resumen(c) : tab === 'panel' ? P().panel(c) : tab === 'tablero' ? P().board(c) : tab === 'tareas' ? tasks() : tab === 'conversacion' ? P().chat(c) : tab === 'flujo' ? TM.workFlow.view(c)
         : tab === 'hallazgos' ? insights() : tab === 'entregables' ? deliverables() : tab === 'actividad' ? activity() : tab === 'conectores' ? null : team());
       box.replaceChildren(header(), ui.tabs(tabs, tab, (v) => { tab = v; paint(); }), body, tab === 'conversacion' ? null : dock);
       if (!root.contains(box)) root.replaceChildren(box);
