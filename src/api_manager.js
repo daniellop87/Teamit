@@ -1,6 +1,6 @@
 import {
-  LABELS, ManagerError, briefing, briefingNow, correctItem, doItem, doMany, goodLog, graduateRule, ignoreItem, listLog, listRules,
-  managerSettings, openProposals, saveManagerSettings, seeBriefing, setWatchMode, undoLog, updateRule, useManagerWorker, watchView,
+  LABELS, ManagerError, briefing, briefingNow, correctItem, doItem, doMany, editItem, goodLog, ignoreMany, graduateRule, ignoreItem, listLog, listRules,
+  managerSettings, openProposals, readMany, saveManagerSettings, seeBriefing, setWatchMode, undoLog, updateRule, useManagerWorker, watchView,
 } from './manager.js';
 import { connectorCaller } from './timetrack.js';
 import { WatchError } from './watch.js';
@@ -17,7 +17,9 @@ import { WatchError } from './watch.js';
  *   POST /api/manager/items/:id/do             «Hazlo» { always?, confirm? } (lo de Gestión, sin confirm, devuelve el resumen)
  *   POST /api/manager/items/:id/correct        «Así no» { action, agent?, text, scope: case|client|always, run?, confirm? }
  *   POST /api/manager/items/:id/ignore         «Ignorar»
- *   POST /api/manager/do                       «Hazlo todo lo marcado» { ids, confirm }
+ *   POST /api/manager/items/:id/edit           «Editar» { text }: el texto para Gestión o el encargo (no hace nada; «Hazlo» lo usa)
+ *   POST /api/manager/do                       «Hazlo con las marcadas» { ids, confirm }
+ *   POST /api/manager/ignore | /read           «Ignorar las marcadas» / «Leído» en bloque { ids }
  *   GET  /api/manager/log?kind=                «Lo que ha hecho el Manager»
  *   POST /api/manager/log/:id/good | /undo     «Bien hecho» / «Deshacer»
  *   GET  /api/manager/rules                    «Lo que ha aprendido»
@@ -50,10 +52,16 @@ export async function managerApi({ db, runtime, vault, worker = null, req, res, 
       if (sub === 'do') { send(200, await doItem(db, me, id, { always: b.always === true, confirm: b.confirm === true }, deps())); return true; }
       if (sub === 'correct') { send(200, await correctItem(db, me, id, b, deps())); return true; }
       if (sub === 'ignore') { send(200, ignoreItem(db, me, id)); return true; }
+      if (sub === 'edit') { send(200, editItem(db, me, id, { text: b.text })); return true; }
     }
     if (what === 'do' && !id && req.method === 'POST') {
       const b = await body();
       send(200, await doMany(db, me, b.ids, { confirm: b.confirm === true }, deps()));
+      return true;
+    }
+    if ((what === 'ignore' || what === 'read') && !id && req.method === 'POST') {
+      const b = await body();
+      send(200, what === 'ignore' ? ignoreMany(db, me, b.ids) : readMany(db, me, b.ids));
       return true;
     }
     if (what === 'log' && !id && req.method === 'GET') { send(200, { log: listLog(db, me, { kind: url?.searchParams?.get('kind') || null }) }); return true; }

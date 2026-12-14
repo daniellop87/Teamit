@@ -297,3 +297,97 @@ test('API: nadie ve lo de otra persona; «Ignorar» y la pantalla de «Qué vigi
   assert.equal((await root.call('POST', `/api/manager/items/${randomUUID()}/do`, {})).status, 404);
   assert.equal((await root.call('PUT', '/api/manager/settings', { briefing_times: ['9:00'] })).status, 400);
 });
+
+test('la propuesta entera: el texto exacto para Gestión, el encargo completo, los enlaces y lo que va en bloque', async () => {
+  const b = aviso({ title: 'Control Infraestructura: estado NUEVO', decide: '¿Cierra tarea y mueve estado?', owner: 'Victor Alonso', link: 'https://g/ticket/15356' });
+  const a = aviso({ title: 'Excel bloqueado: 2 usuarios no abren', decide: '¿Lo paso a Admin M365 ahora?' });
+  const d = aviso({ title: 'AGORA: Plan de red parado 1 año', decide: '¿Plan de red es aún necesario?', owner: 'Daniel López' });
+  const { data } = await root.call('GET', '/api/manager/proposals');
+  const pb = data.proposals.find((p) => p.id === b);
+  assert.equal(pb.change.tool, 'comentar_ticket');
+  assert.equal(pb.change.target, 'Incidencia #15356');
+  assert.ok(pb.change.text.length > 20, 'el comentario se ve entero');
+  assert.equal(pb.change.url, 'https://gestion.example.test/ticket/15356', 'el enlace sale de la plantilla de Gestión');
+  assert.equal(pb.target.url, 'https://gestion.example.test/ticket/15356');
+  assert.equal(pb.seen_head, 'Miré la incidencia #15356');
+  assert.equal(pb.seen_link, 'https://gestion.example.test/ticket/15356');
+  assert.equal(pb.bulk.ok, true);
+  const pa = data.proposals.find((p) => p.id === a);
+  assert.equal(pa.delegation.agent, 'm365');
+  assert.equal(pa.delegation.agent_name, 'Admin M365');
+  assert.match(pa.delegation.brief, /Aviso: Excel bloqueado: 2 usuarios no abren/);
+  assert.ok(!pa.say.endsWith('…'), 'lo que haría no se corta');
+  assert.equal(pa.target.url, '', 'sin plantilla ni enlace, no hay enlace');
+  const pd = data.proposals.find((p) => p.id === d);
+  assert.equal(pd.bulk.ok, false);
+  assert.match(pd.bulk.reason, /decides tú/);
+  // Lo que se enseña es lo que se escribe.
+  await root.call('POST', '/api/manager/do', { ids: [b], confirm: true });
+  assert.equal(calls[0].args.comentario, pb.change.text);
+});
+
+test('«Editar»: el texto editado es el que va a Gestión o al agente, y queda como corrección', async () => {
+  const b = aviso({ title: 'Control Infraestructura: estado NUEVO', decide: '¿Cierra tarea y mueve estado?', owner: 'Victor Alonso', link: 'https://g/ticket/15356' });
+  const e = await root.call('POST', `/api/manager/items/${b}/edit`, { text: 'Revisado con el cliente: falta la firma del acta.' });
+  assert.equal(e.status, 200);
+  const sent = e.data.item.change.text;
+  assert.match(sent, /^@Victor Alonso Revisado con el cliente: falta la firma del acta\.$/, 'el toque lleva la mención, y se ve');
+  assert.equal(e.data.item.change.edited, true);
+  assert.ok(listLog(db, user).some((l) => l.kind === 'corrected' && /falta la firma/.test(l.detail)));
+  // Volver a pensarlo no pierde lo editado.
+  applyTriage(db, b, { force: true });
+  await root.call('POST', `/api/manager/items/${b}/do`, { confirm: true });
+  assert.equal(calls.at(-1).args.comentario, sent);
+  const a = aviso({ title: 'Excel bloqueado: 2 usuarios no abren', decide: '¿Lo paso a Admin M365 ahora?' });
+  assert.equal((await root.call('POST', `/api/manager/items/${a}/edit`, { text: 'Mira primero el registro de Office del equipo de Ana.' })).status, 200);
+  useManagerWorker(null);
+  await doItem(db, user, a, {}, { access });
+  useManagerWorker(server.worker);
+  assert.equal(db.prepare("SELECT description FROM tickets WHERE title LIKE 'Encargo del IT Manager%'").get().description, 'Mira primero el registro de Office del equipo de Ana.');
+  const inf = aviso({ title: 'Sobrecarga masiva: Díez y Alonso', about_team: true });
+  assert.equal((await root.call('POST', `/api/manager/items/${inf}/edit`, { text: 'x' })).status, 409, 'lo informativo no tiene texto que editar');
+  assert.equal((await root.call('POST', `/api/manager/items/${b}/edit`, { text: 'otra' })).status, 409, 'ya decidido');
+});
+
+test('en bloque: «Ignorar las marcadas» y «Leído» (solo lo informativo, lo demás con su porqué)', async () => {
+  const x = aviso({ title: 'Excel bloqueado', decide: '¿Lo paso a Admin M365?' });
+  const y = aviso({ title: 'Sobrecarga masiva: Díez y Alonso', about_team: true });
+  const z = aviso({ title: 'Word bloqueado', decide: '¿Lo paso a Admin M365?' });
+  const r = await root.call('POST', '/api/manager/read', { ids: [x, y] });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.done, 1);
+  assert.equal(r.data.results.find((q) => q.id === x).status, 'skipped');
+  assert.equal(row(y).status, 'dismissed');
+  assert.equal(row(x).status, 'new');
+  const i = await root.call('POST', '/api/manager/ignore', { ids: [x, z, randomUUID()] });
+  assert.equal(i.data.done, 2);
+  assert.equal(i.data.results[2].status, 'failed');
+  assert.equal(row(z).status, 'dismissed');
+  assert.equal((await root.call('POST', '/api/manager/ignore', { ids: [] })).status, 400);
+  assert.equal(tickets(), 0);
+});
+
+test('enlaces de Gestión: la plantilla de cada tipo (incidencia, proyecto); sin plantilla ni enlace, ninguno', async () => {
+  const { gestionItemUrl, gestionTemplates } = await import('../src/mcp/weblinks.js');
+  const ids = db.prepare('SELECT id FROM connectors').all().map((c) => c.id);
+  for (const id of ids) setWebLinks(db, id, { incidencia: 'https://gestion.example.test/ticket/{id}', proyecto: 'https://gestion.example.test/proyectos/{id}' });
+  try {
+    const t = gestionTemplates(db);
+    assert.equal(gestionItemUrl(t, 'project', 18653), 'https://gestion.example.test/proyectos/18653');
+    assert.equal(gestionItemUrl(t, 'incidencia', '#18789'), 'https://gestion.example.test/ticket/18789');
+    assert.equal(gestionItemUrl(t, 'task', 1), '');
+    assert.equal(gestionItemUrl(t, 'project', 'a b'), '');
+    const id = randomUUID();
+    const brief = { client: 'Aspasios', action: 'Revisar la planificación', evidence: { kind: 'proyecto', ref: '18653' }, source: 'gestion' };
+    db.prepare(`INSERT INTO watch_items (id, watch_id, source_key, severity, title, summary, research, brief, created_at) VALUES (?, 'wp', ?, 'normal', 'Proyecto parado', 'x', 'y', ?, ?)`)
+      .run(id, `p-${id}`, JSON.stringify(brief), NOW);
+    applyTriage(db, id);
+    const p = (await root.call('GET', '/api/manager/proposals')).data.proposals.find((q) => q.id === id);
+    assert.equal(p.target.label, 'Proyecto #18653');
+    assert.equal(p.target.url, 'https://gestion.example.test/proyectos/18653');
+    assert.equal(p.seen_head, 'Miré el proyecto #18653');
+    assert.equal(p.seen_link, 'https://gestion.example.test/proyectos/18653');
+  } finally {
+    for (const id of ids) setWebLinks(db, id, { incidencia: 'https://gestion.example.test/ticket/{id}' });
+  }
+});

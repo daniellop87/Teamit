@@ -39,6 +39,31 @@ export function validWebLinks(raw) {
   return out;
 }
 
+/** El tipo de enlace de una clave de plantilla o de un tipo de elemento (incidencia, proyecto, vela, tarea). */
+export const gestionKind = (k) => {
+  const s = String(k ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  return /incid|ticket|tique/.test(s) ? 'ticket' : /proyect|project/.test(s) ? 'project' : /horizon|vela/.test(s) ? 'horizon' : /tarea|task/.test(s) ? 'task' : null;
+};
+
+/** Plantillas de enlace web de Gestión (Integraciones › enlaces) por tipo: { ticket, project, horizon, task }. */
+export function gestionTemplates(db) {
+  const out = {};
+  for (const c of listMcp(db).filter((x) => x.enabled && /gesti/i.test(`${x.name} ${mcpOf(x).slug ?? ''}`))) {
+    for (const [k, tpl] of Object.entries(validWebLinks(mcpOf(c).web_links))) {
+      const kind = gestionKind(k);
+      if (kind && !out[kind]) out[kind] = tpl;
+    }
+  }
+  return out;
+}
+
+/** La dirección de un elemento de Gestión con la plantilla de su tipo, o '' si no hay plantilla o id. */
+export function gestionItemUrl(tpls, kind, id) {
+  const tpl = tpls?.[gestionKind(kind) ?? kind];
+  const ref = String(id ?? '').replace(/^#/, '').trim();
+  return tpl && /^[\w-]{1,40}$/.test(ref) ? tpl.replace('{id}', encodeURIComponent(ref)) : '';
+}
+
 /** Líneas para el prompt: cómo enlazar cada tipo de elemento de cada sistema activo. */
 export function webLinkLines(db) {
   const lines = [];

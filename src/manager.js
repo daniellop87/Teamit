@@ -18,10 +18,10 @@ import { watchKind } from './avisos_scope.js';
 import { startTickets } from './dispatch.js';
 import { logEvent } from './events.js';
 import { getPrompt } from './prompts.js';
-import { cleanLink, normOrigin } from './mcp/weblinks.js';
+import { cleanLink, gestionItemUrl, gestionTemplates, normOrigin } from './mcp/weblinks.js';
 import { resolveActions } from './watch_catalog.js';
 import { avisoContext, dismissItem } from './watch.js';
-import { actOnItem } from './watch_act.js';
+import { actOnItem, gestionCall } from './watch_act.js';
 
 export class ManagerError extends Error { constructor(m, status = 400) { super(m); this.status = status; } }
 
@@ -314,6 +314,21 @@ function gestionPlan(item, b, t) {
   return has('comentar') ?? { type: 'comentar', params: { text }, porque: 'Dejar constancia del siguiente paso' };
 }
 
+/**
+ * El paso de Gestión tal cual se escribirá: el texto exacto (el de la acción o, si no trae, el mismo que pondría Gestión al
+ * hacerlo) y lo que cambia. «Hazlo» manda este texto, así que lo que se enseña es lo que se escribe.
+ */
+function gestionStep(a, item, b) {
+  const ref = a.ref ?? gestionRefOf(item) ?? '';
+  let text = '';
+  try { text = gestionCall({ ...a, ref }, { ...item, brief: b }, null).text; } catch { text = ''; }
+  if (!text && a.type === 'comentar') text = String(b.action || item.proposal || item.title || '').trim().slice(0, 1000);
+  return {
+    key: a.key, action: a.type, label: a.label, tool: a.tool ?? '', ref, text, off: a.off ?? '', owner: a.owner ?? '',
+    params: { target: a.params?.target ?? '', label: a.params?.label ?? '' },
+  };
+}
+
 function planOf(db, item, b, t, ctx) {
   const name = (id) => ctx.agentName?.get(id) ?? id;
   const seen = seenLine(item, b);
@@ -324,7 +339,7 @@ function planOf(db, item, b, t, ctx) {
   switch (t.triage) {
     case 'delegate':
       plan = { type: 'delegate', agent: t.agent, label: `Encargarlo a ${name(t.agent)}` };
-      say = `Voy a encargárselo a ${name(t.agent)}: ${clip(b.action || item.proposal || item.title, 140)}`;
+      say = `Voy a encargárselo a ${name(t.agent)}: ${clip(b.action || item.proposal || item.title, 1000)}`;
       break;
     case 'batch': {
       const want = gestionPlan(item, b, t);
@@ -333,20 +348,25 @@ function planOf(db, item, b, t, ctx) {
       const r = resolved(brief);
       const found = r.acciones.find((a) => a.type === want.type && (a.params?.target ?? '') === (want.params?.target ?? ''));
       if (found) {
-        plan = { type: 'batch', key: found.key, action: found.type, label: found.label, tool: found.tool ?? '', ref: found.ref ?? gestionRefOf(item), text: found.params?.text ?? '', off: found.off ?? '' };
+        plan = { type: 'batch', ...gestionStep(found, item, b) };
         say = `Voy a ${found.label.charAt(0).toLowerCase()}${found.label.slice(1)} en la incidencia #${plan.ref}`;
-      } else { plan = { type: 'act' }; say = `Lo sigo yo: ${clip(b.action || 'te aviso si cambia', 140)}`; }
+      } else {
+        // Sin cambio posible en Gestión (falta la incidencia o la persona): lo sigue él, y así se enseña (no como «Cambio en Gestión»).
+        t = { ...t, triage: 'act' };
+        plan = { type: 'act' };
+        say = `Lo sigo yo: ${clip(b.action || 'te aviso si cambia', 1000)}`;
+      }
       break;
     }
     case 'decide': {
       const r = resolved(b);
       const rec = r.acciones.find((a) => !['atendido', 'descartar', 'abrir', 'posponer'].includes(a.type));
-      plan = rec ? { type: 'decide', key: rec.key, action: rec.type, label: rec.label, tool: rec.tool ?? '', ref: rec.ref ?? '', text: rec.params?.text ?? '', off: rec.off ?? '' } : { type: 'decide' };
-      say = `Te propongo: ${clip(b.action || (rec ? rec.label : item.proposal) || 'decidir qué hacer', 160)}`;
+      plan = rec ? { type: 'decide', ...(rec.tool ? gestionStep(rec, item, b) : { key: rec.key, action: rec.type, label: rec.label, tool: '', ref: rec.ref ?? '', text: rec.params?.text ?? '', off: rec.off ?? '' }) } : { type: 'decide' };
+      say = `Te propongo: ${clip(b.action || (rec ? rec.label : item.proposal) || 'decidir qué hacer', 1000)}`;
       break;
     }
-    case 'inform': say = `Solo te lo cuento: ${clip(b.tldr || item.summary || item.title, 160)}`; break;
-    default: say = `Lo sigo yo: ${clip(b.action || 'lo vigilo y te aviso si cambia', 160)}`;
+    case 'inform': say = `Solo te lo cuento: ${clip(b.tldr || item.summary || item.title, 1000)}`; break;
+    default: say = `Lo sigo yo: ${clip(b.action || 'lo vigilo y te aviso si cambia', 1000)}`;
   }
   const line = getPrompt(db, 'manager.tarjeta.linea', { revisado: seen ? seen.replace(/^Miré /, '') : 'lo que hay', propongo: say.replace(/^Voy a /, '').replace(/^Te propongo: /, '') });
   return { brief, info: { ...t, say, why: t.reason, seen, plan, line } };
@@ -386,6 +406,9 @@ export function applyTriage(db, id, { force = false, now = Date.now() } = {}) {
   const rule = findRule(db, owner.id, first.situation, client, first.owner);
   const t = rule ? triageItem({ ...item, brief: b }, { ...ctx, mode, rule }) : first;
   const { brief, info } = planOf(db, item, b, t, ctx);
+  // Lo que la persona editó («Editar») sigue valiendo si al volver a pensarlo propone lo mismo.
+  const prev = json(item.triage_info, {});
+  if (prev.edit && prev.triage === info.triage && (prev.plan?.key ?? '') === (info.plan?.key ?? '') && (prev.agent ?? null) === (info.agent ?? null)) info.edit = prev.edit;
   if (mode === 'off') info.hidden = true;
   const training = item.watch_training === 0 ? false : item.watch_training === 1 ? true : ctx.settings.training;
   info.training = training;
@@ -415,18 +438,32 @@ export function rethinkOpen(db, user, { situation = null, now = Date.now() } = {
 
 /* ------------------------------------------------------------------ hacerlo */
 
-function delegateTicket(db, item, info, { by, user, now }) {
+/** El texto que se escribe en Gestión: el editado por la persona o el de la propuesta. */
+const planText = (info) => {
+  const e = info.edit?.text;
+  if (typeof e === 'string' && e.trim()) return e;
+  return typeof info.plan?.text === 'string' ? info.plan.text : '';
+};
+
+/** El encargo que recibe el agente, tal cual: el que escribió la persona («Editar») o el que prepara el Manager. */
+export function delegationBrief(db, item, info) {
+  if (typeof info.edit?.text === 'string' && info.edit.text.trim()) return info.edit.text.slice(0, 20_000);
   const b = json(item.brief, {});
-  const agent = info.agent ?? info.plan?.agent;
-  if (!agent || !db.prepare('SELECT 1 AS x FROM agents WHERE id = ? AND retired_at IS NULL').get(agent)) throw new ManagerError('No hay a qué agente encargarlo', 409);
-  const tid = randomUUID();
   const taught = teachingLines(db, item.created_by, { situation: info.situation, client: b.client ?? '' });
-  const description = [
+  return [
     getPrompt(db, 'manager.encargo.intro', { persona: item.created_by }),
     '', `Aviso: ${item.title}`, item.summary ? `Qué pasa: ${item.summary}` : '', item.research ? `Qué se comprobó: ${item.research}` : '',
     item.proposal ? `Lo que propone el IT Manager: ${item.proposal}` : '', b.link ? `Enlace: ${b.link}` : '', `Por qué te lo encarga: ${info.why}`,
     ...(taught.length ? ['', ...taught] : []),
   ].filter((x) => x !== null && x !== undefined).join('\n').slice(0, 20_000);
+}
+
+function delegateTicket(db, item, info, { by, user, now }) {
+  const b = json(item.brief, {});
+  const agent = info.agent ?? info.plan?.agent;
+  if (!agent || !db.prepare('SELECT 1 AS x FROM agents WHERE id = ? AND retired_at IS NULL').get(agent)) throw new ManagerError('No hay a qué agente encargarlo', 409);
+  const tid = randomUUID();
+  const description = delegationBrief(db, item, info);
   const priority = item.severity === 'urgent' ? 'high' : 'medium';
   db.prepare('INSERT INTO tickets (id, title, description, status, priority, assignee_id, project_id, created_at, updated_at, origin, origin_link) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(tid, clip(`Encargo del IT Manager: ${item.title}`, 200), description, 'todo', priority, agent, item.project_id ?? 'general', now, now, normOrigin(b.source), cleanLink(b.link));
@@ -480,7 +517,8 @@ export async function doItem(db, user, id, { always = false, confirm = false } =
       if (info.triage === 'decide') throw new ManagerError('Aquí no hay nada que hacer con un clic: dime cómo lo harías («Así no»)', 409);
       throw new ManagerError('Esta propuesta ya no se puede hacer', 409);
     }
-    const r = await actOnItem(db, id, user, { key: info.plan.key, confirm: confirm === true, ...(typeof info.plan.text === 'string' && info.plan.text ? { text: info.plan.text } : {}) },
+    const text = planText(info);
+    const r = await actOnItem(db, id, user, { key: info.plan.key, confirm: confirm === true, ...(text ? { text } : {}) },
       { caller: deps.caller ?? null, access: deps.access ?? null, worker: deps.worker ?? workerRef, now });
     if (r.status === 'preview' || r.status === 'failed') return r;
     if (r.status === 'done' && info.plan.tool) logLine(db, uid, { item: row, kind: 'gestion', title: `${r.done}: ${row.title}`, detail: info.why, rule_id: info.rule_id ?? null }, now);
@@ -500,9 +538,8 @@ export async function doItem(db, user, id, { always = false, confirm = false } =
 
 /** «Hazlo todo lo marcado»: lo mismo uno a uno. Lo de Gestión solo con confirm (la persona vio la lista con cada cambio). */
 export async function doMany(db, user, ids, { confirm = false } = {}, deps = {}, now = Date.now()) {
-  if (!Array.isArray(ids) || !ids.length || ids.length > 100) throw new ManagerError('Marca entre 1 y 100 propuestas');
   const results = [];
-  for (const id of ids) {
+  for (const id of bulkIds(ids)) {
     try {
       const r = await doItem(db, user, String(id), { confirm }, deps, now);
       results.push({ id, status: r.status, done: r.done ?? '', ...(r.status === 'preview' ? { error: 'Necesita tu confirmación' } : {}) });
@@ -558,6 +595,57 @@ export function ignoreItem(db, user, id, now = Date.now()) {
   return { status: 'done', done: 'Ignorado' };
 }
 
+const bulkIds = (ids) => {
+  if (!Array.isArray(ids) || !ids.length || ids.length > 100) throw new ManagerError('Marca entre 1 y 100 propuestas');
+  return [...new Set(ids.map(String))];
+};
+
+/** «Ignorar las marcadas». */
+export function ignoreMany(db, user, ids, now = Date.now()) {
+  const results = bulkIds(ids).map((id) => {
+    try { return { id, ...ignoreItem(db, user, id, now) }; } catch (err) { return { id, status: 'failed', error: err.message }; }
+  });
+  return { results, done: results.filter((r) => r.status === 'done').length };
+}
+
+/** «Leído» en bloque: solo lo que era para que lo supieras; lo demás se queda como está, con el porqué. */
+export function readMany(db, user, ids, now = Date.now()) {
+  const results = bulkIds(ids).map((id) => {
+    try {
+      const row = ownRow(db, id, user);
+      if (row.triage !== 'inform') return { id, status: 'skipped', error: 'Solo lo que es «Para que lo sepas» se marca como leído' };
+      const r = executePlan(db, user, row, json(row.triage_info, {}), { by: 'user', now });
+      return { id, status: 'done', done: r.done };
+    } catch (err) { return { id, status: 'failed', error: err.message }; }
+  });
+  return { results, done: results.filter((r) => r.status === 'done').length };
+}
+
+/**
+ * «Editar» el texto de una propuesta antes de aprobarla: el comentario (o motivo) que irá a Gestión, o el encargo del agente.
+ * No hace nada: «Hazlo» usará ese texto. Queda como corrección (te enseña cómo lo escribes) en «Lo que ha hecho» y en la regla
+ * que se aplicó («última corrección»).
+ */
+export function editItem(db, user, id, { text } = {}, now = Date.now()) {
+  const row = ownRow(db, id, user);
+  if (row.status !== 'new') throw new ManagerError('Este aviso ya está decidido', 409);
+  const info = json(row.triage_info, {});
+  const gestion = !!info.plan?.tool && ['batch', 'decide'].includes(row.triage);
+  if (!gestion && !(row.triage === 'delegate' && info.agent)) throw new ManagerError('Aquí no hay ningún texto que editar', 409);
+  const t = String(text ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ').trim();
+  const max = gestion ? 1000 : 20_000;
+  if (!t) throw new ManagerError('Escribe el texto');
+  if (t.length > max) throw new ManagerError(`Como mucho ${max} caracteres`);
+  const before = gestion ? planText(info) : delegationBrief(db, row, info);
+  if (t === String(before).trim()) return { changed: false, item: proposalOf(db, itemRow(db, id)) };
+  db.prepare('UPDATE watch_items SET triage_info = ? WHERE id = ?').run(JSON.stringify({ ...info, edit: { text: t, at: now, by: user.username } }), id);
+  const uid = uidOf(db, user);
+  logLine(db, uid, { item: row, kind: 'corrected', title: `Editado: ${row.title}`, detail: `${gestion ? 'Texto para Gestión' : 'Encargo'}: ${t}`, rule_id: info.rule_id ?? null }, now);
+  if (info.rule_id) db.prepare('UPDATE manager_rules SET last_correction = ?, last_correction_at = ?, updated_at = ? WHERE id = ? AND user_id = ?').run(clip(t, 600), now, now, info.rule_id, uid);
+  logEvent(db, { actor: `user:${user.username}`, type: 'manager_edited', entity_type: 'watch_item', entity_id: id, detail: { kind: gestion ? 'gestion' : 'delegate', chars: t.length } });
+  return { changed: true, item: proposalOf(db, itemRow(db, id)) };
+}
+
 /** «Bien hecho» en algo que hizo: refuerza la regla (o la crea para ese cliente). */
 export function goodLog(db, user, logId, now = Date.now()) {
   const uid = uidOf(db, user);
@@ -600,24 +688,91 @@ export function undoLog(db, user, logId, { worker = workerRef, now = Date.now() 
 
 const RANK = { decide: 0, batch: 1, delegate: 2, act: 3, inform: 4 };
 
-export function proposalOf(db, r) {
+const EV_KIND = { incidencia: 'ticket', proyecto: 'project', tarea: 'task', horizonte: 'horizon', vela: 'horizon' };
+const KIND_LABEL = { ticket: 'Incidencia', project: 'Proyecto', task: 'Tarea', horizon: 'Vela' };
+const REF = /^[\w-]{1,40}$/;
+
+/**
+ * A qué elemento de Gestión se refiere (la incidencia del cambio, o lo que miró) y su dirección web: la plantilla de la
+ * integración de Gestión o el enlace https que trae el aviso. Sin ninguna de las dos, url = '' (la pantalla no pone enlace).
+ */
+function targetOf(r, b, info, tpls) {
+  const ev = b.evidence && typeof b.evidence === 'object' ? b.evidence : {};
+  const evRef = String(ev.ref ?? '').replace(/^#/, '').trim();
+  let kind = null;
+  let ref = '';
+  if (info.plan?.tool && info.plan.ref) { kind = 'ticket'; ref = String(info.plan.ref); } else if (EV_KIND[ev.kind] && REF.test(evRef)) { kind = EV_KIND[ev.kind]; ref = evRef; } else {
+    const g = gestionRefOf({ ...r, brief: b });
+    if (g) { kind = 'ticket'; ref = g; }
+  }
+  const sameAsEv = kind && EV_KIND[ev.kind] === kind && evRef === ref;
+  const url = (kind ? gestionItemUrl(tpls, kind, ref) : '') || (sameAsEv ? cleanLink(ev.link) : '') || cleanLink(b.link) || cleanLink(ev.link);
+  return { kind: kind ?? '', ref, label: kind ? `${KIND_LABEL[kind]} #${ref}` : '', url };
+}
+
+/** El enlace de lo que miró («Miré la incidencia #18789»). */
+function seenLinkOf(b, tpls) {
+  const ev = b.evidence && typeof b.evidence === 'object' ? b.evidence : {};
+  return (EV_KIND[ev.kind] ? gestionItemUrl(tpls, EV_KIND[ev.kind], ev.ref) : '') || cleanLink(ev.link);
+}
+
+const factOf = (b, re) => (Array.isArray(b.facts) ? b.facts : []).find((f) => re.test(fold(f?.label ?? '')))?.value ?? '';
+
+/** El cambio en Gestión tal cual se escribiría: herramienta, incidencia, texto exacto y campos (de → a). */
+function changeOf(r, b, info, target) {
+  const p = info.plan ?? {};
+  if (!p.tool) return null;
+  let text = planText(info);
+  try {
+    text = gestionCall({ type: p.action, ref: p.ref, owner: p.owner ?? '', params: { text: p.text ?? '', target: p.params?.target ?? '', label: p.params?.label ?? '' } }, { ...r, brief: b }, text || null).text;
+  } catch { /* se queda el de la propuesta */ }
+  const fields = [];
+  const status = String(factOf(b, /estado|status/) || '');
+  if (p.tool === 'mover_estado') fields.push({ label: 'Estado', from: status, to: p.params?.label || p.params?.target || '' });
+  if (p.tool === 'solicitar_cierre') fields.push({ label: 'Cierre', from: status, to: 'Se pide el cierre' });
+  const textLabel = { comentar_ticket: p.action === 'toque' ? 'Comentario interno (toque a quien la lleva)' : 'Comentario interno', solicitar_cierre: 'Motivo del cierre', mover_estado: 'Comentario del cambio' }[p.tool] ?? 'Texto';
+  return {
+    tool: p.tool, action: p.action ?? '', label: p.label ?? '', ref: p.ref ?? '', target: `Incidencia #${p.ref}`, url: target.kind === 'ticket' && String(target.ref) === String(p.ref) ? target.url : '',
+    text, text_label: textLabel, fields, off: p.off ?? '', owner: p.owner ?? '', edited: !!info.edit, editable: !p.off,
+  };
+}
+
+/** ¿Se puede hacer en bloque («Hazlo con las marcadas»)? Lo que decides tú o falta conector, no. */
+function bulkOf(r, info) {
+  if (['act', 'delegate', 'inform'].includes(r.triage)) return { ok: true, reason: '' };
+  if (r.triage === 'decide') return { ok: false, reason: 'Lo decides tú, una a una' };
+  if (!info.plan?.key) return { ok: false, reason: 'Ya no se puede hacer' };
+  if (info.plan.off) return { ok: false, reason: info.plan.off };
+  return { ok: true, reason: '' };
+}
+
+export function proposalOf(db, r, tpls = gestionTemplates(db)) {
   const info = json(r.triage_info, {});
   const b = json(r.brief, {});
+  const target = targetOf(r, b, info, tpls);
+  const seen = info.seen ?? '';
+  const seenHead = /^Miré [^·]+/.exec(seen)?.[0].trim() ?? '';
+  const agentName = info.agent ? db.prepare('SELECT name FROM agents WHERE id = ?').get(info.agent)?.name ?? info.agent : '';
   return {
     id: r.id, title: r.title, client: b.client ?? '', severity: r.severity, link: b.link ?? '', watch_name: r.watch_name, created_at: r.created_at,
     triage: r.triage, triage_label: CLASS_LABELS[r.triage] ?? '', situation: info.situation, situation_label: SITUATIONS[info.situation] ?? '',
     owner: info.owner, owner_name: b.owner ?? '', critical: !!info.critical, interrupt: !!r.triage_interrupt,
-    say: info.say ?? '', why: info.why ?? '', seen: info.seen ?? '', line: info.line ?? '', plan: info.plan ?? {}, agent: info.agent ?? null,
+    say: info.say ?? '', why: info.why ?? '', seen, seen_head: seenHead, seen_link: seenHead ? seenLinkOf(b, tpls) : '', line: info.line ?? '', plan: info.plan ?? {}, agent: info.agent ?? null,
     rule_id: info.rule_id ?? null, rule_state: info.rule_state ?? null, by: info.by ?? '', correction: info.correction ?? '',
-    gestion: info.plan?.tool ? { tool: info.plan.tool, ref: info.plan.ref, text: info.plan.text, label: info.plan.label, off: info.plan.off } : null,
+    target,
+    gestion: info.plan?.tool ? { tool: info.plan.tool, ref: info.plan.ref, text: planText(info), label: info.plan.label, off: info.plan.off } : null,
+    change: changeOf(r, b, info, target),
+    delegation: r.triage === 'delegate' && info.agent ? { agent: info.agent, agent_name: agentName, brief: delegationBrief(db, r, info), edited: !!info.edit, editable: true } : null,
+    bulk: bulkOf(r, info),
   };
 }
 
 /** Lo que el Manager haría con lo pendiente (las propuestas abiertas), lo más importante primero. */
 export function openProposals(db, user, { now = Date.now() } = {}) {
-  return db.prepare(`SELECT i.*, w.name AS watch_name FROM watch_items i JOIN watches w ON w.id = i.watch_id
+  const tpls = gestionTemplates(db);
+  return db.prepare(`SELECT i.*, w.name AS watch_name, w.created_by FROM watch_items i JOIN watches w ON w.id = i.watch_id
     WHERE w.created_by = ? AND i.status = 'new' AND i.triage IS NOT NULL AND (i.snoozed_until IS NULL OR i.snoozed_until <= ?) ORDER BY i.created_at DESC LIMIT 400`)
-    .all(user.username, now).filter((r) => !json(r.triage_info, {}).hidden).map((r) => proposalOf(db, r))
+    .all(user.username, now).filter((r) => !json(r.triage_info, {}).hidden).map((r) => proposalOf(db, r, tpls))
     .sort((a, b) => (b.critical - a.critical) || (RANK[a.triage] - RANK[b.triage]) || (a.severity === 'urgent' ? -1 : 0) - (b.severity === 'urgent' ? -1 : 0) || b.created_at - a.created_at);
 }
 
