@@ -9,6 +9,11 @@ import { McpClient } from '../src/mcp/client.js';
 import { findDesignHub, isHubDesignWrite, isHubReadTool, looksLikeDesignHub, allowHubReads } from '../src/design_hub.js';
 import { classifyTool, createRule, toolForClassify } from '../src/permissions.js';
 import { addNative, CMDB_TOOLS, HUB_TOOLS } from './helpers/native-connectors.mjs';
+import { randomUUID } from 'node:crypto';
+import { createWork } from '../src/work.js';
+import { runTicket } from '../src/runner.js';
+import { INFRA_AGENTS, infraLines, routeTopic } from '../src/infra_sources.js';
+import { MAX_BOUNCES, isAccessAsk, shouldBounce } from '../src/tools_first.js';
 
 process.env.TEAMIT_REQUIRE_AUDIT = '0';
 export function freshDb() {
@@ -73,4 +78,121 @@ test('la API genérica de la CMDB: leer (GET) no es crítico; escribir sí', () 
   assert.deepEqual(classifyTool(t, { method: 'GET', path: '/api/v1/customers/x/m365/licenses' }), []);
   assert.deepEqual(classifyTool(t, { path: '/api/v1/customers/x/intune/devices' }), []);
   assert.deepEqual(classifyTool(t, { method: 'POST', path: '/api/v1/cis' }), ['machine']);
+});
+
+/* ---------------------------------------------------------------- Microsoft 365: primero la CMDB */
+
+export function seedAgora(db, { cmdb = true, hub = true } = {}) {
+  const now = Date.now();
+  db.prepare("INSERT OR IGNORE INTO projects (id, name, created_at, audit_status) VALUES ('clientes', 'Clientes', ?, 'waived')").run(now);
+  const c = cmdb ? addNative(db, 'Bandit CMDB', CMDB_TOOLS) : null;
+  const h = hub ? addNative(db, 'Diseñador de Migración IT — toda la aplicación', HUB_TOOLS) : null;
+  const w = createWork(db, { projectId: 'clientes', name: 'Agora · Estudio migración a Entra ID', client: 'Agora', goal: 'Estudio y diseño de la migración de los equipos a Entra ID (hoy tienen Directorio Activo)', createdBy: 'ana' });
+  return { w, cmdb: c, hub: h };
+}
+export function addTicket(db, workId, { title, assignee = 'm365', status = 'todo', description = '' }) {
+  const id = randomUUID();
+  const now = Date.now();
+  db.prepare('INSERT INTO tickets (id, title, description, status, priority, assignee_id, project_id, work_id, created_at, updated_at) VALUES (?, ?, ?, ?, \'medium\', ?, \'clientes\', ?, ?, ?)').run(id, title, description, status, assignee, workId, now, now);
+  return id;
+}
+const fakeVault = () => {
+  const v = { asked: 0 };
+  Object.assign(v, { forRun: async () => ({ used: [], errors: [], withheld: [], env: {}, dir: null, cleanup() {}, redact: (t) => t }), list: () => [], createRequest: () => { v.asked += 1; return `req-${v.asked}`; } });
+  return v;
+};
+const call = (connector_name, tool, extra = {}) => ({ connector_name, tool, status: 'ok', write: false, arguments: '{}', preview: '{}', ...extra });
+
+test('M365, Entra, Intune, tenant, licencias y dispositivos: primero la CMDB (también su API), después el hub', () => {
+  const r = routeTopic('Estado de las licencias M365 y los dispositivos en Intune del tenant de Agora');
+  assert.equal(r[0].topic, 'm365');
+  assert.equal(r[0].steps[0].source, 'cmdb');
+  assert.ok(r[0].steps[0].tools.includes('cloud_services') && r[0].steps[0].tools.includes('cmdb_api_endpoints'));
+  assert.equal(r[0].steps[1].source, 'hub');
+  assert.ok(routeTopic('acceso microsoft-365-bandit').some((x) => x.topic === 'm365'));
+  assert.equal(routeTopic('controlador de dominio y FSMO')[0].topic, 'ad');
+  const db = freshDb();
+  seedAgora(db);
+  const lines = infraLines(db, { kind: 'ticket', agentId: 'm365', text: 'Evaluar Entra ID y licencias de Agora' }).join('\n');
+  assert.match(lines, /la CMDB TAMBIÉN tiene estos datos/);
+  assert.match(lines, /cmdb_api_endpoints/);
+  assert.ok(INFRA_AGENTS.includes('seguridad'), 'seguridad también observa la infraestructura');
+  assert.equal(infraLines(db, { kind: 'ticket', agentId: 'soporte-n1', text: 'Reiniciar la impresora' }).join('\n').includes('TAMBIÉN'), false);
+});
+
+/* ---------------------------------------------------------------- pedir acceso: primero las herramientas */
+
+test('shouldBounce: con herramientas del primer sitio sin usar, se devuelve; agotadas, mira el siguiente; con el tope, pasa', () => {
+  const reads = [{ source: 'cmdb', tool: 'cloud_services' }, { source: 'cmdb', tool: 'cmdb_api_endpoints' }, { source: 'hub', tool: 'intune_listar_proyectos' }];
+  assert.deepEqual(shouldBounce({ reads, used: new Set(['cloud_services']) }).suggest.map((x) => x.tool), ['cmdb_api_endpoints']);
+  assert.deepEqual(shouldBounce({ reads, used: new Set(['cloud_services', 'cmdb_api_endpoints']) }).suggest.map((x) => x.tool), ['intune_listar_proyectos']);
+  assert.equal(shouldBounce({ reads, used: new Set(['cloud_services', 'cmdb_api_endpoints', 'intune_listar_proyectos']) }).bounce, false);
+  assert.equal(shouldBounce({ reads, used: new Set(), bounces: MAX_BOUNCES }).bounce, false, 'nunca un bucle');
+  assert.equal(shouldBounce({ reads: [], used: new Set() }).bounce, false, 'sin herramientas que sirvan, la petición pasa');
+  assert.ok(isAccessAsk('Necesito acceso de lectura al tenant (Entra admin center)'));
+  assert.ok(isAccessAsk('Que alguien con acceso a SRVDCAG01 ejecute netdom query fsmo'));
+  assert.ok(!isAccessAsk('¿Confirmas el alcance de la primera oleada?'));
+});
+
+test('un agente que pide acceso sin usar la CMDB: la petición vuelve al agente, no llega a la persona y queda en la actividad', async () => {
+  const db = freshDb();
+  const { w } = seedAgora(db);
+  const tid = addTicket(db, w.id, { title: 'Evaluar estado Entra ID y licencias M365 de AGORA', assignee: 'm365' });
+  const vault = fakeVault();
+  const prompts = [];
+  const runtime = async (prompt) => {
+    prompts.push(prompt);
+    return {
+      text: 'No hay datos M365 en la CMDB (cloud_services vacío).\n```acceso\n[{"secret":"microsoft-365-bandit","reason":"leer licencias y dispositivos del tenant de Agora"}]\n```\n```mensaje\n[{"to":"persona","body":"Necesito acceso de lectura al Entra admin center de Agora"}]\n```',
+      tool_calls: [call('Bandit CMDB', 'list_customers'), call('Bandit CMDB', 'cloud_services')],
+    };
+  };
+  runtime.nativeMcp = () => true;
+  const r = await runTicket(db, runtime, tid, { vault });
+  assert.equal(vault.asked, 0, 'no se crea la petición de credencial');
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM messages WHERE ticket_id = ? AND kind = 'pregunta'").get(tid).n, 0, 'ni la pregunta a la persona');
+  assert.equal(r.bounced, 2);
+  assert.ok(r.resumed.includes(tid), 'vuelve a la cola');
+  assert.equal(db.prepare('SELECT status FROM tickets WHERE id = ?').get(tid).status, 'todo');
+  const note = db.prepare("SELECT body FROM ticket_comments WHERE ticket_id = ? AND author = 'Teamit' ORDER BY created_at DESC").get(tid).body;
+  assert.match(note, /Usa primero: Bandit CMDB › cmdb_api_endpoints/);
+  const feed = db.prepare("SELECT title, meta FROM work_notes WHERE work_id = ? AND kind = 'coordinacion'").all(w.id);
+  assert.ok(feed.some((n) => /Petición de acceso devuelta/.test(n.title)));
+  // La regla está en el prompt, y también el entregable de diseño y dónde están los datos de M365.
+  assert.match(prompts[0], /REGLA: la información se consigue con las herramientas conectadas/);
+  assert.match(prompts[0], /ENTREGABLE: en un estudio o diseño, el resultado es el DISEÑO EN EL HUB/);
+  assert.match(prompts[0], /la CMDB TAMBIÉN tiene estos datos/);
+});
+
+test('pedir acceso después de usar las herramientas que tocaban sí llega a la persona', async () => {
+  const db = freshDb();
+  const { w } = seedAgora(db, { hub: false });
+  const tid = addTicket(db, w.id, { title: 'Confirmar FSMO en el controlador de dominio de AGORA', assignee: 'sysadmin' });
+  const vault = fakeVault();
+  const runtime = async () => ({
+    text: 'La CMDB no tiene los roles FSMO.\n```acceso\n[{"secret":"rdp-agora-dc","reason":"probé servers, server_roles, search_cis, get_ci, ci_dependencies y documentation: no dicen qué DC tiene los FSMO"}]\n```',
+    tool_calls: ['servers', 'server_roles', 'search_cis', 'get_ci', 'ci_dependencies', 'documentation'].map((t) => call('Bandit CMDB', t)),
+  });
+  runtime.nativeMcp = () => true;
+  const r = await runTicket(db, runtime, tid, { vault });
+  assert.equal(r.bounced, 0);
+  assert.equal(vault.asked, 1);
+});
+
+test('la habilidad de infraestructura ya sembrada recibe una vez la sección de Microsoft 365 y seguridad la tiene', async () => {
+  const { ensureInfraSkill } = await import('../src/infra_skill.js');
+  const db = freshDb();
+  db.prepare("DELETE FROM app_settings WHERE key IN ('infra_skill_seeded', 'infra_skill_m365_v1')").run();
+  db.prepare("DELETE FROM agent_skill_docs WHERE skill_id = 'hab-infra-cliente'").run();
+  db.prepare("DELETE FROM skill_docs WHERE id = 'hab-infra-cliente'").run();
+  ensureInfraSkill(db);
+  // Una instalación anterior: la habilidad sin la sección y sin seguridad.
+  const old = db.prepare("SELECT body FROM skill_docs WHERE id = 'hab-infra-cliente'").get().body.replace(/## Microsoft 365, Entra ID e Intune en la CMDB[\s\S]*?(?=## Con el hub)/, '');
+  db.prepare("UPDATE skill_docs SET body = ? WHERE id = 'hab-infra-cliente'").run(old);
+  db.prepare("DELETE FROM agent_skill_docs WHERE agent_id = 'seguridad'").run();
+  db.prepare("DELETE FROM app_settings WHERE key = 'infra_skill_m365_v1'").run();
+  assert.deepEqual(ensureInfraSkill(db), ['seguridad']);
+  const body = db.prepare("SELECT body FROM skill_docs WHERE id = 'hab-infra-cliente'").get().body;
+  assert.equal(body.match(/Microsoft 365, Entra ID e Intune en la CMDB/g).length, 1);
+  assert.deepEqual(ensureInfraSkill(db), [], 'idempotente');
 });

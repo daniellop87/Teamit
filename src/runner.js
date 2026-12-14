@@ -11,7 +11,7 @@ import { createImprovementsFromPlan, deliverImprovement } from './improvements.j
 import { actionMode, consumeApproval, findUsableApproval, needsApproval, requestApproval } from './approvals.js';
 import { assertCanRun, auditDigest, ingestAuditBlocks, isAuditKind, isAuditTicket, saveReport } from './audit.js';
 import { logEvent } from './events.js';
-import { afterRun as workAfterRun, workOfTicket } from './work.js';
+import { afterRun as workAfterRun, workOfTicket, workGoalOf } from './work.js';
 import { restrictMcpToWork, restrictProposableToWork } from './work_connectors.js';
 import { workPromptLines } from './work_cockpit.js';
 import { feedbackPromptLines } from './agent_feedback.js';
@@ -23,7 +23,8 @@ import { agentReminders, ticketOwner } from './reminders.js';
 import { learnToolUse, toolMemoryLines, workRules } from './toolmemory.js';
 import { panelPromptLines, stripPanel } from './panel.js';
 import { pickConnectors, rankConnectors, toolBudget, toolSearchEnv, toolSearchOn } from './toolbudget.js';
-import { chainPromptLines, resolveConsulta, sendMessages, takeNotices, ticketDepth } from './messaging.js';
+import { HUMAN, chainPromptLines, resolveConsulta, sendMessages, takeNotices, ticketDepth } from './messaging.js';
+import { checkAccessAsk, isAccessAsk, toolsFirstLines } from './tools_first.js';
 import { rollupParents } from './rollup.js';
 import {
   parseBlock, parseDelegation, parseImprovements, parseMemories, parseMessages, parseSkillsUsed, parseSubagents,
@@ -957,7 +958,10 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   }
   agent = withSkillDocs(db, agent, { tools: !!skills });
   const mcpLines = [...nativePromptLines(mcp, { first: mcp ? rankConnectors(db, mcp.servers, { text: query }) : null }), ...(browser?.promptLines ?? []), ...proposalPromptLines(proposable)];
-  const prompt = buildPrompt({ db, ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...(audit ? [] : designHubLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: `${ticket.title} ${ticket.description ?? ''}`, settings })), ...(audit ? [] : infraLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: `${ticket.title} ${ticket.description ?? ''}`, settings, design: isDesignRequest(`${ticket.title} ${ticket.description ?? ''}`) && hubConnected(db, { projectId }) })), ...workRules(db), ...workPromptLines(db, ticketId), ...panelPromptLines('ticket', db), ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
+  // Lo que pide la tarea y, si es de un proyecto de trabajo, su objetivo (una tarea de un estudio de diseño es de diseño).
+  const taskText = `${ticket.title} ${ticket.description ?? ''} ${workGoalOf(db, ticketId)}`;
+  const designTask = !audit && isDesignRequest(taskText) && hubConnected(db, { projectId });
+  const prompt = buildPrompt({ db, ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...(audit ? [] : toolsFirstLines(db, mcp)), ...(audit ? [] : designHubLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: taskText, settings })), ...(designTask ? ['', getPrompt(db, 'hub.entregable'), ''] : []), ...(audit ? [] : infraLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: taskText, settings, design: designTask })), ...workRules(db), ...workPromptLines(db, ticketId), ...panelPromptLines('ticket', db), ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
   const promptCalls = scope.calls.slice(); // los bloques con los que se ha montado este encargo
   db.prepare(
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)
@@ -1044,8 +1048,16 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
       for (const id of got.findings) logEvent(db, { actor, type: 'finding_created', entity_type: 'finding', entity_id: id, project_id: projectId });
       saveReport(db, ticket, stripPanel(stripBlocks(output)));
     }
+    // Primero las herramientas: una petición de acceso con herramientas conectadas sin usar vuelve al agente (no a la persona).
+    made.bounced = [];
+    const accessAsks = parseBlock(output, 'acceso').slice(0, 3);
+    const keptAsks = [];
+    for (const r of accessAsks) {
+      const chk = checkAccessAsk(db, { ticket, agent, text: `${r?.secret ?? ''} ${r?.reason ?? ''}`, toolCalls: usage.tool_calls ?? [], projectId });
+      if (chk.bounced) made.bounced.push(chk); else keptAsks.push(r);
+    }
     if (opts.vault) {
-      for (const r of parseBlock(output, 'acceso').slice(0, 3)) {
+      for (const r of keptAsks) {
         // Antes de molestar a nadie: ¿hay una regla recordada para esta credencial? («no» frena; «sí» concede sin preguntar, salvo lo crítico)
         const wanted = typeof r?.secret === 'string' ? r.secret : '';
         let known = null;
@@ -1074,7 +1086,14 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
       const merged = new Set([...skillsHit.map((s) => s.skill), ...used.map((u) => u.toLowerCase())]);
       db.prepare('UPDATE runs SET skills = ? WHERE id = ?').run(JSON.stringify([...merged]), runId);
     }
-    made.messages = sendMessages(db, { ticket, agent, plan: parseMessages(output) });
+    // Una pregunta a la persona que pide acceso («¿me das acceso al tenant?», «que alguien ejecute…») sigue la misma regla.
+    const plan = parseMessages(output).filter((m) => {
+      if (!((m?.to === HUMAN || m?.to === 'humano') && isAccessAsk(m?.body))) return true;
+      const chk = checkAccessAsk(db, { ticket, agent, text: String(m.body), toolCalls: usage.tool_calls ?? [], projectId });
+      if (chk.bounced) made.bounced.push(chk);
+      return !chk.bounced;
+    });
+    made.messages = sendMessages(db, { ticket, agent, plan });
     // Lo que el agente quiere que una persona recuerde: a los Recordatorios de quien pidió el ticket (sugerido).
     try {
       const owner = ticketOwner(db, ticket);
@@ -1136,7 +1155,8 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   const level = autonomyOf(project);
   // Mientras espera respuestas de otros agentes o de la persona, su plan aún no es el definitivo: se pide aprobación al continuar.
   const waiting = made.messages.some((m) => (m.kind === 'consulta' || m.kind === 'pregunta') && m.wait);
-  if (ok && wantsApproval && !approval && !waiting) {
+  const bounced = !!made.bounced?.length; // pidió acceso sin usar las herramientas: vuelve a trabajar, sin plan ni revisión
+  if (ok && wantsApproval && !approval && !waiting && !bounced) {
     made.approval = requestApproval(db, { ticket: { ...ticket, assignee_id: agent.id }, runId, plan: stripBlocks(output) });
     // Con más autonomía, el plan se aprueba solo (queda en el registro como decidido por «autonomía»).
     // Tras «Pedir otra cosa», lo nuevo lo vuelve a ver una persona: no se aprueba solo.
@@ -1168,7 +1188,7 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   // Estado: esperando respuestas → en marcha; plan aprobado que va a ejecutarse → por hacer; con hijas delegadas aún abiertas
   // → en marcha (pasa a revisión cuando terminen, ver rollup.js); si no, su resultado queda para revisar.
   const openKids = Number(db.prepare("SELECT COUNT(*) AS n FROM tickets WHERE parent_id = ? AND status IN ('todo', 'in_progress')").get(ticketId).n);
-  const nextStatus = !ok ? 'blocked' : waiting ? 'in_progress' : made.autoApproved && !made.actBlocked ? 'todo' : openKids ? 'in_progress' : 'review';
+  const nextStatus = !ok ? 'blocked' : bounced && !waiting ? 'todo' : waiting ? 'in_progress' : made.autoApproved && !made.actBlocked ? 'todo' : openKids ? 'in_progress' : 'review';
   db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?').run(nextStatus, now, ticketId);
   // En autonomía total, los cambios propuestos en sistemas externos se hacen solos.
   // Primero las reglas recordadas: «no» frena el cambio (y se le dice al agente), «sí» lo hace sin preguntar (si no es crítico).
@@ -1219,7 +1239,8 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
     auto_approved: !!made.autoApproved && !made.actBlocked,
     act_blocked: !!made.actBlocked,
     // Tickets que esperaban esta respuesta y ya pueden continuar (la cola los vuelve a lanzar).
-    resumed: resolved?.resumedIds ?? [],
+    resumed: [...(resolved?.resumedIds ?? []), ...(bounced && !waiting ? [ticketId] : [])],
+    bounced: made.bounced?.length ?? 0,
     rolled_up: rolled,
     auto_applied: made.autoApplied ?? 0,
     autonomy: level,

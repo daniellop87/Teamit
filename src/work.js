@@ -135,6 +135,11 @@ export function adoptChildren(db, workId) {
 }
 
 /** El proyecto de trabajo de un ticket (suyo o de alguno de sus padres). */
+/** El objetivo del proyecto de trabajo de un ticket (vacío fuera de uno). */
+export function workGoalOf(db, ticketId) {
+  try { const id = workOfTicket(db, ticketId); return id ? String(db.prepare('SELECT goal FROM work_projects WHERE id = ?').get(id)?.goal ?? '') : ''; } catch { return ''; }
+}
+
 export function workOfTicket(db, ticketId) {
   let t = db.prepare('SELECT id, parent_id, work_id FROM tickets WHERE id = ?').get(ticketId);
   for (let i = 0; t && i < 10; i += 1) {
