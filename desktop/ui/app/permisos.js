@@ -13,6 +13,7 @@
   const STATE = { active: ['Vigente', 'ok'], expired: ['Caducada', ''], revoked: ['Revocada', ''] };
   const bad = (e) => T().toast(e.message, { kind: 'bad' });
   const when = (ms) => (ms ? T().datetime(ms) : '—');
+  const HOWTO_KINDS = new Set(['secret', 'plan', 'change', 'vm', 'chat']);
 
   function answerNow(perm, body) {
     return T().api('permisos/responder', { method: 'POST', body: { kind: perm.kind, id: perm.id, ...body } });
@@ -80,6 +81,8 @@
     if (perm.rememberable) buttons.append(ui.btn(L.always, { icon: 'shield', onclick: () => open('always') }));
     buttons.append(ui.btn(L.deny, { danger: true, onclick: () => done({ decision: 'deny' }, 'Rechazado') }));
     if (perm.deniable_forever) buttons.append(ui.btn(L.never, { ghost: true, onclick: () => open('never') }));
+    // «Así no, hazlo así»: en todo lo que pide un agente (no se concede nada; vuelve con la indicación).
+    if (o.howto !== false && T().howTo && HOWTO_KINDS.has(perm.kind)) buttons.append(T().howTo.button(perm.kind, perm.id, { onDone: o.onDone }));
     wrap.append(buttons);
     if (!perm.rememberable) {
       const why = perm.critical ? perm.critical.why : perm.blocked;
@@ -254,7 +257,9 @@
         ui.head('Permisos recordados', 'Lo que has dejado que los agentes hagan solos (o les has prohibido) cuando te pidieron acceso. Lo crítico nunca se recuerda.',
           ui.btn('Añadir un permiso', { icon: 'plus', onclick: () => addDialog() })),
         ui.notice('Cada vez que una regla se usa queda en el historial («permitido por regla» o «frenado por regla»), sin avisarte. Revocar una regla la quita al instante.', '', { icon: 'shield' }),
-        tabs, body);
+        tabs, body,
+        // «Indicar cómo hacerlo»: las rutas que has dejado dichas (por dónde conseguir ciertos datos en vez de pedir acceso).
+        T().howTo ? T().howTo.routesCard() : null);
       paint();
       ctx.onChange(() => { if (!document.querySelector('.modal-wrap')) refresh(); });
     },

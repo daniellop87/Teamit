@@ -183,11 +183,19 @@
         ct && ct.tone === 'changed' ? h('div', { class: 'ba-chg', title: ct.tip }, icon('sync', 13), ct.text) : null,
         ct && ct.tone === 'error' ? h('div', { class: 'ba-chg err', title: ct.tip }, icon('flag', 13), ct.text) : null);
     }
+    // Quien pide: un agente se ve como «Agente», con su avatar (nunca «Persona»); una persona, con sus iniciales.
+    const isAgentWho = (it) => !!(it.who && it.who.id && it.who.kind === 'agent' && !isAviso(it));
     function whoBlock(it) {
       const x = fx(it);
       const own = window.Inbox && Inbox.owner ? Inbox.owner(it) : null;
+      const agentRow = isAgentWho(it)
+        ? h('div', null, ui.avatar({ id: it.who.id, name: it.who.name }, 'sm'), h('span', null, it.who.name, h('small', null, it.who.title ? 'Agente · ' + it.who.title : 'Agente')))
+        : null;
+      const personRow = !agentRow || (!x.agent && x.personKey !== BV().NONE)
+        ? h('div', null, h('span', { class: 'ba-av l' }, x.personKey === BV().NONE ? '?' : initials(x.person)), h('span', null, x.person, h('small', null, own ? own.tip : 'Persona')))
+        : null;
       return sec('Quién', h('div', { class: 'ba-who' },
-        h('div', null, h('span', { class: 'ba-av l' }, x.personKey === BV().NONE ? '?' : initials(x.person)), h('span', null, x.person, h('small', null, own ? own.tip : 'Persona'))),
+        agentRow, personRow,
         h('div', null, h('span', { class: 'ba-av l' }, icon('building', 14)), h('span', null, x.client, h('small', null, 'Cliente')))));
     }
     function refOf(it, w) {

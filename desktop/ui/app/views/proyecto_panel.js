@@ -64,7 +64,9 @@
         } })) : null);
     } else if (x.type === 'pregunta_agente') {
       const ans = keep(ui.textarea({ rows: 2, placeholder: 'Tu respuesta para ' + (x.agent || 'el agente') }), 'ans-' + x.id); ans.disabled = !act;
-      body.append(ans, act ? ui.btn('Responder', { primary: true, small: true, icon: 'send', onclick: () => done(() => api('work/' + d.id + '/questions/' + x.id + '/answer', { method: 'POST', body: { answer: ans.value.trim() } }), 'Respuesta enviada') }) : null);
+      body.append(ans, act ? h('div', { class: 'row wrap', style: 'gap:6px' },
+        ui.btn('Responder', { primary: true, small: true, icon: 'send', onclick: () => done(() => api('work/' + d.id + '/questions/' + x.id + '/answer', { method: 'POST', body: { answer: ans.value.trim() } }), 'Respuesta enviada') }),
+        T().howTo ? T().howTo.button('question', x.id, { onDone: () => { c.reload(); } }) : null) : null);
     } else if (x.type === 'pregunta' || x.type === 'faltante') {
       if (x.detail) body.append(h('div', { class: 'muted small selectable' }, x.detail));
       if (act) {

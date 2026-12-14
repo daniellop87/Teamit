@@ -48,6 +48,7 @@ import { AuditError, assertCanClose, publicProject } from './audit.js';
 import { auditApi } from './api_audit.js';
 import { reviewsApi } from './api_reviews.js';
 import { designHubApi } from './api_design_hub.js';
+import { indicarApi } from './indicar.js';
 import { chatApi } from './api_chat.js';
 import { onChatChange } from './chat.js';
 import { mcpApi } from './api_mcp.js';
@@ -371,6 +372,8 @@ export function createApp({
       if (await learningApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await auditApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await reviewsApi({ db, runtime, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
+      // «Indicar cómo hacerlo»: redirigir una petición de un agente, las rutas recordadas y «Ya está añadido».
+      if (await indicarApi({ db, vault, vms, runtime, req, res, user, parts, h: helpers, access, worker: jobs })) return undefined;
       if (await designHubApi({ db, vault, req, res, user, parts, h: helpers })) return undefined;
       if (await mcpApi({ db, vault, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;
       if (await browserApi({ db, req, res, url, user, parts, env: process.env, h: helpers, access })) return undefined;

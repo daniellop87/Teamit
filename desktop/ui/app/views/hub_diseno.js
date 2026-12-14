@@ -102,18 +102,25 @@
       sel.style.width = '140px';
       return ui.card({ class: 'tr-card', body: h('div', { class: 'col', style: 'gap:8px' },
         h('div', { class: 'row wrap', style: 'gap:8px' }, ui.badge(st[0], st[1], { dot: true }), ui.badge(r.channel_label), ui.badge(r.kind_label, 'vio'),
-          h('b', { class: 'grow selectable', style: 'min-width:240px' }, r.missing),
+          r.blocking ? ui.badge(r.waiting && r.waiting.length ? 'Bloquea ' + r.waiting.length + (r.waiting.length === 1 ? ' tarea' : ' tareas') : 'Bloquea', 'warn') : null,
+          h('b', { class: 'grow selectable', style: 'min-width:240px' }, r.blocking ? r.headline : r.missing),
           h('span', { class: 'muted small', title: 'Veces que lo ha pedido el equipo' }, 'Pedida ' + nf(r.occurrences) + (r.occurrences === 1 ? ' vez' : ' veces') + ' · ' + TM.ago(r.last_at))),
         h('div', { class: 'small selectable' }, h('b', null, 'Por qué importa: '), r.why),
         (s.nombre || s.entrada || s.salida) ? h('div', { class: 'small selectable' }, h('b', null, 'Propuesta: '), s.nombre ? h('span', { class: 'mono' }, s.nombre) : null,
           s.entrada ? h('div', { class: 'muted' }, 'Entrada: ' + s.entrada) : null, s.salida ? h('div', { class: 'muted' }, 'Salida: ' + s.salida) : null) : null,
         r.example ? h('div', { class: 'small selectable' }, h('b', null, 'Ejemplo: '), r.example) : null,
+        r.tried && r.tried.length ? h('div', { class: 'small selectable' }, h('b', null, 'Lo que probó: '), r.tried.join('; ')) : null,
         r.sightings && r.sightings.length ? h('details', null, h('summary', { class: 'small' }, 'Quién y dónde (' + r.sightings.length + ')'),
           h('div', { class: 'col', style: 'gap:4px;margin-top:6px' }, r.sightings.map((x) => h('div', { class: 'small row wrap', style: 'gap:6px' },
             h('b', null, x.agent || 'Un agente'), h('span', { class: 'muted' }, x.where === 'ticket' ? 'en el ticket' : x.where === 'chat' ? 'en el chat' : ''),
             x.link ? h('a', { href: x.link }, x.ticket_title || (x.where === 'chat' ? 'conversación' : 'abrir')) : null,
             h('span', { class: 'muted' }, TM.ago(x.created_at)), x.why && x.why !== r.why ? h('div', { class: 'muted', style: 'flex-basis:100%' }, x.why) : null)))) : null,
         h('div', { class: 'row wrap', style: 'gap:8px' }, sel, h('span', { class: 'grow' }),
+          r.blocking && ['nueva', 'aceptada'].includes(r.status) ? ui.btn('Ya está añadido', { small: true, primary: true, icon: 'check', onclick: async () => {
+            try { const out = await api('tool-requests/' + r.id + '/added', { method: 'POST', body: {} }); list = list.map((x) => (x.id === r.id ? out.request : x)); TM.toast(out.done, { kind: 'ok' }); TM.emit('change'); paintTop(); paintList(); }
+            catch (e) { TM.toast(e.message, { kind: 'bad' }); }
+          } }) : null,
+          r.blocking && ['nueva', 'aceptada'].includes(r.status) && TM.howTo ? ui.btn('No se puede, alternativa…', { small: true, ghost: true, icon: 'route', onclick: () => TM.howTo('gap', r.id, { onDone: async () => { list = (await api('tool-requests')).requests; paintTop(); paintList(); } }) }) : null,
           ui.btn('Copiar como petición', { small: true, icon: 'copy', onclick: async () => { const sp = await api('tool-requests/' + r.id + '/spec'); await copyText(sp.text, 'Petición'); } }))) });
     }
     function paintList() {

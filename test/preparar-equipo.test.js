@@ -253,3 +253,32 @@ test('API y línea de órdenes: solo administradores; la orden usa el código si
   assert.equal(off.via, 'directo');
   assert.match(off.text, /Teamit no está en marcha/);
 });
+
+test('la línea de órdenes funciona desde cualquier carpeta: el servidor da la ruta del código absoluta y la orden la busca en su carpeta de datos', async () => {
+  const { execFile } = await import('node:child_process');
+  const { isAbsolute, relative, resolve } = await import('node:path');
+  const dataDir = join(tmp, 'data-rel');
+  mkdirSync(dataDir, { recursive: true });
+  // Como Teamit instalado: la carpeta de datos del servidor es relativa a SU carpeta actual.
+  const srv = createApp({ db, vault, runtime: mockRuntime, settings: { runtime: 'mock' }, app: { settingsFile, dataDir: relative(process.cwd(), dataDir) } });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = srv.address().port;
+    const mint = await (await fetch(`http://127.0.0.1:${port}/api/equipo/preparar/codigo`, { method: 'POST' })).json();
+    assert.ok(isAbsolute(mint.file), `ruta absoluta: ${mint.file}`);
+    assert.equal(mint.file, resolve(prepTokenFile(dataDir)));
+    // La orden de verdad, con otra carpeta actual.
+    const elsewhere = mkdtempSync(join(tmpdir(), 'teamit-otra-carpeta-'));
+    const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+    const childEnv = { ...process.env, TEAMIT_DB: join(dataDir, 'teamit.db'), PORT: String(port) };
+    const out = await new Promise((res) => execFile(process.execPath, [cli, 'preparar-equipo', '--dry-run'], { cwd: elsewhere, env: childEnv, timeout: 60_000 },
+      (err, stdout, stderr) => res({ code: err ? err.code ?? 1 : 0, stdout, stderr })));
+    rmSync(elsewhere, { recursive: true, force: true });
+    assert.equal(out.code, 0, out.stdout + out.stderr);
+    assert.doesNotMatch(out.stdout, /No se puede leer el código/);
+    assert.match(out.stdout, /SIMULACIÓN/);
+    assert.equal(existsSync(prepTokenFile(dataDir)), false, 'el fichero del código ya no está');
+  } finally {
+    srv.worker?.shutdown?.(100); srv.closeAllConnections(); srv.close();
+  }
+});

@@ -1075,7 +1075,7 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
     const accessAsks = parseBlock(output, 'acceso').slice(0, 3);
     const keptAsks = [];
     for (const r of accessAsks) {
-      const chk = checkAccessAsk(db, { ticket, agent, text: `${r?.secret ?? ''} ${r?.reason ?? ''}`, toolCalls: usage.tool_calls ?? [], projectId });
+      const chk = checkAccessAsk(db, { ticket, agent, text: `${r?.secret ?? ''} ${r?.reason ?? ''}`, wanted: typeof r?.secret === 'string' ? r.secret : '', toolCalls: usage.tool_calls ?? [], projectId });
       if (chk.bounced) made.bounced.push(chk); else keptAsks.push(r);
     }
     if (opts.vault) {

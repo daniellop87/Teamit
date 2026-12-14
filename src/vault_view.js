@@ -94,7 +94,7 @@ export function vaultInboxItems(db, vault, { who }) {
       facts, wanted: q.wanted, wanted_label: q.wanted_label, suggestion: target && target.suggested ? target : null,
       project_id: q.project_id, ticket_id: q.ticket_id, created_at: q.created_at, link: `#/credenciales/peticion/${q.id}`,
       perm: q.perm,
-      actions: q.exists
+      actions: [...(q.exists
         // Una credencial que ya existe: las tres respuestas de siempre (lo crítico no se puede recordar).
         ? answerActions(q.perm)
         : [
@@ -102,7 +102,9 @@ export function vaultInboxItems(db, vault, { who }) {
           act('create', 'Crear credencial', 'GO', `#/credenciales/peticion/${q.id}/crear`, { primary: !target }),
           ...(!target ? [act('pick', 'Elegir una', 'GO', `#/credenciales/peticion/${q.id}`)] : []),
           act('reject', 'Rechazar', 'POST', `${path}/reject`, { body: { note: 'Rechazada desde la Bandeja' } }),
-        ],
+        ]),
+        // «Así no, hazlo así»: no se concede nada; vuelve al agente con la indicación (y, si se quiere, se recuerda).
+        act('howto', 'Indicar cómo hacerlo', 'GO', `#/indicar/secret/${q.id}`, { howto: { kind: 'secret', id: q.id } })],
     });
   }
   for (const s of vault.oauthAttention()) {

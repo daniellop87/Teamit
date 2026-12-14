@@ -136,6 +136,8 @@
     board: '<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/>',
     check: '<path d="M4 12.5 9 17.5 20 6.5"/>',
     shield: '<path d="M12 3 4 6v6c0 5 3.4 8 8 9 4.6-1 8-4 8-9V6z"/>',
+    // Ruta: un poste con su indicador («por aquí»).
+    route: '<path d="M12 3v18"/><path d="M6 6h10l3 3-3 3H6z"/>',
     design: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
     audit: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
     vm: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',

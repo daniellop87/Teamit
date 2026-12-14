@@ -6,7 +6,7 @@
 // Origin (no lo puede hacer una página web).
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { isLoopback, sameToken } from './appmode.js';
 import { loadSandboxConfig } from './sandbox.js';
 import { prepNeeded, prepareTeam } from './preparar_equipo.js';
@@ -16,8 +16,11 @@ export const PREP_HEADER = 'x-teamit-preparar';
 export const prepTokenFile = (dataDir) => join(dataDir, 'mcp', 'preparar-equipo.token');
 const hash = (t) => createHash('sha256').update(String(t)).digest('hex');
 
-/** Carpeta de datos del servidor: la de la base de datos (donde también están ajustes.json y mcp/). */
-export const dataDirOf = (app, env = process.env) => app?.dataDir ?? (app?.settingsFile ? dirname(app.settingsFile) : dirname(env.TEAMIT_DB ?? 'data/teamit.db'));
+/**
+ * Carpeta de datos del servidor: la de la base de datos (donde también están ajustes.json y mcp/). Siempre absoluta: la línea
+ * de órdenes corre con otra carpeta actual y una ruta relativa («data\\mcp\\…») no le sirve.
+ */
+export const dataDirOf = (app, env = process.env) => resolve(app?.dataDir ?? (app?.settingsFile ? dirname(app.settingsFile) : dirname(env.TEAMIT_DB ?? 'data/teamit.db')));
 
 const local = (req) => !req.headers.origin && isLoopback(req.socket.remoteAddress);
 
@@ -47,7 +50,7 @@ export function createPrepTokens({ now = () => Date.now() } = {}) {
     /** Crea un código nuevo (el anterior deja de valer) y lo escribe en el fichero. Devuelve la ruta del fichero. */
     mint(dataDir) {
       const token = `tmp_${randomBytes(32).toString('base64url')}`;
-      const file = prepTokenFile(dataDir);
+      const file = resolve(prepTokenFile(dataDir));
       mkdirSync(dirname(file), { recursive: true });
       const tmp = `${file}.${process.pid}.tmp`;
       writeFileSync(tmp, token, { mode: 0o600 });

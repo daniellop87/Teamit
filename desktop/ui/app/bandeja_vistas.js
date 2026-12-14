@@ -17,11 +17,11 @@
   const FALLBACK = { client: 'Sin cliente', person: 'Sin persona', type: 'Otros' };
   // El tipo de lo que no viene de una vigilancia: el de su pestaña.
   const KIND_TYPE = {
-    question: 'Te preguntan', approval: 'Decisiones', change: 'Decisiones', vm: 'Decisiones', access: 'Decisiones', reauth: 'Decisiones', proposal: 'Decisiones',
+    question: 'Te preguntan', tool_gap: 'Decisiones', approval: 'Decisiones', change: 'Decisiones', vm: 'Decisiones', access: 'Decisiones', reauth: 'Decisiones', proposal: 'Decisiones',
     review: 'Para revisar', blocked: 'Para revisar', learned: 'Para revisar', reminder: 'Recordatorios', time: 'Mi tiempo', meeting: 'Reuniones',
   };
   // Quien lo pide es la persona solo en lo que piden los agentes (en los avisos, quien pide es siempre el IT Manager).
-  const AGENT_KINDS = new Set(['question', 'approval', 'change', 'vm', 'access', 'review', 'blocked']);
+  const AGENT_KINDS = new Set(['question', 'approval', 'change', 'vm', 'access', 'review', 'blocked', 'tool_gap']);
   const NOT_PEOPLE = new Set(['it-manager', 'teamit', 'reminder']);
   const BUCKETS = [['vencido', 'Vencido'], ['hoy', 'Hoy'], ['proximos', 'Próximos días'], ['sin', 'Sin fecha']];
   // Lo que ofrece el selector «Agrupar» (Urgencia también agrupa, pero la urgencia ya se ve en el punto y en el orden).
@@ -88,12 +88,12 @@
     const client = clean(it.client) || clean(split.company) || clean(origin.client);
     // Persona: de quién es (asignada a ti o a otra persona); si no se sabe, quien envió o abrió lo que se vio; en lo que
     // piden los agentes, el agente.
-    let person = '', mine = false;
+    let person = '', mine = false, agent = false;
     if (it.mine === true) { person = 'Tú'; mine = true; }
     else if (clean(it.owner)) person = clean(it.owner);
     else if (clean(it.person)) person = clean(it.person);
     else if (split.person) person = clean(split.person);
-    else if (AGENT_KINDS.has(it.kind) && it.who && it.who.name && !NOT_PEOPLE.has(it.who.id)) person = clean(it.who.name);
+    else if (AGENT_KINDS.has(it.kind) && it.who && it.who.name && !NOT_PEOPLE.has(it.who.id)) { person = clean(it.who.name); agent = true; }
     // Tipo: la vigilancia que lo vio o, si no viene de una, el de su pestaña.
     const watch = it.kind === 'notice' || it.kind === 'meeting' ? clean(it.watch_name, 80) : '';
     const type = watch || KIND_TYPE[it.kind] || '';
@@ -102,7 +102,7 @@
     const bucket = bucketOf(due, now);
     const f = {
       client: client || FALLBACK.client, clientKey: client ? fold(client) : NONE,
-      person: person || FALLBACK.person, personKey: mine ? '@me' : person ? fold(person) : NONE, mine,
+      person: person || FALLBACK.person, personKey: mine ? '@me' : person ? fold(person) : NONE, mine, agent,
       type: type || FALLBACK.type, typeKey: type ? fold(type) : NONE,
       sev, rank: SEV_RANK[sev], due, bucket, overdue: bucket === 'vencido' && it.kind !== 'meeting',
       text: fold([it.title, client, person, type, it.from, it.tldr, it.ask, it.body, it.why, it.context].filter(Boolean).join(' ')),

@@ -14,7 +14,7 @@ import { learnedInboxItems } from './userlearn.js';
 import { dudasInboxItems } from './aprendizaje.js';
 import { pendientesCount, pendientesInboxItems } from './pendientes.js';
 import { splitWho } from './watch_why.js';
-import { toolRequestsInboxItems } from './hub_requests.js';
+import { toolGapInboxItems, toolRequestsInboxItems } from './hub_requests.js';
 import { answerActions, describeChangeRow, describePlanRow, describeVmRow } from './permission_requests.js';
 
 /**
@@ -42,7 +42,7 @@ import { answerActions, describeChangeRow, describePlanRow, describeVmRow } from
 
 const RECENT_MS = 14 * 86400e3;
 const RANK = { urgent: 0, normal: 1, info: 2 };
-const KIND_RANK = { digest: 5, question: 0, meeting: 0, approval: 1, change: 1, vm: 1, access: 1, reauth: 1, proposal: 2, notice: 2, blocked: 3, time: 3, review: 4, reminder: 0, learned: 5, dudas: 5, mejoras_hub: 5, gestion: 1 };
+const KIND_RANK = { tool_gap: 1, digest: 5, question: 0, meeting: 0, approval: 1, change: 1, vm: 1, access: 1, reauth: 1, proposal: 2, notice: 2, blocked: 3, time: 3, review: 4, reminder: 0, learned: 5, dudas: 5, mejoras_hub: 5, gestion: 1 };
 /** Una reunión se recuerda (la mano se levanta) desde 15 minutos antes; deja de verse media hora después de empezar. */
 export const MEETING_SOON_MS = 15 * 60_000;
 export const MEETING_GONE_MS = 30 * 60_000;
@@ -54,6 +54,11 @@ const ownerOf = (o = {}) => ({
 const json = (s, fallback) => { try { return s ? JSON.parse(s) : fallback; } catch { return fallback; } };
 const clip = (s, n) => (s == null ? '' : String(s).replace(/\s+\n/g, '\n').trim().slice(0, n));
 const act = (id, label, method, path, extra = {}) => ({ id, label, method, path, ...extra });
+/**
+ * «Indicar cómo hacerlo»: en todo lo que pide un agente. Abre el formulario en el sitio (TM.handleGo) o, fuera de la
+ * aplicación, Teamit en esa pantalla. Ver indicar.js.
+ */
+export const howtoAct = (kind, id) => act('howto', 'Indicar cómo hacerlo', 'GO', `#/indicar/${kind}/${id}`, { howto: { kind, id } });
 /** Lo de un vistazo de un aviso (tldr, datos clave, fecha límite, decisión), tal como lo validó watch.js. */
 const glance = (b, i) => ({
   tldr: clip(b.tldr, 120), facts: Array.isArray(b.facts) ? b.facts.slice(0, 4) : [], due: typeof b.due === 'string' ? b.due : '',
@@ -102,7 +107,8 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
   const agents = new Map(db.prepare('SELECT id, name, title FROM agents').all().map((a) => [a.id, a]));
   const who = (id) => {
     const a = agents.get(id);
-    return a ? { id: a.id, name: a.name, title: a.title } : { id: id ?? null, name: id === 'it-manager' || !id ? 'IT Manager' : id, title: '' };
+    // kind: 'agent' — quien pide es un agente (la tarjeta lo dice «Agente», con su avatar; nunca «Persona»).
+    return a ? { id: a.id, name: a.name, title: a.title, kind: 'agent' } : { id: id ?? null, name: id === 'it-manager' || !id ? 'IT Manager' : id, title: '', ...(id === 'it-manager' || !id ? { kind: 'agent' } : {}) };
   };
   const manager = (pid) => (pid ? access.isManager(pid) : access.admin);
   const scope = (col) => {
@@ -123,7 +129,7 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
         key: `question:${m.id}`, kind: 'question', id: m.id, severity: 'normal', who: who(m.from_agent),
         title: clip(m.body, 400), body: '', ask: '', context: m.ticket_title, options: json(m.options, []),
         project_id: m.project_id, ticket_id: m.ticket_id, created_at: m.created_at, link: `#/tickets/${m.ticket_id}`,
-        actions: [act('answer', 'Responder', 'POST', `/api/questions/${m.id}/answer`, { primary: true, reply: true })],
+        actions: [act('answer', 'Responder', 'POST', `/api/questions/${m.id}/answer`, { primary: true, reply: true }), howtoAct('question', m.id)],
       });
     }
   }
@@ -161,12 +167,12 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
         key: `approval:${a.id}`, kind: 'approval', id: a.id, severity: 'normal', who: who(a.agent_id),
         title: a.ticket_title, ask: 'Pide permiso para actuar', body: clip(a.plan_text, 700), proposal: '',
         project_id: a.project_id, ticket_id: a.ticket_id, created_at: a.created_at, link: `#/tickets/${a.ticket_id}`,
-        actions: a.perm
+        actions: [...(a.perm
           ? answerActions(a.perm, { onceId: 'approve', denyId: 'reject' })
           : [
             act('approve', 'Aprobar', 'POST', `/api/approvals/${a.id}/approve`, { primary: true, body: {} }),
             act('reject', 'Rechazar', 'POST', `/api/approvals/${a.id}/reject`, { body: { reason: 'Rechazado desde el escritorio' } }),
-          ],
+          ]), howtoAct('plan', a.id)],
       });
     }
   }
@@ -184,7 +190,7 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
       perm: c.perm,
       actions: [
         ...answerActions(c.perm, { onceId: 'apply', denyId: 'dismiss' }).filter((x) => x.id === 'apply' || x.id === 'always'),
-        ...(c.source_type === 'ticket' ? [act('redirect', 'Pedir otra cosa', 'POST', `/api/changes/${c.id}/redirect`, { body: {}, redirect: true })] : []),
+        ...(c.source_type === 'ticket' ? [howtoAct('change', c.id), act('redirect', 'Pedir otra cosa', 'POST', `/api/changes/${c.id}/redirect`, { body: {}, redirect: true })] : []),
         ...answerActions(c.perm, { onceId: 'apply', denyId: 'dismiss' }).filter((x) => x.id === 'dismiss' || x.id === 'never'),
       ],
     });
@@ -259,7 +265,7 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
         ...(chatPerm ? { perm: chatPerm } : {}),
         actions: chatPerm ? [
           ...answerActions(chatPerm, { onceId: 'apply', denyId: 'dismiss' }).filter((x) => x.id === 'apply' || x.id === 'always'),
-          ...(canRedirect ? [act('redirect', 'Pedir otra cosa', 'POST', `/api/chat/actions/${a.id}/redirect`, { body: {}, redirect: true })] : []),
+          ...(canRedirect ? [howtoAct('chat', a.id), act('redirect', 'Pedir otra cosa', 'POST', `/api/chat/actions/${a.id}/redirect`, { body: {}, redirect: true })] : []),
           ...answerActions(chatPerm, { onceId: 'apply', denyId: 'dismiss' }).filter((x) => x.id === 'dismiss' || x.id === 'never'),
         ] : [
           act('apply', call ? 'Aplicar' : 'Adelante', 'POST', `/api/chat/actions/${a.id}/apply`, { primary: true, body: {} }),
@@ -283,10 +289,10 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
         proposal: `${v.template_name} · ${v.cores} CPU · ${Math.round((v.memory_mb || 0) / 1024)} GB`,
         project_id: v.project_id, ticket_id: v.ticket_id, created_at: v.created_at, link: '#/laboratorio',
         perm: v.perm,
-        actions: v.perm ? answerActions(v.perm, { onceId: 'approve', denyId: 'reject' }) : [
+        actions: [...(v.perm ? answerActions(v.perm, { onceId: 'approve', denyId: 'reject' }) : [
           act('approve', 'Aprobar', 'POST', `/api/vms/${v.id}/approve`, { primary: true, body: {} }),
           act('reject', 'Rechazar', 'POST', `/api/vms/${v.id}/reject`, { body: { reason: 'Rechazada desde el escritorio' } }),
-        ],
+        ]), howtoAct('vm', v.id)],
       });
     }
   }
@@ -331,6 +337,8 @@ export function buildInbox(db, user, access, now = Date.now(), { vault = null, h
   try { items.push(...dudasInboxItems(db, user, now)); } catch { /* sin dudas */ }
   // «El equipo pide N mejoras para el hub de diseño»: uno solo, informativo y tranquilo (nunca sube). Solo administradores.
   try { items.push(...toolRequestsInboxItems(db, user, access, now)); } catch { /* sin la tabla */ }
+  // «A la CMDB le falta: …»: lo que bloquea a un agente que siguió la ruta indicada. Uno por petición (las iguales, juntas).
+  try { items.push(...toolGapInboxItems(db, user, access, { who })); } catch { /* sin la tabla */ }
   // «Te esperan en Gestión»: un solo elemento tranquilo con lo que te toca decidir allí (no sube) y, aparte, lo tuyo urgente.
   // Lo de otras personas no entra. Solo administradores (usan el conector de Gestión de la empresa).
   if (uid && access?.admin) { try { items.push(...pendientesInboxItems(db, { id: uid, username: user.username }, now)); } catch { /* sin la tabla */ } }

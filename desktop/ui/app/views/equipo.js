@@ -247,10 +247,14 @@ TM.view('equipo', {
           sec('Reconocimientos', null, fb.reconocimientos, 'heart', 'Todavía nadie le ha dado las gracias.'),
           sec('Lo que le gusta a ' + me, 'Lo que hace bien y quieres que siga haciendo: lo tiene en cuenta en cada trabajo.', fb.gusta, 'star', 'Nada todavía. Márcalo con «Esto me gusta, sigue así» en una tarea o un hallazgo.'),
           sec('Ajustes', 'Lo que le has pedido que haga distinto: lo aplica a partir de ahora.', fb.ajustes, 'tune', 'Sin ajustes.'),
+          // «Indicar cómo hacerlo» con «Recordar»: por dónde conseguir ciertos datos (las suyas y las de todos los agentes).
+          h('div', { class: 'fb-sec' }, h('div', { class: 'lbl' }, 'Cómo conseguir los datos' + ((fb.rutas || []).length ? ' (' + fb.rutas.length + ')' : '')),
+            h('div', { class: 'muted small' }, 'Lo que le has indicado en vez de darle acceso: lo sigue en cada trabajo y, si pide acceso sin probarlo, se le devuelve.'),
+            (fb.rutas || []).length && TM.howTo ? fb.rutas.map((r) => TM.howTo.routeLine(r, () => refreshFb(a.id))) : h('div', { class: 'muted small' }, 'Ninguna. Se crean con «Indicar cómo hacerlo» en una petición suya.')),
           give);
       };
       const refreshFb = async (id) => {
-        try { fbCache.set(id, await api('feedback?agent_id=' + encodeURIComponent(id))); } catch { fbCache.set(id, { reconocimientos: [], gusta: [], ajustes: [], can_give: false }); }
+        try { fbCache.set(id, await api('feedback?agent_id=' + encodeURIComponent(id))); } catch { fbCache.set(id, { reconocimientos: [], gusta: [], ajustes: [], rutas: [], can_give: false }); }
         if (id === a.id) paintFb(fbCache.get(id));
       };
       if (fbCache.has(a.id)) paintFb(fbCache.get(a.id)); else { holder.append(ui.loading('Cargando lo que ha aprendido…')); refreshFb(a.id); }

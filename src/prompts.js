@@ -907,6 +907,46 @@ def('acceso.rebotado', 'Agentes de tickets', 'Petición de acceso devuelta: usa 
     'Usa primero: {{herramientas}}.',
     'Si después siguen sin darte el dato, vuelve a pedirlo diciendo qué herramientas probaste y qué te faltó en cada una.'),
   { vars: ['herramientas', 'pedido'] });
+def('rutas.regla', 'Agentes de tickets', 'Indicar cómo hacerlo: la frase de una ruta recordada',
+  'Cómo se escribe una ruta que la persona dejó dicha con «Indicar cómo hacerlo» (la ve el agente y la persona en su ficha). {{para}} es el tipo de datos o lo que se pidió, {{indicacion}} lo que dijo la persona, {{herramientas}} las herramientas que eligió (puede ir vacío) y {{pedido}} lo que no debe volver a pedir.',
+  'Para {{para}}: {{indicacion}}{{herramientas}}. No pidas {{pedido}}.',
+  { vars: ['para', 'indicacion', 'herramientas', 'pedido'] });
+def('agentes.rutas', 'Agentes de tickets', 'Indicar cómo hacerlo: las rutas que la persona os ha dicho',
+  'Lo que recibe un agente en cada trabajo cuando una persona le dijo (a él o a todos) por dónde conseguir ciertos datos en vez de pedir acceso. {{rutas}} es la lista. Si alguna pide avisar cuando falte algo, se añade {{si_falta}}.',
+  L('CÓMO CONSEGUIR LOS DATOS (os lo ha dicho la persona responsable; va por delante de pedir acceso):',
+    '{{rutas}}',
+    'Si sigues una de estas rutas, empieza por esas herramientas en esta tarea. Pedir acceso para esos datos sin haberlas usado no llega a la persona: Teamit te devuelve la petición con la ruta.{{si_falta}}'),
+  { vars: ['rutas', 'si_falta'] });
+def('rutas.si_falta', 'Agentes de tickets', 'Indicar cómo hacerlo: si a la herramienta le falta el dato',
+  'Lo que se añade a las rutas cuando la persona pidió que, si a la herramienta le falta algo, se lo pidan para añadirlo (en vez de pedir acceso otra vez). Formato que valida el servidor.',
+  L('',
+    'Si la herramienta indicada no tiene el dato, NO vuelvas a pedir acceso: pide que lo añadan con un bloque ```mejora_herramienta al final de tu respuesta, con',
+    '{"conector": "cmdb|zabbix|ninjaone|unifi|phpipam|plenit" (o "canal" del hub), "bloquea": true, "falta": "<qué datos faltan, en una frase>", "para": "<el cliente o el encargo>", "probado": ["<herramienta y parámetros o endpoint que llamaste>", …], "por_que": "<qué no puedes hacer sin ellos>"}.',
+    'Teamit junta las peticiones iguales y se la enseña a la persona en un solo aviso; cuando lo añadan, vuelves a esta tarea.'),
+  { locked: 'formato' });
+def('acceso.ruta_recordada', 'Agentes de tickets', 'Indicar cómo hacerlo: petición devuelta con la ruta recordada',
+  'Lo que recibe un agente cuando pide acceso para unos datos para los que la persona ya dijo por dónde conseguirlos, y no ha usado esa herramienta en la tarea. {{regla}} es la ruta, {{pedido}} lo que pidió.',
+  L('Teamit no ha pasado a la persona tu petición ({{pedido}}): para esto ya te dijo cómo hacerlo.',
+    '{{regla}}',
+    'Usa esas herramientas en esta tarea. Si no tienen el dato, no pidas acceso: pide que lo añadan (```mejora_herramienta con "bloquea": true).'),
+  { vars: ['regla', 'pedido'] });
+def('acceso.ruta_falta', 'Agentes de tickets', 'Indicar cómo hacerlo: ya usaste la herramienta y sigues pidiendo acceso',
+  'Lo que recibe un agente que, siguiendo una ruta recordada que pide avisar si falta algo, usa la herramienta y aun así vuelve a pedir acceso. {{regla}} es la ruta, {{pedido}} lo que pidió.',
+  L('Teamit no ha pasado a la persona tu petición ({{pedido}}). La ruta para esto es:',
+    '{{regla}}',
+    'Ya has usado esa herramienta: si no tiene el dato, no pidas acceso. Pide que lo añadan con un bloque ```mejora_herramienta con "bloquea": true, lo que falta, para quién y lo que probaste. Mientras tanto, sigue con lo que haya.'),
+  { vars: ['regla', 'pedido'] });
+def('indicar.comentario', 'Agentes de tickets', 'Indicar cómo hacerlo: lo que recibe el agente',
+  'El comentario que vuelve a la tarea del agente cuando la persona le dice cómo hacer lo que pedía (la petición se cierra sin concederse). {{persona}} quién lo dice, {{pedido}} lo que pedía, {{indicacion}} cómo quiere que lo haga.',
+  L('{{persona}} no te concede lo que pedías ({{pedido}}) y te dice cómo hacerlo:',
+    '{{indicacion}}',
+    'Sigue por ahí en esta tarea.'),
+  { vars: ['persona', 'pedido', 'indicacion'] });
+def('falta.anadido', 'Agentes de tickets', 'Falta en la herramienta: ya está añadido',
+  'Lo que recibe cada agente que esperaba un dato que faltaba en una herramienta cuando la persona dice que ya está añadido. {{herramienta}} cuál, {{falta}} qué faltaba.',
+  L('{{persona}} dice que ya está añadido en {{herramienta}} lo que faltaba: {{falta}}.',
+    'Vuelve a consultarlo con esa herramienta y sigue con la tarea.'),
+  { vars: ['persona', 'herramienta', 'falta'] });
 def('hub.entregable', 'Agentes de tickets', 'Diseño: el entregable es el diseño en el hub',
   'En un encargo de diseño o estudio con el hub conectado: el resultado es el diseño en el hub (crearlo o abrirlo, rellenarlo y revisar sus huecos). La tarea no cuenta como terminada sin esa evidencia.',
   L('ENTREGABLE: en un estudio o diseño, el resultado es el DISEÑO EN EL HUB, no un texto. Para la migración de equipos o perfiles a Entra ID es el canal intune:',
