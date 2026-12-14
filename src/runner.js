@@ -25,6 +25,7 @@ import { panelPromptLines, stripPanel } from './panel.js';
 import { pickConnectors, rankConnectors, toolBudget, toolSearchEnv, toolSearchOn } from './toolbudget.js';
 import { HUMAN, chainPromptLines, resolveConsulta, sendMessages, takeNotices, ticketDepth } from './messaging.js';
 import { checkAccessAsk, isAccessAsk, toolsFirstLines } from './tools_first.js';
+import { afterStepRun, flowPromptLines, ingestFlowBlocks } from './work_flow.js';
 import { rollupParents } from './rollup.js';
 import {
   parseBlock, parseDelegation, parseImprovements, parseMemories, parseMessages, parseSkillsUsed, parseSubagents,
@@ -961,7 +962,7 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   // Lo que pide la tarea y, si es de un proyecto de trabajo, su objetivo (una tarea de un estudio de diseño es de diseño).
   const taskText = `${ticket.title} ${ticket.description ?? ''} ${workGoalOf(db, ticketId)}`;
   const designTask = !audit && isDesignRequest(taskText) && hubConnected(db, { projectId });
-  const prompt = buildPrompt({ db, ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...(audit ? [] : toolsFirstLines(db, mcp)), ...(audit ? [] : designHubLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: taskText, settings })), ...(designTask ? ['', getPrompt(db, 'hub.entregable'), ''] : []), ...(audit ? [] : infraLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: taskText, settings, design: designTask })), ...workRules(db), ...workPromptLines(db, ticketId), ...panelPromptLines('ticket', db), ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
+  const prompt = buildPrompt({ db, ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...(audit ? [] : toolsFirstLines(db, mcp)), ...(audit ? [] : designHubLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: taskText, settings })), ...(designTask ? ['', getPrompt(db, 'hub.entregable'), ''] : []), ...(audit ? [] : infraLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: taskText, settings, design: designTask })), ...workRules(db), ...workPromptLines(db, ticketId), ...flowPromptLines(db, ticketId), ...panelPromptLines('ticket', db), ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
   const promptCalls = scope.calls.slice(); // los bloques con los que se ha montado este encargo
   db.prepare(
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)
@@ -1216,6 +1217,9 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   if (resolved) logEvent(db, { actor, type: ok ? 'consulta_answered' : 'consulta_failed', entity_type: 'ticket', entity_id: resolved.parentId, project_id: projectId });
   // Proyecto de trabajo (Proyecto): lo que creó cuelga del encargo y lo que cuenta pasa a «Reflexiones y hallazgos».
   workAfterRun(db, { ticketId, runId, agentId: agent.id, output, ok });
+  // Flujo de trabajo: las mejoras que propone (la persona decide) y las tareas de los pasos que ya están listos.
+  let flowNext = [];
+  try { if (ok) ingestFlowBlocks(db, { ticketId, agentId: agent.id, output }); flowNext = ok ? afterStepRun(db, ticketId) : []; } catch { flowNext = []; }
   // Sus padres se ponen al día (una tarea con su resultado y sin hijas abiertas pasa a revisión).
   let rolled = [];
   try { rolled = rollupParents(db, ticketId, { canAct: await canAct(runtime) }); } catch { rolled = []; }
@@ -1239,7 +1243,7 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
     auto_approved: !!made.autoApproved && !made.actBlocked,
     act_blocked: !!made.actBlocked,
     // Tickets que esperaban esta respuesta y ya pueden continuar (la cola los vuelve a lanzar).
-    resumed: [...(resolved?.resumedIds ?? []), ...(bounced && !waiting ? [ticketId] : [])],
+    resumed: [...(resolved?.resumedIds ?? []), ...(bounced && !waiting ? [ticketId] : []), ...flowNext],
     bounced: made.bounced?.length ?? 0,
     rolled_up: rolled,
     auto_applied: made.autoApplied ?? 0,

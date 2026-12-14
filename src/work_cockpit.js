@@ -45,7 +45,7 @@ const STATUS_OF_COLUMN = { pendiente: 'todo', en_curso: 'in_progress', esperando
 
 /* ---------------------------------------------------------------- resumen */
 
-const DEP_LABEL = { conector: ['conector por arreglar', 'conectores por arreglar'], comprobar: ['tarea sin evidencia', 'tareas sin evidencia'], decision: ['decisión', 'decisiones'], pregunta: ['pregunta', 'preguntas'], faltante: ['dato que no encuentran', 'datos que no encuentran'], aprobacion: ['plan por aprobar', 'planes por aprobar'], revision: ['tarea por revisar', 'tareas por revisar'] };
+const DEP_LABEL = { paso: ['paso tuyo del flujo', 'pasos tuyos del flujo'], conector: ['conector por arreglar', 'conectores por arreglar'], comprobar: ['tarea sin evidencia', 'tareas sin evidencia'], decision: ['decisión', 'decisiones'], pregunta: ['pregunta', 'preguntas'], faltante: ['dato que no encuentran', 'datos que no encuentran'], aprobacion: ['plan por aprobar', 'planes por aprobar'], revision: ['tarea por revisar', 'tareas por revisar'] };
 
 /**
  * La frase de estado de un vistazo (función pura, probada). Prioridad: terminado; te espera (algo depende de ti); bloqueado; sin arrancar;
@@ -93,6 +93,10 @@ function dependsOnYou({ detail, open, reviewTasks, pendingQuestions, needs = [] 
   for (const a of detail.waiting.filter((x) => x.kind === 'aprobacion')) add({ type: 'aprobacion', id: a.id, title: a.title, agent: a.agent, ticket_id: a.ticket_id, link: a.link, perm: a.perm ?? null, actions: ['abrir'] });
   for (const a of detail.waiting.filter((x) => x.kind === 'cambio')) add({ type: 'cambio', id: a.id, title: a.title, agent_id: a.agent_id, agent: a.agent, ticket_id: a.ticket_id, link: a.link, repeats: a.repeats, perm: a.perm ?? null, actions: ['permiso'] });
   for (const t of reviewTasks) add({ type: 'revision', id: t.id, title: t.title, agent_id: t.assignee_id, agent: t.assignee, ticket_id: t.id, result: t.result, verified_ok: hasEvidence(t), actions: ['aceptar', 'devolver'] });
+  // Los pasos del flujo que son de la persona (su revisión), cuando lo anterior ya está entregado.
+  const flow = detail.flow?.steps ?? [];
+  const delivered = (id) => { const s = flow.find((x) => x.id === id); if (!s || s.verified) return true; const t = s.ticket_id && detail.tasks.find((x) => x.id === s.ticket_id); return !!t && ['review', 'done'].includes(t.status); };
+  for (const s of flow.filter((x) => x.owner === 'persona' && !x.verified && (x.depends_on ?? []).every(delivered))) add({ type: 'paso', id: s.id, title: `Paso ${s.n} · ${s.name}`, actions: ['confirmar'] });
   // Cerradas sin evidencia: relanzarlas (vuelven al agente) o darlas por buenas diciendo por qué.
   for (const t of detail.tasks.filter((x) => x.status === 'done' && x.verified === false && x.kind !== 'consulta')) add({ type: 'comprobar', id: t.id, title: t.title, agent_id: t.assignee_id, agent: t.assignee, ticket_id: t.id, actions: ['relanzar', 'dar_por_buena'] });
   return out;

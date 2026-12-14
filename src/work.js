@@ -592,6 +592,7 @@ export function workDetail(db, workId, { user = null, access = null } = {}) {
     id: w.id, name: w.name, client: w.client, goal: w.goal, origin: w.origin, created_by: w.created_by, conversation_id: w.conversation_id,
     project: project ?? { id: w.project_id, name: w.project_id }, archived_at: w.archived_at,
     ...st, evidence: { deliverable: pi.deliverable, design: pi.ev.design, steps: pi.steps, unverified: tasks.filter((t) => t.status === 'done' && !t.verified).map((t) => ({ id: t.id, title: t.title })) },
+    flow: pi.flow ? { id: pi.flow.id, name: pi.flow.name, launched_at: pi.flow.launched_at, steps: pi.flow.steps.map((x, i) => ({ id: x.id, n: i + 1, name: x.name, owner: x.owner, ticket_id: x.ticket_id, depends_on: x.depends_on, verified: !!pi.steps?.[i]?.verified })) } : null,
     started_at: startedAt, created_at: w.created_at, last_activity: lastActivity(w, base, s.runs, notes), next_step: next,
     waiting, team, people, tasks, insights, deliverables, feed: feedOf(db, w, { tasks, s, notes, feedback, nameOf }),
     can_feedback: !!user && (user.role === 'admin' || user.username === w.created_by),
@@ -661,7 +662,7 @@ export function workDocument(db, workId, runId, access = null) {
   if (!w || (access && !access.can(w.project_id))) throw new WorkError('Proyecto no encontrado', 404);
   const r = db.prepare('SELECT r.id, r.agent_id, r.output, r.finished_at, t.title FROM runs r JOIN tickets t ON t.id = r.ticket_id WHERE r.id = ? AND t.work_id = ?').get(runId, workId);
   if (!r) throw new WorkError('Documento no encontrado', 404);
-  const body = stripPanel(String(r.output ?? '')).replace(/```(?:delegar|mejora_herramienta|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios|recordatorios|acciones|proyecto)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
+  const body = stripPanel(String(r.output ?? '')).replace(/```(?:delegar|mejora_herramienta|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios|recordatorios|acciones|proyecto|flujo)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
   const title = docTitle(r.output) || r.title;
   // El título ya va en la cabecera de la ventana: fuera el encabezado que lo repite al principio del documento.
   const top = body.match(/^#{1,3}[ \t]+(.+)\r?\n+/);

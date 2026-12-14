@@ -6,6 +6,7 @@ import { linksText, workLinks } from './work_links.js';
 import { CHANNEL_INFO } from './design_hub.js';
 import { answerQuestion } from './messaging.js';
 import { fixNeed } from './work_needs.js';
+import { addStep, applyTemplate, confirmStep, decideProposal, deleteStep, flowView, launchFlow, reorderSteps, stepsFromText, updateStep } from './work_flow.js';
 import { FeedbackError, agentFeedback, deleteFeedback, giveFeedback, updateFeedback } from './agent_feedback.js';
 
 /**
@@ -20,6 +21,9 @@ import { FeedbackError, agentFeedback, deleteFeedback, giveFeedback, updateFeedb
  *   GET    /api/feedback?agent_id=             lo aprendido de un agente (su ficha en Equipo). Cualquiera con sesión.
  *   POST   /api/feedback                       lo mismo fuera de un encargo (desde su ficha). Administradores.
  *   PATCH  /api/feedback/:id  · DELETE         cambiarlo u olvidarlo. Quien lo dijo o un administrador.
+ *   GET    /api/work/:id/flow                  el flujo de trabajo: pasos, su estado y comprobación, propuestas y plantillas.
+ *   POST   /api/work/:id/flow/template|text|reorder|launch · /flow/steps (POST, PATCH/DELETE /:step, POST /:step/confirm)
+ *          /flow/proposals/:p/accept|reject      cambiar el flujo, del texto a pasos, aceptar mejoras y «Relanzar según el flujo».
  *   POST   /api/work/:id/needs/:need/fix       arreglar lo que le falta (activar un conector, dejar las consultas del hub como consulta).
  * Un miembro solo llega a los encargos de sus proyectos (lo demás responde 404, como el resto de Teamit).
  */
@@ -84,6 +88,26 @@ export async function workApi({ db, req, res, url, user, parts, h, access, runti
       if (sub3 === 'return') return send(200, returnTask(db, h.jobs, work, sub2, { comment: b.comment }, { user }));
       if (sub3 === 'move') return send(200, moveTask(db, h.jobs, work, sub2, b.column, c));
     }
+    // Flujo de trabajo: verlo cualquiera del proyecto; cambiarlo y lanzarlo, quien lo pidió o un administrador.
+    if (sub === 'flow') {
+      const [, , , , p4, p5] = parts;
+      if (m === 'GET' && !sub2) return send(200, flowView(db, id));
+      if (m !== 'GET') act();
+      const by = user.username;
+      const b = m === 'DELETE' ? {} : await h.readJson(req);
+      if (m === 'POST' && sub2 === 'template') return send(200, applyTemplate(db, id, b.template_id, { by }));
+      if (m === 'POST' && sub2 === 'text') return send(200, stepsFromText(db, id, b.text, { by, replace: !!b.replace }));
+      if (m === 'POST' && sub2 === 'reorder') return send(200, reorderSteps(db, id, b.ids, { by }));
+      if (m === 'POST' && sub2 === 'launch') return send(200, launchFlow(db, h.jobs, id, { by }));
+      if (sub2 === 'steps') {
+        if (m === 'POST' && !p4) return send(201, addStep(db, id, b, { by }));
+        if (m === 'PATCH' && p4) return send(200, updateStep(db, id, p4, b, { by }));
+        if (m === 'DELETE' && p4) return send(200, deleteStep(db, id, p4, { by }));
+        if (m === 'POST' && p4 && p5 === 'confirm') return send(200, confirmStep(db, id, p4, { by, note: b.note }));
+      }
+      if (m === 'POST' && sub2 === 'proposals' && p4 && (p5 === 'accept' || p5 === 'reject')) return send(200, decideProposal(db, id, p4, p5 === 'accept', { by }));
+      return false;
+    }
     // Arreglo de un clic de lo que le falta al proyecto (un conector apagado, consultas del hub por aprobar).
     if (sub === 'needs' && sub2 && sub3 === 'fix' && m === 'POST') { act(); return send(200, fixNeed(db, work, decodeURIComponent(sub2), { user })); }
     return false;
@@ -99,7 +123,7 @@ export async function workApi({ db, req, res, url, user, parts, h, access, runti
         const d = workDetail(db, id, { user, access });
         return send(200, { ...d, ...workCockpit(db, d), channels: Object.fromEntries(Object.entries(CHANNEL_INFO).map(([k, v]) => [k, v.label])) });
       }
-      if (id && sub && ['connectors', 'chat', 'items', 'questions', 'tasks', 'links', 'needs'].includes(sub)) return await cockpitRoutes({ id, sub, sub2, parts });
+      if (id && sub && ['connectors', 'chat', 'items', 'questions', 'tasks', 'links', 'needs', 'flow'].includes(sub)) return await cockpitRoutes({ id, sub, sub2, parts });
       if (id && !sub && m === 'PATCH') {
         updateWork(db, id, await h.readJson(req), { user, access });
         return send(200, workDetail(db, id, { user, access }));
