@@ -527,7 +527,7 @@
       for (const [id, e] of nodes) if (!keep.has(id)) { e.node.remove(); nodes.delete(id); }
       if (!msgs.length) {
         if (!empty) empty = h('div', { class: 'wp-empty muted' }, ui.empty(priv ? 'Conversación privada con ' + agentName : 'Todavía no hay conversación',
-          priv ? 'Pregúntale lo que quieras sobre el proyecto: tiene todo su contexto. Solo lo ves tú.' : 'Escribe al equipo o a un agente con @. Contesta quien tenga algo que aportar.', { icon: priv ? 'lock' : 'chat' }));
+          priv ? 'Pregúntale lo que quieras sobre el proyecto: tiene todo su contexto. Solo lo ves tú.' : 'Escribe al equipo o a un agente con @. Contesta quien mejor encaje y se pone con ello.', { icon: priv ? 'lock' : 'chat' }));
         if (!empty.isConnected) list.append(empty);
       } else if (empty && empty.isConnected) empty.remove();
       if (restoring && list.isConnected && !S.sent) place();

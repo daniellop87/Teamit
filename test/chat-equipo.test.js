@@ -87,6 +87,15 @@ test('con @: contesta SOLO el agente nombrado; nadie añade «complementa»', as
   assert.deepEqual(agentMsgs(w).map((m) => m.author), ['arquitecto']);
 });
 
+test('con @ a quien aún no está en el proyecto: contesta él (no el coordinador) y pasa a ser del equipo', async () => {
+  const w = work();
+  spy.reply = (id) => `Soy ${id}: miro los controladores de dominio.`;
+  const r = await say(w, '@Redes ¿puedes revisar la VPN de la sede?');
+  assert.deepEqual(r.route.responders, ['redes']);
+  assert.deepEqual(agentMsgs(w).map((m) => m.author), ['redes']);
+  assert.ok(chatTeam(db, w.id).some((a) => a.id === 'redes'));
+});
+
 test('sin @: contesta UNO (el que mejor encaja) y como mucho dos; un «no es lo mío» no se publica y contesta el siguiente', async () => {
   const w = work();
   const r = routeMessage(db, w.id, '¿Cómo está el riesgo de MFA y el acceso condicional de identidad?', { previous: '' });

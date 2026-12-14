@@ -60,13 +60,24 @@ const tokens = (s) => [...new Set(fold(s).split(/[^a-z0-9ñ]+/).filter((w) => w.
 const stem = (w) => w.replace(/(es|s)$/, '').slice(0, 7);
 const stems = (s) => new Set(tokens(s).map(stem));
 
-/** El equipo del proyecto: el coordinador y quien tiene tareas, sin agentes retirados. */
+/** El equipo del proyecto: el coordinador, quien tiene tareas y quien ya ha hablado en su conversación, sin agentes retirados. */
 export function chatTeam(db, workId) {
   const w = db.prepare('SELECT * FROM work_projects WHERE id = ?').get(workId);
   if (!w) return [];
-  const ids = [...new Set([w.lead_agent_id, ...db.prepare('SELECT DISTINCT assignee_id AS a FROM tickets WHERE work_id = ? AND assignee_id IS NOT NULL').all(workId).map((r) => r.a)].filter(Boolean))];
+  const ids = [...new Set([w.lead_agent_id, ...db.prepare('SELECT DISTINCT assignee_id AS a FROM tickets WHERE work_id = ? AND assignee_id IS NOT NULL').all(workId).map((r) => r.a),
+    ...db.prepare("SELECT DISTINCT author AS a FROM work_messages WHERE work_id = ? AND author_kind = 'agent' AND private_user IS NULL").all(workId).map((r) => r.a)].filter(Boolean))];
   const rows = ids.map((id) => db.prepare('SELECT id, name, title FROM agents WHERE id = ? AND retired_at IS NULL').get(id)).filter(Boolean);
   return rows.map((a) => ({ ...a, lead: a.id === w.lead_agent_id }));
+}
+
+/**
+ * A quién se puede nombrar con @: el equipo del proyecto y, detrás, el resto de agentes activos (nombrar a uno que aún no está
+ * en el proyecto lo trae: contesta él y desde entonces es del equipo).
+ */
+export function chatRoster(db, team) {
+  const inTeam = new Set(team.map((a) => a.id));
+  const rest = db.prepare("SELECT id, name, title FROM agents WHERE retired_at IS NULL AND kind != 'sub' ORDER BY name").all().filter((a) => !inTeam.has(a.id)).map((a) => ({ ...a, lead: false }));
+  return [...team, ...rest];
 }
 
 /** Menciones del texto: { all, ids } (@equipo / @todos para todos; @nombre, @id o el primer nombre para uno). */
@@ -344,7 +355,10 @@ export function postMessage(ctx, work, { user, body, replyTo = null, as = null, 
   if (replyTo && !db.prepare('SELECT 1 AS x FROM work_messages WHERE id = ? AND work_id = ?').get(replyTo, work.id)) throw new WorkError('El mensaje al que respondes no existe', 404);
   const now = Date.now();
   const team = chatTeam(db, work.id);
-  const men = parseMentions(text, team);
+  const roster = chatRoster(db, team);
+  const men = parseMentions(text, roster);
+  // Nombrado y todavía fuera del proyecto: entra en el equipo para contestar.
+  for (const id of men.ids) if (!team.some((a) => a.id === id)) team.push(roster.find((a) => a.id === id));
   const previous = previousUserText(db, work.id);
   const id = randomUUID();
   db.prepare('INSERT INTO work_messages (id, work_id, author_kind, author, body, mentions, reply_to, thread_id, created_at) VALUES (?, ?, \'user\', ?, ?, ?, ?, ?, ?)')
@@ -430,7 +444,8 @@ export function taskFromChat(ctx, work, agentId, task, { user, messageId = null 
 async function answerAll(ctx, work, { text, user, queue, route, team, mk, messageId, previous }) {
   const { db, runtime } = ctx;
   const ctxText = contextOf(db, work.id, text);
-  const name = (id) => team.find((a) => a.id === id)?.name ?? 'un compañero';
+  const roster = chatRoster(db, team);
+  const name = (id) => roster.find((a) => a.id === id)?.name ?? 'un compañero';
   let authHit = null;
   const answered = new Set();
   const said = []; // [{ agentId, text }] lo que ya se ha contestado en este turno
@@ -462,7 +477,7 @@ async function answerAll(ctx, work, { text, user, queue, route, team, mk, messag
       const redact = tools.mcp?.redact ?? ((t) => t);
       const { text: cleaned, cites } = citesOf(db, work.id, redact(out));
       const { text: reply, task } = taskOf(cleaned);
-      const handoffs = q.mode === 'relevo' ? [] : handoffsOf(reply, team, agent.id).filter((x) => !answered.has(x) && x !== agent.id);
+      const handoffs = q.mode === 'relevo' ? [] : handoffsOf(reply, roster, agent.id).filter((x) => !answered.has(x) && x !== agent.id);
       if (q.mode !== 'responder' && (!reply || /^\W*NADA\W*$/i.test(reply) || isDeflection(reply))) { drop(); continue; }
       if (q.mode === 'responder' && isDeflection(reply, { handoff: handoffs.length > 0 || !!task })) {
         // «No es lo mío» sin pasárselo a nadie: no se publica y contesta el siguiente que mejor encaja (una vez).
