@@ -896,11 +896,23 @@ def('infra.m365', 'Otros', 'Microsoft 365, Entra ID e Intune: dónde están los 
     '2. CMDB › su API web: cmdb_api_endpoints sin «path» buscando «tenant», «m365», «licenses», «users», «devices», «intune», «entra»; después cmdb_api_request con GET a ese endpoint. Leer con GET no cambia nada.',
     '3. Después, el hub de diseño (canales intune, tenants y grupos) para el diseño.',
     'Que cloud_services salga vacío o «Sin indicar» NO significa que la CMDB no lo tenga: mira su API antes de decir que falta.'));
+def('infra.auditoria_m365', 'Otros', 'Microsoft 365: el estado actual del tenant sale del panel de auditorías',
+  'Con «Auditorías M365 (Bandit)» conectado: el estado ACTUAL del tenant de un cliente (seguridad, licencias, configuración, hallazgos, puntuación) se mira en el panel; si la auditoría es vieja se propone una nueva; los equipos e infraestructura siguen en la CMDB; nunca se pide acceso directo a Microsoft 365 o Graph.',
+  L('EL ESTADO ACTUAL DEL TENANT DE MICROSOFT 365 DE UN CLIENTE (seguridad, licencias, configuración, hallazgos y puntuación) sale del panel de auditorías («Auditorías M365 (Bandit)»):',
+    '1. Empieza por estado_tenant del cliente (con listar_clientes si no sabes cómo se llama allí) y ver_hallazgos. Para el detalle: ver_area, ver_seccion y ver_tabla; para la evolución: historico y comparar; los informes, con informes.',
+    '2. Mira la fecha de la última auditoría. Si tiene más de 30 días o no hay ninguna, propón lanzar_auditoria (pide aprobación y tarda de 10 a 30 minutos) y después sigue su avance con estado_ejecucion. Mientras tanto, di de qué fecha son los datos que das.',
+    '3. Los equipos, los servidores y el resto de la infraestructura siguen saliendo de la CMDB: el panel es para el tenant.',
+    '4. Mientras este conector esté disponible, nunca pidas a la persona acceso directo a Microsoft 365, Entra ID o Graph (ni una cuenta, ni un token, ni que exporte nada del tenant).',
+    '5. preparar_correccion, aplicar_revision, ejecutar_paquete, registrar_decision_cliente y marcar_preparacion escriben en el tenant del cliente: solo se proponen y SIEMPRE las aprueba una persona. No busques otro camino.'),
+  { locked: 'aprobacion' });
 def('herramientas.primero', 'Agentes de tickets', 'Primero las herramientas: nunca pedir acceso si una herramienta lo da',
   'Regla dura: la información se saca con las herramientas conectadas (CMDB, hub de diseño, Gestión, Zabbix, NinjaOne, los datos de M365 de la CMDB…). Pedir acceso o credenciales a la persona solo si ninguna herramienta puede darlo, diciendo qué se probó. Si un agente pide acceso sin haber usado las herramientas que tocaban, Teamit le devuelve la petición.',
   L('REGLA: la información se consigue con las herramientas conectadas (la CMDB, también para Microsoft 365, Entra e Intune; el hub de diseño; Gestión; Zabbix; NinjaOne…), no pidiéndosela a la persona.',
     'No pidas acceso, credenciales, una sesión en un portal (Entra admin center, el tenant, RDP a un servidor…) ni que alguien ejecute algo por ti mientras haya una herramienta conectada que pueda darte ese dato y no la hayas usado en esta tarea.',
     'Solo si ninguna herramienta conectada lo da, puedes pedirlo; y entonces di qué herramientas probaste (con qué parámetros) y qué te faltó en cada una. Teamit comprueba lo que has consultado: si pides acceso sin haber usado las herramientas que tocaban, te devuelve la petición.'));
+def('herramientas.auditoria_m365', 'Agentes de tickets', 'Primero las herramientas: el panel de auditorías M365',
+  'Se añade a «Primero las herramientas» cuando el agente tiene el panel de auditorías M365 entre sus conectores.',
+  'Para el estado de Microsoft 365 de un cliente (seguridad, licencias, configuración, hallazgos, puntuación) tienes el panel de auditorías: estado_tenant y ver_hallazgos. No pidas acceso directo a Microsoft 365, Entra ID ni Graph.');
 def('acceso.rebotado', 'Agentes de tickets', 'Petición de acceso devuelta: usa primero las herramientas',
   'Lo que recibe un agente cuando pidió acceso o credenciales sin haber usado las herramientas conectadas que podían darle el dato. {{herramientas}} son las que debe usar y {{pedido}} lo que pidió.',
   L('Teamit no ha pasado a la persona tu petición ({{pedido}}): hay herramientas conectadas que pueden darte ese dato y no las has usado en esta tarea.',

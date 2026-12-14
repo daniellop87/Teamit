@@ -103,6 +103,8 @@ export const CONDITIONAL_BLOCKS = {
   'hub.mejoras.formato': 'Solo con el hub de diseño conectado.',
   'hub.no_conectado': 'Solo cuando se pide un diseño y el hub de diseño no se puede usar.',
   'infra.m365': 'Solo con la CMDB conectada y un encargo de diseño o sobre Microsoft 365, Entra ID o Intune.',
+  'infra.auditoria_m365': 'Solo con «Auditorías M365 (Bandit)» conectado, en el chat, en los agentes que observan la infraestructura y en cualquier encargo sobre Microsoft 365 o infraestructura.',
+  'herramientas.auditoria_m365': 'Solo cuando el agente tiene «Auditorías M365 (Bandit)» entre sus conectores.',
   'herramientas.primero': 'Solo cuando el agente tiene conectores MCP con los que conseguir la información.',
   'acceso.rebotado': 'Solo cuando un agente pide acceso o credenciales sin haber usado las herramientas que podían dárselo.',
   'rutas.regla': 'Al guardar una ruta con «Indicar cómo hacerlo» (su frase).',

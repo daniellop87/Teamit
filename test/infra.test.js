@@ -88,7 +88,7 @@ test('cada fuente se detecta por sus herramientas, no por su nombre; Esprinet y 
   const o = infraOverview(db);
   assert.equal(o.cmdb, true);
   assert.equal(o.connected, 1);
-  assert.deepEqual(o.sources.map((s) => s.id), ['cmdb', 'zabbix', 'ninjaone', 'unifi', 'phpipam', 'plenit']);
+  assert.deepEqual(o.sources.map((s) => s.id), ['cmdb', 'zabbix', 'ninjaone', 'unifi', 'phpipam', 'plenit', 'auditoria']);
   assert.equal(o.sources[1].present, true);
   assert.equal(o.sources[1].connected, false);
   assert.deepEqual(o.excluded, ['Esprinet', 'Holded']);
