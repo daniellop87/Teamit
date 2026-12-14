@@ -3,6 +3,7 @@ import { extractPanel, stripPanel } from './panel.js';
 import { logEvent } from './events.js';
 import { syncLinks } from './work_links.js';
 import { describeChangeRow, describePlanRow } from './permission_requests.js';
+import { deliverableOf, evidenceOf, stepCheck, ticketVerified } from './work_evidence.js';
 
 /**
  * Proyectos de trabajo: el encargo entero que sale cuando el IT Manager monta un equipo en el chat y reparte tareas.
@@ -31,6 +32,7 @@ export const STATES = {
   blocked: 'Bloqueado',
   waiting: 'Te espera',
   review: 'En revisión',
+  incomplete: 'Falta comprobar',
   done: 'Terminado',
 };
 
@@ -135,6 +137,11 @@ export function adoptChildren(db, workId) {
 }
 
 /** El proyecto de trabajo de un ticket (suyo o de alguno de sus padres). */
+/** El objetivo del proyecto de trabajo de un ticket (vacío fuera de uno). */
+export function workGoalOf(db, ticketId) {
+  try { const id = workOfTicket(db, ticketId); return id ? String(db.prepare('SELECT goal FROM work_projects WHERE id = ?').get(id)?.goal ?? '') : ''; } catch { return ''; }
+}
+
 export function workOfTicket(db, ticketId) {
   let t = db.prepare('SELECT id, parent_id, work_id FROM tickets WHERE id = ?').get(ticketId);
   for (let i = 0; t && i < 10; i += 1) {
@@ -288,31 +295,41 @@ export function afterRun(db, { ticketId, runId, agentId, output, ok }) {
  *   planning    nada ha empezado todavía.
  * tickets: [{ status, running, queued, ran }]. Progreso: terminado 1, en revisión 0,85, en marcha o ya trabajado 0,5.
  */
-export function workState({ tickets = [], approvals = 0, questions = 0 } = {}) {
+export function workState({ tickets = [], approvals = 0, questions = 0, verified = null, deliverable = null, steps = null } = {}) {
   const total = tickets.length;
-  const counts = { total, done: 0, review: 0, in_progress: 0, blocked: 0, todo: 0, running: 0 };
+  const counts = { total, done: 0, verified: 0, unverified: 0, review: 0, in_progress: 0, blocked: 0, todo: 0, running: 0 };
   let score = 0;
   for (const t of tickets) {
-    if (t.status === 'done') { counts.done += 1; score += 1; continue; }
-    if (t.status === 'review') { counts.review += 1; score += 0.85; continue; }
+    if (t.status === 'done') {
+      counts.done += 1;
+      // Hecha sin evidencia (nadie usó una herramienta ni aplicó un cambio): cuenta como revisada, no como hecha.
+      if (verified && !verified.has(t.id)) { counts.unverified += 1; score += 0.6; } else { counts.verified += 1; score += 1; }
+      continue;
+    }
+    // En revisión no es hecha: espera a que una persona la acepte.
+    if (t.status === 'review') { counts.review += 1; score += 0.6; continue; }
     if (t.status === 'blocked') { counts.blocked += 1; score += t.ran ? 0.3 : 0; continue; }
     if (t.running) counts.running += 1;
     if (t.status === 'in_progress' || t.running || t.queued) { counts.in_progress += 1; score += 0.5; continue; }
     counts.todo += 1;
     score += t.ran ? 0.5 : 0;
   }
-  const progress = total ? Math.round((score / total) * 100) : 0;
+  // Con flujo de trabajo, el progreso son los pasos verificados contra la evidencia.
+  const flow = Array.isArray(steps) && steps.length ? { total: steps.length, verified: steps.filter((x) => x.verified).length } : null;
+  const progress = flow ? Math.round((flow.verified / flow.total) * 100) : total ? Math.round((score / total) * 100) : 0;
   const ran = tickets.some((t) => t.ran || t.running);
+  const complete = counts.done === total && !counts.unverified && deliverable?.ok !== false && (!flow || flow.verified === flow.total);
   let state;
-  if (!total) state = 'planning';
-  else if (counts.done === total) state = 'done';
+  if (!total && !(flow && flow.verified)) state = 'planning';
+  else if (complete && total) state = 'done';
+  else if (counts.done === total && total && !approvals && !questions) state = 'incomplete';
   else if (approvals > 0 || questions > 0) state = 'waiting';
   else if (counts.blocked) state = 'blocked';
   else if (counts.in_progress) state = 'in_progress';
   else if (counts.review && counts.review + counts.done === total) state = 'review';
   else if (counts.done || ran) state = 'in_progress';
   else state = 'planning';
-  return { state, label: STATES[state], progress: state === 'done' ? 100 : Math.min(progress, 99), counts };
+  return { state, label: STATES[state], progress: state === 'done' ? 100 : Math.min(progress, 95), counts, ...(flow ? { steps: flow } : {}), deliverable: deliverable ?? null };
 }
 
 /* ---------------------------------------------------------------- lectura */
@@ -321,7 +338,7 @@ const agentNames = (db) => new Map(db.prepare('SELECT id, name, title FROM agent
 
 function ticketsOf(db, workId) {
   adoptChildren(db, workId);
-  return db.prepare('SELECT id, title, description, status, priority, assignee_id, parent_id, created_at, updated_at FROM tickets WHERE work_id = ? ORDER BY created_at, rowid').all(workId);
+  return db.prepare('SELECT id, title, description, status, priority, assignee_id, parent_id, created_at, updated_at, evidence_override FROM tickets WHERE work_id = ? ORDER BY created_at, rowid').all(workId);
 }
 
 function inList(ids) {
@@ -339,11 +356,84 @@ function stateInputs(db, tickets) {
   const byTicket = new Map();
   for (const r of runs) { if (!byTicket.has(r.ticket_id)) byTicket.set(r.ticket_id, []); byTicket.get(r.ticket_id).push(r); }
   const queued = new Set(jobs.filter((j) => j.status === 'queued').map((j) => j.ticket_id));
+  const consultaIds = new Set(consultas.filter((m) => m.consulta_ticket_id).map((m) => m.consulta_ticket_id));
   const shaped = tickets.map((t) => {
     const rs = byTicket.get(t.id) ?? [];
-    return { ...t, runs: rs, running: rs.some((r) => r.status === 'running'), queued: queued.has(t.id), ran: rs.some((r) => r.status === 'succeeded' || r.status === 'failed') };
+    return { ...t, runs: rs, running: rs.some((r) => r.status === 'running'), queued: queued.has(t.id), ran: rs.some((r) => r.status === 'succeeded' || r.status === 'failed'), kind: consultaIds.has(t.id) || (t.parent_id && /^Consulta de /.test(t.title)) ? 'consulta' : undefined };
   });
   return { tickets: shaped, runs, approvals, questions, consultas };
+}
+
+const RECOMPUTE_KEY = 'work_progress_evidence_v1';
+
+/**
+ * Una vez por instalación (app_settings «work_progress_evidence_v1»): el progreso de los proyectos de trabajo pasa a contar
+ * con la evidencia. Los que tenían todas las tareas cerradas pero sin evidencia o sin entregable (Agora: 100 % sin diseño en
+ * el hub) dejan una nota en su actividad con el progreso de verdad y lo que falta. No relanza nada ni cambia ninguna tarea.
+ * Devuelve [{ id, name, progress, missing }].
+ */
+export function recomputeWorkProgress(db, { now = Date.now(), actor = 'system:arranque' } = {}) {
+  try {
+    if (db.prepare('SELECT 1 AS x FROM app_settings WHERE key = ?').get(RECOMPUTE_KEY)) return [];
+  } catch { return []; }
+  const changed = [];
+  for (const w of db.prepare('SELECT * FROM work_projects WHERE archived_at IS NULL').all()) {
+    try {
+      const s = stateInputs(db, ticketsOf(db, w.id));
+      if (!s.tickets.length || s.tickets.some((t) => t.status !== 'done')) continue;
+      const pi = progressInputs(db, w, s);
+      const st = workState({ tickets: s.tickets, verified: pi.verified, deliverable: pi.deliverable, steps: pi.steps });
+      if (st.state === 'done') continue;
+      const unverified = s.tickets.filter((t) => !pi.verified.has(t.id)).length;
+      const missing = [...pi.deliverable.missing, ...(unverified ? [`evidencia de ${unverified === 1 ? 'una tarea cerrada' : `${unverified} tareas cerradas`}`] : [])];
+      addWorkNote(db, {
+        workId: w.id, kind: 'coordinacion', level: 'bajo', key: `recompute:${RECOMPUTE_KEY}`, at: now,
+        title: 'Progreso recalculado con la evidencia',
+        body: `Antes 100 %, ahora ${st.progress} %. Falta: ${missing.join('; ')}. No se ha relanzado nada: decide tú cuándo seguir.`,
+        meta: { type: 'progreso_recalculado', before: 100, after: st.progress, missing },
+      });
+      changed.push({ id: w.id, name: w.name, progress: st.progress, missing });
+    } catch { /* un proyecto raro no frena el resto */ }
+  }
+  db.prepare('INSERT INTO app_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO NOTHING').run(RECOMPUTE_KEY, String(changed.length), now, actor);
+  if (changed.length) logEvent(db, { actor, type: 'work_progress_recomputed', entity_type: 'work', entity_id: null, detail: { works: changed.map((c) => ({ id: c.id, progress: c.progress })) } });
+  return changed;
+}
+
+/** Qué herramientas usó una tarea (para enseñarlo junto a ella). */
+function evidenceSummary(ev, ticketId) {
+  const e = ev.byTicket.get(ticketId);
+  return e ? { reads: e.reads, writes: e.writes, tools: [...e.tools].slice(0, 12) } : { reads: 0, writes: 0, tools: [] };
+}
+
+/** El flujo de trabajo de un proyecto con sus pasos (o null). */
+export function flowOf(db, workId) {
+  try {
+    const f = db.prepare('SELECT * FROM work_flows WHERE work_id = ?').get(workId);
+    if (!f) return null;
+    const steps = db.prepare('SELECT * FROM work_flow_steps WHERE flow_id = ? ORDER BY position, created_at').all(f.id).map((x) => ({
+      ...x, sources: parseJson(x.sources, []), criteria: parseJson(x.criteria, []), depends_on: parseJson(x.depends_on, []), evidence: parseJson(x.evidence, []), confirmed: parseJson(x.evidence, []).some?.((e) => e?.kind === 'persona'),
+    }));
+    return { ...f, steps };
+  } catch { return null; }
+}
+
+/**
+ * Lo que decide si el proyecto está hecho: la evidencia, qué tareas hechas lo están de verdad, el entregable y los pasos del
+ * flujo comprobados. Lo usan la lista, el detalle y el recálculo de arranque.
+ */
+export function progressInputs(db, w, s) {
+  const ev = evidenceOf(db, s.tickets);
+  const verified = new Set(s.tickets.filter((t) => ticketVerified(t, s.tickets, ev)).map((t) => t.id));
+  const deliverable = deliverableOf(w, ev);
+  const flow = flowOf(db, w.id);
+  const byId = new Map(s.tickets.map((t) => [t.id, t]));
+  const steps = flow ? flow.steps.map((st) => {
+    const ticket = st.ticket_id ? byId.get(st.ticket_id) : null;
+    const chk = stepCheck(st, { ev, ticket, tickets: s.tickets });
+    return { id: st.id, verified: chk.verified, checks: chk.checks };
+  }) : null;
+  return { ev, verified, deliverable, flow, steps };
 }
 
 const lastActivity = (w, tickets, runs, notes = []) => Math.max(w.updated_at ?? 0, w.created_at ?? 0, ...tickets.map((t) => t.updated_at ?? 0), ...runs.map((r) => r.finished_at ?? r.started_at ?? 0), ...notes.map((n) => n.created_at ?? 0));
@@ -357,7 +447,8 @@ export function listWork(db, access, { projectId = null, archived = false } = {}
   return rows.map((w) => {
     const base = ticketsOf(db, w.id);
     const s = stateInputs(db, base);
-    const st = workState({ tickets: s.tickets, approvals: s.approvals.length, questions: s.questions.length });
+    const pi = progressInputs(db, w, s);
+    const st = workState({ tickets: s.tickets, approvals: s.approvals.length, questions: s.questions.length, verified: pi.verified, deliverable: pi.deliverable, steps: pi.steps });
     const team = [...new Set(s.tickets.map((t) => t.assignee_id).filter(Boolean))];
     return {
       id: w.id, project_id: w.project_id, name: w.name, client: w.client, goal: w.goal, origin: w.origin, created_by: w.created_by, created_at: w.created_at,
@@ -385,7 +476,8 @@ export function workDetail(db, workId, { user = null, access = null } = {}) {
   const nameOf = (id) => names.get(id)?.name ?? id ?? '';
   const base = ticketsOf(db, workId);
   const s = stateInputs(db, base);
-  const st = workState({ tickets: s.tickets, approvals: s.approvals.length, questions: s.questions.length });
+  const pi = progressInputs(db, w, s);
+    const st = workState({ tickets: s.tickets, approvals: s.approvals.length, questions: s.questions.length, verified: pi.verified, deliverable: pi.deliverable, steps: pi.steps });
   const notes = db.prepare('SELECT * FROM work_notes WHERE work_id = ? ORDER BY created_at DESC LIMIT 300').all(workId);
   const byId = new Map(s.tickets.map((t) => [t.id, t]));
   const consultaOf = new Map(s.consultas.filter((m) => m.consulta_ticket_id).map((m) => [m.consulta_ticket_id, m]));
@@ -412,6 +504,7 @@ export function workDetail(db, workId, { user = null, access = null } = {}) {
       last_run: last ? { id: last.id, status: last.status, at: last.finished_at } : null,
       result: resumenOf.get(t.id) ?? (last?.status === 'failed' ? clip(last.output, 240) : ''),
       liked: feedback.some((f) => f.target_kind === 'ticket' && f.target_id === t.id && f.kind !== 'ajuste'),
+      verified: pi.verified.has(t.id), evidence: evidenceSummary(pi.ev, t.id),
     };
   });
 
@@ -492,21 +585,28 @@ export function workDetail(db, workId, { user = null, access = null } = {}) {
     liked: feedback.some((f) => f.target_kind === 'note' && f.target_id === n.id && f.kind !== 'ajuste'),
   }));
 
-  const next = nextStep(st.state, { tasks, waiting, team });
+  const next = nextStep(st.state, { tasks, waiting, team, deliverable: pi.deliverable });
   const startedAt = Math.min(w.created_at, ...s.runs.map((r) => r.started_at ?? Infinity));
   const project = db.prepare('SELECT id, name FROM projects WHERE id = ?').get(w.project_id);
   return {
     id: w.id, name: w.name, client: w.client, goal: w.goal, origin: w.origin, created_by: w.created_by, conversation_id: w.conversation_id,
     project: project ?? { id: w.project_id, name: w.project_id }, archived_at: w.archived_at,
-    ...st, started_at: startedAt, created_at: w.created_at, last_activity: lastActivity(w, base, s.runs, notes), next_step: next,
+    ...st, evidence: { deliverable: pi.deliverable, design: pi.ev.design, steps: pi.steps, unverified: tasks.filter((t) => t.status === 'done' && !t.verified).map((t) => ({ id: t.id, title: t.title })) },
+    flow: pi.flow ? { id: pi.flow.id, name: pi.flow.name, launched_at: pi.flow.launched_at, steps: pi.flow.steps.map((x, i) => ({ id: x.id, n: i + 1, name: x.name, owner: x.owner, ticket_id: x.ticket_id, depends_on: x.depends_on, verified: !!pi.steps?.[i]?.verified })) } : null,
+    started_at: startedAt, created_at: w.created_at, last_activity: lastActivity(w, base, s.runs, notes), next_step: next,
     waiting, team, people, tasks, insights, deliverables, feed: feedOf(db, w, { tasks, s, notes, feedback, nameOf }),
     can_feedback: !!user && (user.role === 'admin' || user.username === w.created_by),
     can_edit: !!user && (user.role === 'admin' || user.username === w.created_by),
   };
 }
 
-function nextStep(state, { tasks, waiting, team }) {
+function nextStep(state, { tasks, waiting, team, deliverable = null }) {
   const open = tasks.filter((t) => t.status !== 'done');
+  if (state === 'incomplete') {
+    if (deliverable?.missing?.length) return `Falta ${deliverable.missing.join(' y ')}.`;
+    const n = tasks.filter((t) => t.status === 'done' && !t.verified).length;
+    return `${n === 1 ? 'Una tarea se cerró' : `${n} tareas se cerraron`} sin evidencia de lo hecho: relánzalas o dalas por buenas diciendo por qué.`;
+  }
   if (state === 'done') return 'Revisar los entregables y dar el encargo por cerrado.';
   if (state === 'waiting') {
     const a = waiting.filter((x) => x.kind === 'aprobacion').length, q = waiting.length - a;
@@ -562,7 +662,7 @@ export function workDocument(db, workId, runId, access = null) {
   if (!w || (access && !access.can(w.project_id))) throw new WorkError('Proyecto no encontrado', 404);
   const r = db.prepare('SELECT r.id, r.agent_id, r.output, r.finished_at, t.title FROM runs r JOIN tickets t ON t.id = r.ticket_id WHERE r.id = ? AND t.work_id = ?').get(runId, workId);
   if (!r) throw new WorkError('Documento no encontrado', 404);
-  const body = stripPanel(String(r.output ?? '')).replace(/```(?:delegar|mejora_herramienta|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios|recordatorios|acciones|proyecto)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
+  const body = stripPanel(String(r.output ?? '')).replace(/```(?:delegar|mejora_herramienta|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios|recordatorios|acciones|proyecto|flujo)[ \t]*\r?\n[\s\S]*?```/gi, '').trim();
   const title = docTitle(r.output) || r.title;
   // El título ya va en la cabecera de la ventana: fuera el encabezado que lo repite al principio del documento.
   const top = body.match(/^#{1,3}[ \t]+(.+)\r?\n+/);

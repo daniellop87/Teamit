@@ -1,0 +1,82 @@
+[
+  {
+    "id": "entra-intune-equipos",
+    "name": "Estudio y diseño de migración de equipos a Entra ID (Intune)",
+    "description": "De un Directorio Activo local a equipos unidos a Entra ID y gestionados con Intune: estado actual desde la CMDB, análisis y diseño en el hub, huecos, riesgos y plan.",
+    "match": "(entra|intune|azure ad|aad|autopilot|hybrid join).*(migra|estudio|dise)|(migra|estudio|dise).*(entra|intune|azure ad|aad|autopilot)",
+    "steps": [
+      {
+        "name": "Identificar el cliente",
+        "goal": "Saber qué cliente es en la CMDB, en Gestión y en el hub, y enlazarlo en el hub si aún no lo está.",
+        "owner": ["it-manager"],
+        "sources": ["cmdb:list_customers", "gestion:listar_organizaciones", "hub:listar_clientes", "hub:vincular_cliente"],
+        "output": "El cliente identificado en los tres sistemas, con su id en cada uno.",
+        "criteria": ["cmdb:list_customers", "hub:listar_clientes"],
+        "depends_on": []
+      },
+      {
+        "name": "Inventario de equipos",
+        "goal": "Cuántos equipos hay, de qué tipo, con qué sistema y software, desde la CMDB.",
+        "owner": ["sysadmin"],
+        "sources": ["cmdb:customer_overview", "cmdb:search_cis", "cmdb:get_ci", "cmdb:software_devices"],
+        "output": "Inventario de equipos (puestos y portátiles) con sistema operativo y software relevante.",
+        "criteria": ["cmdb:search_cis"],
+        "depends_on": [1]
+      },
+      {
+        "name": "Estado de Microsoft 365, Entra ID e Intune",
+        "goal": "Tenant, licencias, usuarios y dispositivos: lo que ya hay en Microsoft 365, desde la CMDB y su API.",
+        "owner": ["m365"],
+        "sources": ["cmdb:cloud_services", "cmdb:cmdb_api_endpoints", "cmdb:cmdb_api_request"],
+        "output": "Estado del tenant: licencias, usuarios, dispositivos unidos o inscritos y lo que falta.",
+        "criteria": ["cmdb:cloud_services", "cmdb:cmdb_api_endpoints"],
+        "depends_on": [1]
+      },
+      {
+        "name": "Directorio Activo actual",
+        "goal": "Controladores de dominio, roles, GPO y unidades organizativas; el inventario AD dentro del diseño.",
+        "owner": ["sysadmin"],
+        "sources": ["hub:intune_importar_inventario_ad", "cmdb:servers", "cmdb:server_roles"],
+        "output": "El AD actual descrito y su inventario importado en el diseño de Intune.",
+        "criteria": ["cmdb:server_roles"],
+        "depends_on": [1]
+      },
+      {
+        "name": "Análisis de migración",
+        "goal": "Con el estado actual, qué equipos se pueden pasar a Entra ID, cómo y con qué requisitos.",
+        "owner": ["arquitecto", "it-manager"],
+        "sources": ["hub:intune_analizar_migracion_entra", "hub:intune_leer_proyecto"],
+        "output": "El análisis de migración del hub, con los equipos aptos y lo que les falta.",
+        "criteria": ["hub:intune_analizar_migracion_entra"],
+        "depends_on": [2, 3, 4]
+      },
+      {
+        "name": "Diseño",
+        "goal": "Rellenar el diseño en el hub: migración a Entra, requisitos de equipos, inscripción, cumplimiento y configuración.",
+        "owner": ["arquitecto", "it-manager"],
+        "sources": ["hub:intune_crear_proyecto", "hub:intune_set_migracion_entra", "hub:intune_set_equipos_requisitos", "hub:intune_set_inscripcion", "hub:intune_set_cumplimiento", "hub:intune_set_configuracion"],
+        "output": "El diseño en el hub de diseño, con su id y versión.",
+        "criteria": ["diseno_hub"],
+        "depends_on": [5]
+      },
+      {
+        "name": "Huecos, riesgos y plan",
+        "goal": "Revisar los huecos del diseño, los riesgos y el plan por fases.",
+        "owner": ["seguridad", "arquitecto", "it-manager"],
+        "sources": ["hub:intune_huecos", "hub:intune_set_riesgos", "hub:intune_set_plan", "hub:intune_resumen_diseno"],
+        "output": "Huecos revisados, riesgos y plan en el diseño; lo que queda abierto, dicho.",
+        "criteria": ["huecos"],
+        "depends_on": [6]
+      },
+      {
+        "name": "Revisión del usuario",
+        "goal": "La persona revisa el diseño en el hub y lo da por bueno o pide cambios.",
+        "owner": ["persona"],
+        "sources": ["hub:intune_resumen_diseno"],
+        "output": "El diseño aprobado por la persona.",
+        "criteria": ["persona"],
+        "depends_on": [7]
+      }
+    ]
+  }
+]

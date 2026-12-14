@@ -8,7 +8,8 @@
   const DEP = {
     decision: { label: 'Decisión', icon: 'flag' }, pregunta: { label: 'Pregunta', icon: 'chat' }, pregunta_agente: { label: 'Pregunta', icon: 'chat' },
     faltante: { label: 'No lo encuentran', icon: 'search' }, aprobacion: { label: 'Plan por aprobar', icon: 'check' }, revision: { label: 'Por revisar', icon: 'eye' },
-    cambio: { label: 'Permiso para un cambio', icon: 'shield' },
+    cambio: { label: 'Permiso para un cambio', icon: 'shield' }, conector: { label: 'Falta un conector', icon: 'plug' },
+    comprobar: { label: 'Falta comprobar', icon: 'search' }, paso: { label: 'Paso del flujo', icon: 'list' },
   };
   const COL_TONE = { pendiente: '', en_curso: 'blue', esperando: 'warn', revision: 'vio', hecha: 'ok' };
   const KIND_LABEL = { hallazgo: 'Hallazgo', riesgo: 'Riesgo', decision: 'Decisión tomada' };
@@ -39,7 +40,7 @@
     const isOpen = (name) => c.ui.open.has(k + name);
     const toggle = (name) => { const key = k + name; c.ui.open.has(key) ? c.ui.open.delete(key) : c.ui.open.add(key); c.repaint(); };
     const meta = DEP[x.type] || { label: x.type, icon: 'bell' };
-    const done = async (fn, okText) => { try { await fn(); T().toast(okText, { kind: 'ok' }); c.ui.open.delete(k + 'a'); c.ui.open.delete(k + 'r'); c.ui.open.delete(k + 'p'); c.reload(); } catch (e) { T().toast(e.message, { kind: 'bad' }); } };
+    const done = async (fn, okText) => { try { await fn(); T().toast(okText, { kind: 'ok' }); c.ui.open.delete(k + 'a'); c.ui.open.delete(k + 'r'); c.ui.open.delete(k + 'p'); c.ui.open.delete(k + 'f'); c.reload(); } catch (e) { T().toast(e.message, { kind: 'bad' }); } };
     const body = h('div', { class: 'wp-dbody' });
     const act = c.canAct;
 
@@ -96,11 +97,46 @@
       if (x.type === 'aprobacion') body.append(ui.btn('Ver el plan entero', { small: true, ghost: true, icon: 'chev', onclick: () => { location.hash = x.link; } }));
     } else if (x.type === 'aprobacion') {
       body.append(ui.btn('Revisar el plan', { small: true, icon: 'chev', onclick: () => { location.hash = x.link; } }));
+    } else if (x.type === 'conector') {
+      // Sin este conector el equipo va a ciegas: arreglarlo con un clic (un administrador) o ir a Integraciones.
+      if (x.detail) body.append(h('div', { class: 'muted small selectable' }, x.detail));
+      if (x.tools && x.tools.length) body.append(h('div', { class: 'muted small ellipsis', title: x.tools.join(', ') }, x.tools.length + (x.tools.length === 1 ? ' consulta: ' : ' consultas: ') + x.tools.slice(0, 6).join(', ') + (x.tools.length > 6 ? '…' : '')));
+      const admin = T().isAdmin();
+      body.append(h('div', { class: 'row wrap', style: 'gap:6px' },
+        x.fix === 'import' ? ui.btn(x.label || 'Ir a Integraciones', { small: true, primary: true, icon: 'plug', onclick: () => { location.hash = x.link || '#/integraciones'; } })
+          : admin ? ui.btn(x.label || 'Arreglarlo', { small: true, primary: true, icon: 'check', onclick: () => done(() => api('work/' + d.id + '/needs/' + encodeURIComponent(x.id) + '/fix', { method: 'POST', body: {} }), 'Arreglado: el equipo ya puede usarlo') })
+          : h('span', { class: 'muted small' }, 'Pídeselo a un administrador: «' + (x.label || 'arreglarlo') + '».'),
+        x.blocking ? ui.badge('Sin esto van a ciegas', 'warn') : null));
+    } else if (x.type === 'paso') {
+      body.append(h('div', { class: 'muted small' }, 'Este paso del flujo lo hace una persona. Cuando esté hecho, dalo por hecho y el equipo sigue.'),
+        h('div', { class: 'row', style: 'gap:6px' }, ui.btn('Ver el flujo', { small: true, ghost: true, icon: 'list', onclick: () => c.setTab('flujo') }),
+          act ? ui.btn('Dar el paso por hecho', { small: true, primary: true, icon: 'check', onclick: async () => {
+            const note = await T().ask('Qué has hecho o comprobado (queda como evidencia)', { multiline: true, ok: 'Dar por hecho' });
+            if (note != null) await done(() => api('work/' + d.id + '/flow/steps/' + x.id + '/confirm', { method: 'POST', body: { note } }), 'Paso dado por hecho');
+          } }) : null));
+    } else if (x.type === 'comprobar' || (x.type === 'revision' && isOpen('f'))) {
+      // Cerrada (o por aceptar) sin evidencia de que se hiciera con las herramientas: relanzarla o darla por buena diciendo por qué.
+      if (x.type === 'comprobar') body.append(h('div', { class: 'muted small' }, 'Se cerró sin evidencia: ninguna herramienta usada ni cambio aplicado.'));
+      else body.append(h('div', { class: 'muted small' }, 'No hay evidencia de lo hecho. Devuélvela o dala por buena diciendo por qué.'));
+      if (act) {
+        const why = keep(ui.input({ placeholder: 'Por qué la das por buena (queda anotado)' }), 'why-' + x.id);
+        body.append(h('div', { class: 'row wrap', style: 'gap:6px' },
+          x.type === 'revision' ? ui.btn('Devolver con comentario', { small: true, ghost: true, icon: 'back', onclick: () => { c.ui.open.delete(k + 'f'); c.ui.open.add(k + 'r'); c.repaint(); } }) : null,
+          x.type === 'comprobar' ? ui.btn('Relanzar',{ small: true, primary: true, icon: 'repeat', onclick: () => done(() => api('work/' + d.id + '/tasks/' + x.id + '/move', { method: 'POST', body: { column: 'en_curso', comment: 'Relanzada: se cerró sin evidencia. Usa las herramientas y deja constancia de lo hecho.' } }), 'Relanzada: vuelve a ' + (x.agent || 'el agente')) }) : null,
+          ui.btn('Ver la tarea', { small: true, ghost: true, onclick: () => c.openTask(x.id) })),
+          h('div', { class: 'row', style: 'gap:6px' }, why, ui.btn('Darla por buena', { small: true, ghost: true, icon: 'check', onclick: () => {
+            if (!why.value.trim()) { T().toast('Di por qué la das por buena sin evidencia', { kind: 'bad' }); return; }
+            return done(() => api('work/' + d.id + '/tasks/' + x.id + '/move', { method: 'POST', body: { column: 'hecha', force: true, reason: why.value.trim() } }), 'Dada por buena');
+          } })));
+      }
     } else if (x.type === 'revision') {
       if (x.result) body.append(h('div', { class: 'muted small selectable wp-clamp' }, x.result));
       if (act) {
         body.append(h('div', { class: 'row wrap', style: 'gap:6px' },
-          ui.btn('Aceptar', { small: true, primary: true, icon: 'check', onclick: () => done(() => api('work/' + d.id + '/tasks/' + x.id + '/accept', { method: 'POST', body: {} }), 'Tarea aceptada') }),
+          ui.btn('Aceptar', { small: true, primary: true, icon: 'check', onclick: async () => {
+            try { await api('work/' + d.id + '/tasks/' + x.id + '/accept', { method: 'POST', body: {} }); T().toast('Tarea aceptada', { kind: 'ok' }); c.reload(); }
+            catch (e) { if (e.status === 409) { c.ui.open.add(k + 'f'); c.repaint(); } T().toast(e.message, { kind: 'bad' }); }
+          } }),
           ui.btn('Devolver con comentario', { small: true, ghost: true, icon: 'back', onclick: () => toggle('r') }),
           ui.btn('Ver la tarea', { small: true, ghost: true, onclick: () => c.openTask(x.id) })));
         if (isOpen('r')) {
@@ -115,7 +151,7 @@
         h('span', { class: 'wp-dtype' }, icon(meta.icon, 13), meta.label),
         h('div', { class: 'grow wp-dtitle selectable' }, x.title),
         x.agent ? who(x.agent_id, x.agent) : null,
-        x.ticket_id && x.type !== 'revision' ? h('a', { class: 'small', title: 'Ver la tarea de origen', onclick: () => c.openTask(x.ticket_id) }, 'Tarea') : null),
+        x.ticket_id && x.type !== 'revision' && x.type !== 'comprobar' ? h('a', { class: 'small', title: 'Ver la tarea de origen', onclick: () => c.openTask(x.ticket_id) }, 'Tarea') : null),
       body);
   }
 
@@ -137,7 +173,11 @@
     const tone = s.tone || '';
     const head = h('div', { class: 'card wp-state tone-' + (tone || 'none') },
       h('div', { class: 'row', style: 'gap:10px;align-items:baseline;flex-wrap:wrap' }, h('span', { class: 'wp-dot ' + tone }), h('h2', { class: 'wp-headline' }, s.headline), h('span', { class: 'muted' }, s.reason)),
-      null);
+      d.flow && d.flow.steps.length ? h('div', { class: 'wp-flowline' }, icon('list', 14),
+        h('span', null, h('b', null, 'Flujo: '), d.flow.steps.filter((x) => x.verified).length + ' de ' + d.flow.steps.length + ' pasos comprobados'),
+        h('div', { class: 'wp-steps' }, d.flow.steps.map((x) => h('span', { class: 'wp-stepdot' + (x.verified ? ' ok' : x.ticket_id ? ' on' : ''), title: x.n + '. ' + x.name + (x.verified ? ' · comprobado' : x.ticket_id ? ' · en marcha o por comprobar' : ' · pendiente') }))),
+        h('a', { class: 'small', onclick: () => c.setTab('flujo') }, 'Ver el flujo'))
+        : d.can_edit ? h('div', { class: 'wp-flowline muted small' }, icon('list', 14), h('span', { class: 'grow' }, 'Sin flujo de trabajo: el progreso cuenta tareas comprobadas. Con un flujo, cuenta pasos comprobados.'), h('a', { onclick: () => c.setTab('flujo') }, 'Montar el flujo')) : null);
 
     const depends = s.depends.length
       ? h('div', { class: 'wp-deps' }, s.depends.map((x) => depItem(c, x)))
@@ -337,26 +377,41 @@
 
   /* ---------------------------------------------------------------- conversación */
 
-  /** Estado compartido de la conversación (la pestaña y el dock usan los mismos mensajes). */
-  function chatState(c) {
+  /**
+   * Estado compartido de una conversación (la pestaña y el dock usan los mismos mensajes). Sin `priv`, la del equipo; con
+   * `priv` (id de un agente), la privada de quien mira con ese agente: solo la ve esa persona y solo contesta ese agente.
+   */
+  function chatState(c, priv = null) {
     const { api } = T();
-    const S = { messages: [], team: [], canPost: false, loaded: false, views: new Set(), replyTo: null, busy: false, since: 0 };
-    S.notify = () => { for (const v of [...S.views]) { if (!v.compact && v.el && !v.el.isConnected) { S.views.delete(v); continue; } v(); } };
+    const S = { priv, messages: [], team: [], threads: [], canPost: false, loaded: false, views: new Set(), replyTo: null, busy: false, since: 0 };
+    S.notify = () => { for (const v of [...S.views]) v(); };
     S.load = async () => {
-      try { const r = await api('work/' + c.d.id + '/chat'); S.messages = r.messages; S.team = r.team; S.canPost = r.can_post; S.loaded = true; S.notify(); } catch (e) { /* sin conexión: se reintenta en la siguiente vuelta */ }
+      try {
+        const r = await api('work/' + c.d.id + '/chat' + (priv ? '?with=' + encodeURIComponent(priv) : ''));
+        S.messages = r.messages; S.team = r.team; S.canPost = r.can_post; S.loaded = true;
+        if (c.chat) c.chat.threads = r.private || [];
+        S.notify();
+      } catch (e) { /* sin conexión: se reintenta en la siguiente vuelta */ }
     };
     S.working = () => S.messages.some((m) => m.status === 'working');
     S.send = async (body) => {
-      const r = await api('work/' + c.d.id + '/chat', { method: 'POST', body: { body, reply_to: S.replyTo || null } });
+      const r = await api('work/' + c.d.id + '/chat', { method: 'POST', body: priv ? { body, private_agent: priv } : { body, reply_to: S.replyTo || null } });
       S.replyTo = null;
       S.messages = [...S.messages, r.message, ...r.replies];
+      S.sent = true;
       S.notify();
       if (r.recorded) { T().toast(r.recorded.kind === 'decision' ? 'Lo has dejado como decisión: el equipo lo sabe' : 'Lo has dejado como aporte: el equipo lo sabe', { kind: 'ok' }); c.reload(); }
       S.pollSoon();
       return r;
     };
-    S.pollSoon = () => { clearTimeout(S.t); S.t = setTimeout(async () => { await S.load(); if (S.working()) S.pollSoon(); else c.reload(); }, 1500); };
+    S.pollSoon = () => { clearTimeout(S.t); S.t = setTimeout(async () => { await S.load(); if (S.working()) S.pollSoon(); else if (!priv) c.reload(); else if (c.chat) c.chat.load(); }, 1500); };
     return S;
+  }
+  /** La conversación privada con un agente (se crea la primera vez que se abre). */
+  function privState(c, agentId) {
+    c.privChats = c.privChats || {};
+    if (!c.privChats[agentId]) { c.privChats[agentId] = chatState(c, agentId); c.privChats[agentId].load(); }
+    return c.privChats[agentId];
   }
 
   function mentionChips(body, team) {
@@ -374,47 +429,120 @@
     return out;
   }
 
-  /** La lista de mensajes y el compositor. compact: el dock (pocos mensajes, sin cabecera). */
+  /**
+   * La pestaña Conversación: «Equipo» y las conversaciones privadas de quien mira, cada una con su lista y su compositor.
+   * compact: el dock (solo la del equipo, pocos mensajes, sin cabecera).
+   */
   function chat(c, { compact = false } = {}) {
+    if (compact) return thread(c, c.chat, { compact: true });
     const { h, ui, icon } = T();
-    const S = c.chat;
+    const withId = c.ui.chatWith || '';
+    const S = withId ? privState(c, withId) : c.chat;
+    const threads = (c.chat.threads || []).slice();
+    if (withId && !threads.some((t) => t.agent_id === withId)) threads.unshift({ agent_id: withId, name: (T().agent(withId) || {}).name || withId });
+    const go = (id) => { c.ui.chatWith = id; c.repaint(); };
+    const tabBtn = (id, label, av) => h('button', { class: 'wp-thr' + (withId === id ? ' on' : ''), type: 'button', onclick: () => go(id) }, av ? ui.avatar(av, 'xs') : icon('team', 13), h('span', { class: 'ellipsis' }, label));
+    const others = c.chat.team.filter((a) => !threads.some((t) => t.agent_id === a.id));
+    const pick = others.length && c.canAct ? ui.select([['', 'Privado con…'], ...others.map((a) => [a.id, a.name + (a.title ? ' · ' + a.title : '')])], '', { onchange: (v) => { if (v) go(v); } }) : null;
+    if (pick) { pick.classList.add('wp-thrpick'); pick.title = 'Hablar a solas con un agente del equipo: solo tú ves esa conversación'; }
+    const bar = h('div', { class: 'wp-thrs' }, tabBtn('', 'Equipo'), threads.map((t) => tabBtn(t.agent_id, 'Privado con ' + (t.name || t.agent_id), t.agent_id)), pick);
+    return h('div', { class: 'wp-chatwrap' }, bar, thread(c, S, { compact: false }));
+  }
+
+  /** Una conversación (la del equipo o una privada). Se guarda y se reutiliza: volver a dibujar no pierde el scroll ni lo escrito. */
+  function thread(c, S, { compact = false } = {}) {
+    c.chatViews = c.chatViews || new Map();
+    const key = (S.priv || '') + (compact ? '|dock' : '|tab');
+    const cached = c.chatViews.get(key);
+    if (cached) { cached.view(); cached.reattach(); return cached.wrap; }
+    const { h, ui, icon } = T();
+    const priv = S.priv;
+    const agentName = priv ? ((T().agent(priv) || {}).name || priv) : '';
     const list = h('div', { class: 'wp-msgs' });
+    const nodes = new Map(); // id → { node, sig }
+    const pos = { top: 0, bottom: true };
+    const pill = h('button', { class: 'wp-newpill', type: 'button', hidden: true, onclick: () => { toBottom(); } }, 'Nuevos mensajes', icon('down', 13));
+    const atBottom = () => list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+    const toBottom = () => { list.scrollTop = list.scrollHeight; pos.bottom = true; pill.hidden = true; };
+    // Al quitar y volver a poner la lista (cada repintado) el navegador la deja arriba y avisa con un «scroll»: ese no cuenta.
+    let restoring = false;
+    list.addEventListener('scroll', () => { if (!list.isConnected || restoring) return; pos.top = list.scrollTop; pos.bottom = atBottom(); if (pos.bottom) pill.hidden = true; });
+    const place = () => { if (pos.bottom) toBottom(); else list.scrollTop = pos.top; };
+    const reattach = () => {
+      restoring = true;
+      if (list.isConnected) place();
+      requestAnimationFrame(() => { if (list.isConnected) place(); requestAnimationFrame(() => { restoring = false; }); });
+    };
+
+    const msgNode = (m, byId) => {
+      const mine = m.author_kind === 'user';
+      const ag = mine ? null : (T().agent(m.author) || { id: m.author, name: m.author });
+      const parent = m.reply_to && !priv ? byId.get(m.reply_to) : null;
+      const inner = [];
+      inner.push(h('div', { class: 'wp-mhead' }, mine ? h('span', { class: 'wk-person sm' }, icon('person', 13)) : ui.avatar(ag.id, 'sm'), h('b', null, mine ? m.author : ag.name), h('span', { class: 'muted small', title: T().datetime(m.at) }, T().ago(m.at)),
+        m.meta && m.meta.mode === 'complemento' ? h('span', { class: 'muted small' }, 'complementa') : null));
+      if (parent && !compact) inner.push(h('div', { class: 'wp-quote ellipsis' }, icon('back', 11), (parent.author_kind === 'user' ? parent.author : ((T().agent(parent.author) || {}).name || parent.author)) + ': ' + clip(parent.body || '…', 90)));
+      if (m.status === 'working') inner.push(h('div', { class: 'wp-typing' }, h('span', { class: 'spinner team-spin' }), ag.name + ' está escribiendo…'));
+      else if (m.status === 'error' && m.meta && m.meta.kind === 'auth_expired' && T().claudeAuth) inner.push(T().claudeAuth.card({ canFix: T().isAdmin(), compact: true, onRetry: () => { S.load(); }, onBack: () => {} }));
+      else if (m.status === 'error') inner.push(h('div', { class: 'wp-bubble muted' }, m.body));
+      else inner.push(h('div', { class: 'wp-bubble selectable' }, mentionChips(m.body, S.team)));
+      if (m.cites && m.cites.length) inner.push(h('div', { class: 'row wrap small', style: 'gap:6px' }, m.cites.map((x) => h('button', { class: 'wp-cite', type: 'button', title: 'Fuente', onclick: () => (x.kind === 'task' ? c.openTask(x.id) : c.setTab('panel')) }, icon(x.kind === 'task' ? 'board' : 'bulb', 12), 'Fuente: ' + x.title))));
+      if (m.meta && m.meta.recorded) inner.push(h('div', { class: 'small wp-rec' }, icon('check', 12), m.meta.recorded.kind === 'decision' ? 'Guardado como decisión: ' + m.meta.recorded.choice : 'Guardado como aporte para los agentes' + (priv ? ' (sin el texto de esta conversación)' : '')));
+      // «Esto lo sabe X»: preguntárselo en el equipo o abrir un privado con X.
+      if (m.meta && m.meta.suggest && !compact) {
+        const sg = m.meta.suggest, first = sg.name.split(/\s+/)[0];
+        const lastAsk = [...S.messages].reverse().find((x) => x.author_kind === 'user' && x.at <= m.at);
+        inner.push(h('div', { class: 'row wrap small wp-suggest', style: 'gap:6px' }, h('span', { class: 'muted' }, 'Esto lo sabe ' + first + ':'),
+          ui.btn('Preguntar a ' + first + ' en el equipo', { small: true, ghost: true, icon: 'team', onclick: () => { c.ui.chatWith = ''; c.ui.prefill = '@' + sg.agent_id + ' ' + (lastAsk ? lastAsk.body : ''); c.repaint(); } }),
+          ui.btn('Privado con ' + first, { small: true, ghost: true, icon: 'chat', onclick: () => { c.ui.chatWith = sg.agent_id; c.repaint(); } })));
+      }
+      if (!priv && S.canPost && m.status !== 'working' && !compact) inner.push(h('div', { class: 'row small', style: 'gap:8px' }, h('a', { onclick: () => { S.replyTo = m.id; S.notify(); S.focus && S.focus(); } }, 'Responder al hilo')));
+      return h('div', { class: 'wp-msg' + (mine ? ' mine' : ''), 'data-id': m.id }, inner);
+    };
+    const sigOf = (m) => [T().ago(m.at), m.status, m.body, (m.cites || []).length, JSON.stringify(m.meta || null), compact ? '' : (m.reply_to || '')].join('\u0001');
+    let empty = null;
+
+    // Solo cambia lo que ha cambiado: los mensajes nuevos se añaden, los que cambian («escribiendo» → respuesta) se sustituyen
+    // en su sitio, y el resto ni se toca. Así el scroll y la selección de texto no saltan.
     const draw = () => {
-      const stick = list.scrollHeight - list.scrollTop - list.clientHeight < 40 || !list.children.length;
+      const wasBottom = list.isConnected && !restoring ? atBottom() : pos.bottom;
       const msgs = compact ? S.messages.slice(-8) : S.messages;
       const byId = new Map(S.messages.map((m) => [m.id, m]));
-      const nodes = msgs.map((m) => {
-        const mine = m.author_kind === 'user';
-        const ag = mine ? null : (T().agent(m.author) || { id: m.author, name: m.author });
-        const parent = m.reply_to ? byId.get(m.reply_to) : null;
-        const inner = [];
-        inner.push(h('div', { class: 'wp-mhead' }, mine ? h('span', { class: 'wk-person sm' }, icon('person', 13)) : ui.avatar(ag.id, 'sm'), h('b', null, mine ? m.author : ag.name), h('span', { class: 'muted small' }, T().ago(m.at)),
-          m.meta && m.meta.mode === 'complemento' ? h('span', { class: 'muted small' }, 'complementa') : null));
-        if (parent && !compact) inner.push(h('div', { class: 'wp-quote ellipsis' }, icon('back', 11), (parent.author_kind === 'user' ? parent.author : ((T().agent(parent.author) || {}).name || parent.author)) + ': ' + clip(parent.body || '…', 90)));
-        if (m.status === 'working') inner.push(h('div', { class: 'wp-typing' }, h('span', { class: 'spinner team-spin' }), ag.name + ' está escribiendo…'));
-        else if (m.status === 'error' && m.meta && m.meta.kind === 'auth_expired' && T().claudeAuth) inner.push(T().claudeAuth.card({ canFix: T().isAdmin(), compact: true, onRetry: () => { S.load(); }, onBack: () => {} }));
-        else if (m.status === 'error') inner.push(h('div', { class: 'wp-bubble muted' }, m.body));
-        else inner.push(h('div', { class: 'wp-bubble selectable' }, mentionChips(m.body, S.team)));
-        if (m.cites && m.cites.length) inner.push(h('div', { class: 'row wrap small', style: 'gap:6px' }, m.cites.map((x) => h('button', { class: 'wp-cite', type: 'button', title: 'Fuente', onclick: () => (x.kind === 'task' ? c.openTask(x.id) : c.setTab('panel')) }, icon(x.kind === 'task' ? 'board' : 'bulb', 12), 'Fuente: ' + x.title))));
-        if (m.meta && m.meta.recorded) inner.push(h('div', { class: 'small wp-rec' }, icon('check', 12), m.meta.recorded.kind === 'decision' ? 'Guardado como decisión: ' + m.meta.recorded.choice : 'Guardado como aporte para los agentes'));
-        if (S.canPost && m.status !== 'working' && !compact) inner.push(h('div', { class: 'row small', style: 'gap:8px' }, h('a', { onclick: () => { S.replyTo = m.id; S.notify(); S.focus && S.focus(); } }, 'Responder al hilo')));
-        return h('div', { class: 'wp-msg' + (mine ? ' mine' : ''), 'data-id': m.id }, inner);
+      let added = 0;
+      const keep = new Set();
+      msgs.forEach((m, i) => {
+        keep.add(m.id);
+        const sig = sigOf(m);
+        let e = nodes.get(m.id);
+        if (!e) { e = { node: msgNode(m, byId), sig, status: m.status }; nodes.set(m.id, e); added += 1; }
+        else if (e.sig !== sig) { const n = msgNode(m, byId); e.node.replaceWith(n); e.node = n; e.sig = sig; if (e.status === 'working' && m.status !== 'working') added += 1; e.status = m.status; }
+        if (list.children[i] !== e.node) list.insertBefore(e.node, list.children[i] || null);
       });
-      list.replaceChildren(...(nodes.length ? nodes : [h('div', { class: 'wp-empty muted' }, ui.empty('Todavía no hay conversación', 'Escribe al equipo o a un agente con @. Contesta quien tenga algo que aportar.', { icon: 'chat' }))]));
-      if (stick) list.scrollTop = list.scrollHeight;
+      for (const [id, e] of nodes) if (!keep.has(id)) { e.node.remove(); nodes.delete(id); }
+      if (!msgs.length) {
+        if (!empty) empty = h('div', { class: 'wp-empty muted' }, ui.empty(priv ? 'Conversación privada con ' + agentName : 'Todavía no hay conversación',
+          priv ? 'Pregúntale lo que quieras sobre el proyecto: tiene todo su contexto. Solo lo ves tú.' : 'Escribe al equipo o a un agente con @. Contesta quien tenga algo que aportar.', { icon: priv ? 'lock' : 'chat' }));
+        if (!empty.isConnected) list.append(empty);
+      } else if (empty && empty.isConnected) empty.remove();
+      if (restoring && list.isConnected && !S.sent) place();
+      if (S.sent) { S.sent = false; toBottom(); }
+      else if (added && list.isConnected) { if (wasBottom) toBottom(); else pill.hidden = false; }
+      else if (!list.isConnected && added && pos.bottom) { /* se coloca al volver a pintarse */ }
       reply.hidden = !S.replyTo;
       const rm = S.replyTo ? byId.get(S.replyTo) : null;
       replyText.textContent = rm ? 'Respondiendo a ' + (rm.author_kind === 'user' ? rm.author : ((T().agent(rm.author) || {}).name || rm.author)) + ': ' + clip(rm.body, 60) : '';
     };
-    // compositor con @
-    const ta = h('textarea', { class: 'textarea wp-input', rows: compact ? 2 : 3, placeholder: S.canPost ? 'Escribe al equipo, o a un agente con @…  (Intro envía, Mayús+Intro salta de línea)' : 'Solo quien pidió el proyecto o un administrador escribe aquí', 'data-keep': (compact ? 'dock' : 'chat') + '-input' });
+    // compositor (con @ en la del equipo)
+    const placeholder = () => (!S.canPost ? 'Solo quien pidió el proyecto o un administrador escribe aquí'
+      : priv ? 'Escribe a ' + agentName + ' en privado…  (Intro envía, Mayús+Intro salta de línea)' : 'Escribe al equipo, o a un agente con @…  (Intro envía, Mayús+Intro salta de línea)');
+    const ta = h('textarea', { class: 'textarea wp-input', rows: compact ? 2 : 3, placeholder: placeholder(), 'data-keep': (compact ? 'dock' : 'chat') + '-input' + (priv ? '-' + priv : '') });
     ta.disabled = !S.canPost;
     const pop = h('div', { class: 'wp-pop', hidden: true });
     const reply = h('div', { class: 'wp-reply', hidden: true }); const replyText = h('span', { class: 'ellipsis grow small' }); reply.append(icon('back', 12), replyText, h('button', { class: 'icon-btn', type: 'button', title: 'Quitar', onclick: () => { S.replyTo = null; S.notify(); } }, icon('x', 12)));
     let pick = 0, cands = [];
     const mentionAt = () => { const m = /(?:^|\s)@([\p{L}\d_-]*)$/u.exec(ta.value.slice(0, ta.selectionStart)); return m ? m[1] : null; };
     const showPop = () => {
-      const q = mentionAt();
+      const q = priv ? null : mentionAt();
       if (q === null) { pop.hidden = true; return; }
       const fq = q.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
       cands = [{ id: 'equipo', name: 'equipo', sub: 'Todo el equipo del proyecto' }, ...S.team.map((a) => ({ id: a.id, name: a.name.split(/\s+/)[0], full: a.name, sub: a.title || (a.lead ? 'Coordina' : '') }))]
@@ -425,8 +553,8 @@
     };
     const choose = (i) => {
       const x = cands[i]; if (!x) return;
-      const pos = ta.selectionStart; const before = ta.value.slice(0, pos).replace(/@[\p{L}\d_-]*$/u, '@' + (x.id === 'equipo' ? 'equipo' : x.id) + ' ');
-      ta.value = before + ta.value.slice(pos); ta.selectionStart = ta.selectionEnd = before.length; pop.hidden = true; ta.focus();
+      const p = ta.selectionStart; const before = ta.value.slice(0, p).replace(/@[\p{L}\d_-]*$/u, '@' + (x.id === 'equipo' ? 'equipo' : x.id) + ' ');
+      ta.value = before + ta.value.slice(p); ta.selectionStart = ta.selectionEnd = before.length; pop.hidden = true; ta.focus();
     };
     const send = async () => {
       const body = ta.value.trim(); if (!body || S.busy) return;
@@ -446,14 +574,24 @@
     ta.addEventListener('blur', () => setTimeout(() => { pop.hidden = true; }, 120));
     const sendBtn = ui.btn('Enviar', { primary: true, small: true, icon: 'send', onclick: send });
     sendBtn.disabled = !S.canPost;
-    S.focus = () => ta.focus();
-    const team = h('div', { class: 'wp-chat-team row wrap small muted', style: 'gap:6px' }, h('span', null, 'Equipo:'), S.team.map((a) => h('span', { class: 'wp-tm', title: a.title || '' }, ui.avatar(a.id, 'xs'), a.name.split(/\s+/)[0])));
-    const wrap = h('div', { class: 'wp-chat' + (compact ? ' compact' : '') }, compact ? null : team, list,
-      h('div', { class: 'wp-composer' }, reply, h('div', { class: 'wp-inputwrap' }, ta, pop), h('div', { class: 'row', style: 'gap:8px' }, h('span', { class: 'muted small grow' }, 'Sin @ contestan los que tengan algo que aportar (3 como máximo).'), sendBtn)));
-    const view = () => { ta.disabled = !S.canPost; sendBtn.disabled = !S.canPost; ta.placeholder = S.canPost ? 'Escribe al equipo, o a un agente con @…  (Intro envía, Mayús+Intro salta de línea)' : 'Solo quien pidió el proyecto o un administrador escribe aquí'; team.replaceChildren(h('span', null, 'Equipo:'), ...S.team.map((a) => h('span', { class: 'wp-tm', title: a.title || '' }, ui.avatar(a.id, 'xs'), a.name.split(/\s+/)[0]))); draw(); };
-    view.el = wrap; view.compact = compact;
+    if (!compact) S.focus = () => ta.focus();
+    const team = h('div', { class: 'wp-chat-team row wrap small muted', style: 'gap:6px' });
+    const paintTeam = () => team.replaceChildren(...(priv
+      ? [icon('lock', 12), h('span', null, 'Solo lo ves tú: ni el resto del equipo, ni los demás agentes, ni un administrador. Solo contesta ' + agentName + ', con todo el contexto del proyecto.')]
+      : [h('span', null, 'Equipo:'), ...S.team.map((a) => h('span', { class: 'wp-tm', title: a.title || '' }, ui.avatar(a.id, 'xs'), a.name.split(/\s+/)[0]))]));
+    const foot = priv ? 'Lo que aportes o decidas aquí queda en el proyecto como aporte, sin el texto de la conversación.' : 'Sin @ contestan los que tengan algo que aportar (3 como máximo).';
+    const wrap = h('div', { class: 'wp-chat' + (compact ? ' compact' : '') + (priv ? ' priv' : '') }, compact ? null : team, h('div', { class: 'wp-msgbox' }, list, pill),
+      h('div', { class: 'wp-composer' }, reply, h('div', { class: 'wp-inputwrap' }, ta, pop), h('div', { class: 'row', style: 'gap:8px' }, h('span', { class: 'muted small grow' }, foot), sendBtn)));
+    const view = () => {
+      ta.disabled = !S.canPost; sendBtn.disabled = !S.canPost; ta.placeholder = placeholder();
+      if (!compact && c.ui.prefill && !priv) { ta.value = c.ui.prefill; c.ui.prefill = ''; requestAnimationFrame(() => { ta.focus(); ta.selectionStart = ta.selectionEnd = ta.value.length; }); }
+      paintTeam(); draw();
+    };
+    view.compact = compact;
     S.views.add(view);
+    c.chatViews.set(key, { wrap, view, reattach });
     view();
+    reattach();
     return wrap;
   }
 

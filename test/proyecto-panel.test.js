@@ -73,7 +73,8 @@ function seedWork(name = 'Agora · Estudio migración identidades') {
   const t1 = ticket(w.id, { title: 'Recopilar inventario AD actual de AGORA', status: 'review', assignee: 'sysadmin' });
   const t2 = ticket(w.id, { title: 'Evaluar estado de Entra ID y requisitos MFA', status: 'todo', assignee: 'm365' });
   const t3 = ticket(w.id, { title: 'Análisis de riesgos de identidad', status: 'done', assignee: 'seguridad' });
-  const run = succeeded(t1, 'sysadmin', { output: REPORT });
+  const run = succeeded(t1, 'sysadmin', { output: REPORT, tools: [{ connector: 'Bandit CMDB', tool: 'search_cis', status: 'ok' }] });
+  succeeded(t3, 'seguridad', { tools: [{ connector: 'Bandit CMDB', tool: 'servers', status: 'ok' }] });
   ingestRun(db, { workId: w.id, ticketId: t1, runId: run, agentId: 'sysadmin', output: REPORT });
   return { w, t1, t2, t3, run };
 }
@@ -132,12 +133,15 @@ test('el resumen junta lo que depende de ti, numerado, en orden: decisiones, pre
   const { w } = seedWork();
   const d = workDetail(db, w.id);
   const c = workCockpit(db, d);
-  assert.deepEqual(c.summary.depends.map((x) => x.type), ['decision', 'faltante', 'revision']);
-  assert.deepEqual(c.summary.depends.map((x) => x.n), [1, 2, 3]);
+  // Lo primero, los conectores que le faltan a un estudio de diseño (sin hub ni CMDB iría a ciegas).
+  assert.deepEqual(c.summary.depends.map((x) => x.type), ['conector', 'conector', 'decision', 'faltante', 'revision']);
+  assert.deepEqual(c.summary.depends.map((x) => x.n), [1, 2, 3, 4, 5]);
+  assert.ok(c.summary.blind);
+  const deps = c.summary.depends.filter((x) => x.type !== 'conector');
   assert.equal(c.summary.key, 'waiting');
-  assert.equal(c.summary.depends[0].options.length, 2);
-  assert.equal(c.summary.depends[0].recommendation, 'Entra Connect Sync');
-  assert.equal(c.summary.depends[2].actions.join(), 'aceptar,devolver');
+  assert.equal(deps[0].options.length, 2);
+  assert.equal(deps[0].recommendation, 'Entra Connect Sync');
+  assert.equal(deps[2].actions.join(), 'aceptar,devolver');
   assert.equal(c.summary.counts.revision, 1);
   assert.equal(c.summary.counts.hecha, 1);
   assert.equal(c.summary.important[0].importance_label, 'alta', 'lo más importante primero');

@@ -135,3 +135,24 @@
 .wp-dockbtn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .wp-dockbtn .n { background: var(--acbg); color: var(--ac2); border-radius: 999px; padding: 0 7px; font-size: 11px; }
 .wp-dockbody { width: min(460px, 100%); background: var(--s1); border: 1px solid var(--line2); border-radius: var(--r2); box-shadow: var(--sh); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+
+/* Conversación: privados, aviso de mensajes nuevos y el flujo en el resumen. */
+.wp-chatwrap { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.wp-thrs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.wp-thr { all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; max-width: 220px; padding: 5px 11px; border: 1px solid var(--line); border-radius: 999px; color: var(--tx2); font-size: 12.5px; }
+.wp-thr:hover { background: var(--s2); }
+.wp-thr.on { background: var(--s3); border-color: var(--line2); color: var(--tx); font-weight: 600; }
+.wp-thr:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.wp-thrpick { max-width: 220px; height: 28px; font-size: 12.5px; }
+.wp-chat.priv .wp-chat-team { color: var(--tx3); }
+.wp-msgbox { position: relative; min-height: 0; }
+.wp-newpill { all: unset; box-sizing: border-box; cursor: pointer; position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; background: var(--s3); border: 1px solid var(--line2); border-radius: 999px; color: var(--tx); font-size: 12px; font-weight: 600; box-shadow: var(--sh); }
+.wp-newpill[hidden] { display: none; }
+.wp-newpill:hover { background: var(--s2); }
+.wp-suggest { align-items: center; }
+.wp-flowline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; }
+.wp-steps { display: flex; gap: 4px; flex-wrap: wrap; }
+.wp-stepdot { width: 10px; height: 10px; border-radius: 3px; background: var(--s3); border: 1px solid var(--line2); }
+.wp-stepdot.on { background: var(--bluebg); border-color: var(--blue); }
+.wp-stepdot.ok { background: var(--ok); border-color: var(--ok); }
+.wp-chatwrap .wp-msgs { max-height: max(220px, calc(100vh - 330px)); }

@@ -13,6 +13,19 @@ const SEEDED_KEY = 'infra_skill_seeded';
 export const INFRA_SKILL_TITLE = 'Observar la infraestructura del cliente';
 export const INFRA_SKILL_WHEN = 'Cualquier incidencia o diagnóstico; «qué tiene el cliente», «qué afecta si cae X»; IPs, puertos, backups, licencias o contratos; y antes de diseñar algo que dependa de cómo está hoy la infraestructura.';
 
+const M365_KEY = 'infra_skill_m365_v1';
+const M365_SECTION = [
+  '## Microsoft 365, Entra ID e Intune en la CMDB',
+  '',
+  'La CMDB también guarda los datos de Microsoft 365 del cliente: tenant, usuarios, licencias, dispositivos, Intune y Entra. Antes de pedir acceso a un portal o a una persona:',
+  '',
+  '1. `cloud_services` del cliente: el resumen (suite, identidad, gestión de dispositivos).',
+  '2. Su API web: `cmdb_api_endpoints` buscando «tenant», «m365», «licenses», «users», «devices», «intune» o «entra», y después `cmdb_api_request` con GET a ese endpoint. Leer con GET no cambia nada.',
+  '3. Después, el hub de diseño (canales intune, tenants y grupos).',
+  '',
+  'Que `cloud_services` salga vacío o «Sin indicar» no significa que la CMDB no lo tenga: mira su API antes de decir que falta.',
+].join('\n');
+
 export function infraSkillBody() {
   const sources = SOURCE_IDS.map((id) => `- **${INFRA_SOURCES[id].label}**${id === 'cmdb' ? ' (la principal)' : ''}: ${INFRA_SOURCES[id].role}. Consultas clave: ${INFRA_SOURCES[id].reads.slice(0, 10).map((t) => `\`${t}\``).join(', ')}.`);
   return [
@@ -39,6 +52,8 @@ export function infraSkillBody() {
     '',
     'Los datos de cada cliente son confidenciales: trabaja con un solo cliente a la vez y nunca mezcles ni compares datos de clientes distintos (es también la regla de la CMDB).',
     '',
+    M365_SECTION,
+    '',
     '## Con el hub de diseño',
     '',
     'Si vas a diseñar en el hub de diseño, lee primero cómo está hoy el cliente en la CMDB (`customer_overview`, `search_cis`, `ci_dependencies` y, según el canal, `backup_overview`, `list_subnets` o `software_catalogue`) y parte de ahí. En el diseño, di qué datos del estado actual salen de la CMDB.',
@@ -59,8 +74,9 @@ export function infraSkillBody() {
  */
 export function ensureInfraSkill(db, { actor = 'system:arranque', now = Date.now() } = {}) {
   try {
-    if (db.prepare('SELECT 1 AS x FROM app_settings WHERE key = ?').get(SEEDED_KEY)) return [];
+    if (db.prepare('SELECT 1 AS x FROM app_settings WHERE key = ?').get(SEEDED_KEY)) return upgradeInfraSkill(db, { actor, now });
   } catch { return []; }
+  db.prepare('INSERT INTO app_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO NOTHING').run(M365_KEY, '1', now, actor);
   const body = infraSkillBody();
   if (!db.prepare('SELECT 1 AS x FROM skill_docs WHERE id = ?').get(INFRA_SKILL_ID)) {
     db.prepare('INSERT INTO skill_docs (id, title, when_to_use, body, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -77,5 +93,28 @@ export function ensureInfraSkill(db, { actor = 'system:arranque', now = Date.now
   }
   db.prepare('INSERT INTO app_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO NOTHING').run(SEEDED_KEY, '1', now, actor);
   logEvent(db, { actor, type: 'cerebro_skill_attached', entity_type: 'skill', entity_id: INFRA_SKILL_ID, detail: { agents: attached, mode: 'siempre' } });
+  return attached;
+}
+
+/**
+ * Una sola vez, en las instalaciones que ya tenían la habilidad: añade la sección de Microsoft 365 en la CMDB (si la persona
+ * no la ha quitado ni escrito ya) con su versión en el historial, y la asigna a seguridad, que también observa la
+ * infraestructura. Lo que la persona cambie después manda.
+ */
+function upgradeInfraSkill(db, { actor, now }) {
+  if (db.prepare('SELECT 1 AS x FROM app_settings WHERE key = ?').get(M365_KEY)) return [];
+  const doc = db.prepare('SELECT * FROM skill_docs WHERE id = ?').get(INFRA_SKILL_ID);
+  if (doc && !String(doc.body).includes('Microsoft 365, Entra ID e Intune en la CMDB')) {
+    const mark = '## Con el hub de diseño';
+    const body = String(doc.body).includes(mark) ? String(doc.body).replace(mark, `${M365_SECTION}\n\n${mark}`) : `${doc.body}\n\n${M365_SECTION}`;
+    db.prepare('UPDATE skill_docs SET body = ?, updated_at = ? WHERE id = ?').run(body, now, INFRA_SKILL_ID);
+    recordVersion(db, `skill.${INFRA_SKILL_ID}`, JSON.stringify({ title: doc.title, when_to_use: doc.when_to_use, body }), { note: 'Teamit: datos de Microsoft 365 en la CMDB', author: 'teamit', now });
+  }
+  const attached = [];
+  if (doc && db.prepare('SELECT 1 AS x FROM agents WHERE id = ? AND retired_at IS NULL').get('seguridad') && !db.prepare('SELECT 1 AS x FROM agent_skill_docs WHERE agent_id = ? AND skill_id = ?').get('seguridad', INFRA_SKILL_ID)) {
+    db.prepare("INSERT INTO agent_skill_docs (agent_id, skill_id, attached_by, attached_at, mode) VALUES ('seguridad', ?, 'teamit', ?, 'siempre')").run(INFRA_SKILL_ID, now);
+    attached.push('seguridad');
+  }
+  db.prepare('INSERT INTO app_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO NOTHING').run(M365_KEY, '1', now, actor);
   return attached;
 }

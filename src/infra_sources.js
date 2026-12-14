@@ -11,7 +11,7 @@ import { nativeToolName } from './mcp/native.js';
 import { isNative, isPinned, listMcp, mcpEnabled, mcpOf, toolsOf } from './mcp/registry.js';
 
 /** Los agentes que observan la infraestructura: llevan la habilidad («siempre») y la regla de enrutado. */
-export const INFRA_AGENTS = ['it-manager', 'sysadmin', 'redes', 'm365', 'backups-monitor', 'arquitecto'];
+export const INFRA_AGENTS = ['it-manager', 'sysadmin', 'redes', 'm365', 'backups-monitor', 'arquitecto', 'seguridad'];
 
 /**
  * Cada fuente: qué es, para qué sirve, cómo se reconoce (todas las de `all` y, si hay, al menos una de `any`), sus
@@ -22,7 +22,7 @@ export const INFRA_SOURCES = {
     label: 'Bandit CMDB', short: 'CMDB',
     role: 'la fuente principal: el inventario de cada cliente (equipos, servidores, VMs, red, aplicaciones), sus dependencias e impacto, IPs y subredes, bocas de switches, backups, software y licencias, contratos y renovaciones, planos y documentación',
     all: ['list_customers', 'search_cis', 'get_ci'], any: ['impact_analysis', 'ci_dependencies', 'customer_overview', 'infrastructure_graph'],
-    reads: ['list_customers', 'customer_overview', 'search_cis', 'get_ci', 'ci_dependencies', 'impact_analysis', 'infrastructure_graph', 'servers', 'applications', 'connectivity', 'backup_overview', 'list_subnets', 'find_ip', 'device_ports', 'floor_plans', 'software_catalogue', 'list_contracts', 'contract_renewals', 'documentation', 'data_quality', 'cmdb_api_endpoints', 'cmdb_api_request'],
+    reads: ['list_customers', 'customer_overview', 'search_cis', 'get_ci', 'cloud_services', 'cmdb_api_endpoints', 'cmdb_api_request', 'servers', 'server_roles', 'software_devices', 'ci_software', 'ci_dependencies', 'impact_analysis', 'infrastructure_graph', 'applications', 'connectivity', 'backup_overview', 'list_subnets', 'find_ip', 'device_ports', 'floor_plans', 'software_catalogue', 'list_contracts', 'contract_renewals', 'documentation', 'data_quality'],
     writes: ['create_ci', 'update_ci', 'add_relation', 'log_intervention', 'create_change'],
   },
   zabbix: {
@@ -138,6 +138,52 @@ export const isObserveRequest = (text) => OBSERVE_RE.test(deaccent(text));
 /** ¿Tiene que ver con la infraestructura (además de lo anterior: incidencias, diagnósticos, caídas, backups, servidores…)? */
 export const isInfraRequest = (text) => INFRA_RE.test(deaccent(text));
 
+/* ---------------------------------------------------------------- dónde está cada dato (enrutado por tema) */
+
+// Temas y, por orden, dónde se mira primero. La CMDB guarda también los datos de Microsoft 365 del cliente (tenant, usuarios,
+// licencias, dispositivos, Intune y Entra): cloud_services da el resumen y su API web el detalle (cmdb_api_endpoints para
+// encontrar el endpoint, cmdb_api_request con GET para leerlo). Después, el hub de diseño.
+export const TOPICS = [
+  {
+    id: 'm365', label: 'Microsoft 365 / Entra ID / Intune',
+    re: /\b(m365|microsoft[ -]?365|office 365|o365|entra( id)?|azure ad|aad|intune|autopilot|tenant|licencias?|exchange|teams|sharepoint|onedrive|acceso condicional|mfa|dispositivos?|hybrid join|connect sync|cloud sync)\b/,
+    steps: [
+      { source: 'cmdb', tools: ['cloud_services', 'cmdb_api_endpoints', 'cmdb_api_request', 'software_devices'], why: 'la CMDB tiene los datos de Microsoft 365 del cliente: cloud_services para el resumen; tenant, usuarios, licencias, dispositivos, Intune y Entra en su API (busca con cmdb_api_endpoints «tenant», «licenses», «users», «intune», «entra», «devices» y léelo con cmdb_api_request GET)' },
+      { source: 'hub', tools: ['intune_listar_proyectos', 'intune_leer_proyecto', 'intune_huecos', 'tenants_listar_proyectos', 'grupos_listar_proyectos'], why: 'los diseños de Intune, tenants y grupos del cliente en el hub de diseño' },
+    ],
+  },
+  {
+    id: 'ad', label: 'Directorio Activo',
+    re: /\b(directorio activo|active directory|controlador(es)? de dominio|dominio|fsmo|gpos?|unidades organizativas|ou|dc)\b/,
+    steps: [
+      { source: 'cmdb', tools: ['servers', 'server_roles', 'search_cis', 'get_ci', 'ci_dependencies', 'documentation'], why: 'los servidores del cliente, sus roles (controladores de dominio, DNS, DHCP…) y su documentación' },
+      { source: 'hub', tools: ['intune_importar_inventario_ad', 'intune_leer_proyecto'], why: 'el inventario AD importado en el diseño de Intune' },
+    ],
+  },
+  {
+    id: 'equipos', label: 'Equipos y su software',
+    re: /\b(equipos?|puestos?|portatil(es)?|workstations?|ordenadores?|inventario|software instalado|ram|garantia|sistema operativo|windows 1[01])\b/,
+    steps: [
+      { source: 'cmdb', tools: ['customer_overview', 'search_cis', 'get_ci', 'software_devices', 'ci_software'], why: 'el inventario de equipos del cliente (search_cis con ci_type workstation/laptop), su ficha y su software' },
+      { source: 'ninjaone', tools: ['ninja_get_organization_devices', 'ninja_get_device_details', 'ninja_get_device_software'], why: 'el detalle en vivo de los equipos gestionados' },
+    ],
+  },
+  {
+    id: 'servidores', label: 'Servidores y aplicaciones',
+    re: /\b(servidor(es)?|vm|maquinas? virtuales?|aplicacion(es)?|rdp|acceso remoto|escritorio remoto)\b/,
+    steps: [
+      { source: 'cmdb', tools: ['servers', 'server_roles', 'applications', 'search_cis', 'get_ci', 'infrastructure_graph'], why: 'los servidores, sus roles y las aplicaciones del cliente' },
+      { source: 'zabbix', tools: ['zabbix_hosts', 'zabbix_problems'], why: 'su estado en vivo' },
+    ],
+  },
+];
+
+/** Por dónde empezar para un texto: [{ topic, label, steps: [{ source, tools, why }] }], en orden. Vacío si no encaja ningún tema. */
+export function routeTopic(text) {
+  const t = deaccent(text);
+  return TOPICS.filter((x) => x.re.test(t)).map((x) => ({ topic: x.id, label: x.label, steps: x.steps }));
+}
+
 /* ---------------------------------------------------------------- lo que se dice a los agentes */
 
 const list = (srcs) => srcs.map((s) => `- ${s.label} («${s.name}»${s.prefix ? `, herramientas ${s.prefix}…` : ''}): ${s.role}. Consultas clave: ${s.reads.slice(0, 12).join(', ') || 'las que tenga'}.`).join('\n');
@@ -163,6 +209,8 @@ export function infraLines(db, { kind = 'ticket', agentId = null, projectId = nu
     const vars = { fuentes: list(srcs) };
     out.push('', getPrompt(db, kind === 'chat' ? 'infra.enrutar.chat' : 'infra.enrutar.tickets', vars), getPrompt(db, 'infra.disciplina'), getPrompt(db, 'infra.escrituras'), getPrompt(db, 'infra.mejoras.formato'));
     if (design && found.cmdb?.usable) out.push(getPrompt(db, 'infra.diseno'));
+    // Microsoft 365 / Entra / Intune: la CMDB primero (también guarda esos datos), después el hub.
+    if (found.cmdb?.usable && (routeTopic(text).some((x) => x.topic === 'm365') || design)) out.push(getPrompt(db, 'infra.m365'));
   }
   const cmdbOk = !!found.cmdb?.usable && sourceAllowedBy(db, found.cmdb, settings);
   if (!cmdbOk && (isObserveRequest(text) || (srcs.length && relevant))) {

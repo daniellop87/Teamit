@@ -1,5 +1,6 @@
 import { feedbackPromptLines } from './agent_feedback.js';
 import { workForChatPlan } from './work.js';
+import { draftFlow } from './work_flow.js';
 import { recordUndo } from './undo.js';
 import { getPrompt, promptLines } from './prompts.js';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -515,6 +516,8 @@ export function buildChatPrompt({ db, conv, history, message, catalog = [], resu
     ...infraLines(db, { kind: 'chat', agentId: MANAGER_ID, projectId, text: message, settings: getSettings(db, 'chat'), design: isDesignRequest(message) && hubConnected(db, { projectId }) }),
     // Las mejoras que el equipo ha pedido para el hub: solo si la conversación va de diseño (y las menciona si viene al caso).
     ...toolRequestChatLines(db, { message, admin }),
+    // Montar un equipo para un proyecto: primero se propone el flujo de trabajo (pestaña Flujo) para que la persona lo confirme.
+    ...(/\bmont(a|ar|e|ad)\b[^.]{0,30}\bequipo\b|\bequipo (necesario|para (hacer|el|la))\b/i.test(message) ? ['', getPrompt(db, 'flujo.propuesta.chat')] : []),
   ];
 
   if (native) {
@@ -1171,6 +1174,8 @@ function applyTickets(db, conv, payload, user, access, action = null) {
     insert.run(id, t.title, t.description ?? '', assignee ? 'todo' : 'backlog', t.priority, assignee, projectId, sla ? now + sla * 3_600_000 : null, now, now, work?.id ?? null);
     ids.push(id);
   }
+  // Un equipo recién montado: borrador del flujo de trabajo con la plantilla que mejor encaje (la persona lo confirma o lo edita).
+  if (work && work.created_at >= now - 60_000) { try { draftFlow(db, work, { now }); } catch { /* el flujo es un extra */ } }
   return { ticket_ids: ids, project_id: projectId, ...(work ? { work_id: work.id, work_name: work.name } : {}) };
 }
 

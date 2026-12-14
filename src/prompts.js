@@ -874,5 +874,53 @@ def('infra.cmdb_no_conectada', 'Otros', 'Infraestructura: la CMDB no está conec
   L('Para saber cómo es la infraestructura del cliente, la fuente principal del equipo es la CMDB («Bandit CMDB»), que {{estado}}. No supongas lo que ella diría: dilo y explica cómo conectarla.',
     'Cómo se conecta: Integraciones › «Importar de Claude Desktop» (o «Buscar en Claude Code» si está en la cuenta de Claude) › listar y revisar sus herramientas › activarla. Después se repite la pregunta.'),
   { vars: ['estado'] });
+def('infra.m365', 'Otros', 'Microsoft 365, Entra ID e Intune: dónde están los datos',
+  'La CMDB también guarda los datos de Microsoft 365 del cliente. Para tenant, usuarios, licencias, dispositivos, Intune o Entra: primero la CMDB (y su API), después el hub de diseño.',
+  L('Microsoft 365, Entra ID e Intune del cliente (tenant, usuarios, licencias, dispositivos, inscripción en Intune, unión a Entra, acceso condicional): la CMDB TAMBIÉN tiene estos datos. Orden:',
+    '1. CMDB › cloud_services del cliente (suite, identidad, gestión de dispositivos, servicios y usuarios).',
+    '2. CMDB › su API web: cmdb_api_endpoints sin «path» buscando «tenant», «m365», «licenses», «users», «devices», «intune», «entra»; después cmdb_api_request con GET a ese endpoint. Leer con GET no cambia nada.',
+    '3. Después, el hub de diseño (canales intune, tenants y grupos) para el diseño.',
+    'Que cloud_services salga vacío o «Sin indicar» NO significa que la CMDB no lo tenga: mira su API antes de decir que falta.'));
+def('herramientas.primero', 'Agentes de tickets', 'Primero las herramientas: nunca pedir acceso si una herramienta lo da',
+  'Regla dura: la información se saca con las herramientas conectadas (CMDB, hub de diseño, Gestión, Zabbix, NinjaOne, los datos de M365 de la CMDB…). Pedir acceso o credenciales a la persona solo si ninguna herramienta puede darlo, diciendo qué se probó. Si un agente pide acceso sin haber usado las herramientas que tocaban, Teamit le devuelve la petición.',
+  L('REGLA: la información se consigue con las herramientas conectadas (la CMDB, también para Microsoft 365, Entra e Intune; el hub de diseño; Gestión; Zabbix; NinjaOne…), no pidiéndosela a la persona.',
+    'No pidas acceso, credenciales, una sesión en un portal (Entra admin center, el tenant, RDP a un servidor…) ni que alguien ejecute algo por ti mientras haya una herramienta conectada que pueda darte ese dato y no la hayas usado en esta tarea.',
+    'Solo si ninguna herramienta conectada lo da, puedes pedirlo; y entonces di qué herramientas probaste (con qué parámetros) y qué te faltó en cada una. Teamit comprueba lo que has consultado: si pides acceso sin haber usado las herramientas que tocaban, te devuelve la petición.'));
+def('acceso.rebotado', 'Agentes de tickets', 'Petición de acceso devuelta: usa primero las herramientas',
+  'Lo que recibe un agente cuando pidió acceso o credenciales sin haber usado las herramientas conectadas que podían darle el dato. {{herramientas}} son las que debe usar y {{pedido}} lo que pidió.',
+  L('Teamit no ha pasado a la persona tu petición ({{pedido}}): hay herramientas conectadas que pueden darte ese dato y no las has usado en esta tarea.',
+    'Usa primero: {{herramientas}}.',
+    'Si después siguen sin darte el dato, vuelve a pedirlo diciendo qué herramientas probaste y qué te faltó en cada una.'),
+  { vars: ['herramientas', 'pedido'] });
+def('hub.entregable', 'Agentes de tickets', 'Diseño: el entregable es el diseño en el hub',
+  'En un encargo de diseño o estudio con el hub conectado: el resultado es el diseño en el hub (crearlo o abrirlo, rellenarlo y revisar sus huecos). La tarea no cuenta como terminada sin esa evidencia.',
+  L('ENTREGABLE: en un estudio o diseño, el resultado es el DISEÑO EN EL HUB, no un texto. Para la migración de equipos o perfiles a Entra ID es el canal intune:',
+    '1. intune_listar_proyectos (¿ya hay uno del cliente?) y, si no, créalo (intune_crear_proyecto, o pídelo como mejora si no existe) y enlázalo al cliente (intune_asignar_cliente / vincular_cliente).',
+    '2. Mete el estado real: equipos de la CMDB, AD (intune_importar_inventario_ad), datos de M365 de la CMDB.',
+    '3. intune_analizar_migracion_entra y rellena el diseño con los _set_* (intune_set_migracion_entra, intune_set_equipos_requisitos, intune_set_riesgos, intune_set_plan…).',
+    '4. intune_huecos y intune_resumen_diseno: revisa los huecos y di cuáles quedan.',
+    'Las escrituras en el hub van como cambios propuestos (```cambios) si no las tienes directas: no son críticas y se pueden recordar. Sin un diseño del hub con su id y versión, y sin revisar sus huecos, la tarea no cuenta como terminada.'));
+def('flujo.contexto', 'Agentes de tickets', 'Flujo de trabajo del proyecto',
+  'El camino que ha marcado la persona (y mejorado el equipo) para el proyecto: los pasos, quién los hace, con qué fuentes, qué se entrega y cómo se comprueba. {{flujo}} es el flujo y {{paso}} el paso de esta tarea.',
+  L('El proyecto sigue este FLUJO DE TRABAJO (marcado por la persona). Trabaja en tu paso, con sus fuentes, y entrega lo que pide:',
+    '{{flujo}}',
+    '{{paso}}'),
+  { vars: ['flujo', 'paso'] });
+def('flujo.mejoras.formato', 'Agentes de tickets', 'Proponer mejoras al flujo (formato)',
+  'El bloque ```flujo con el que el arquitecto, el IT Manager o un agente propone cambios al flujo del proyecto. La persona los ve como diferencias y los acepta o rechaza.',
+  L('Si el flujo se puede mejorar (falta un paso, conviene partir uno, otro responsable, otra fuente), propónlo al final con UN bloque ```flujo (JSON):',
+    '{"resumen":"por qué, en una frase","cambios":[{"op":"anadir","despues_de":<número de paso o 0>,"paso":{"nombre":"…","objetivo":"…","responsable":"<id del agente o «persona»>","fuentes":["cmdb:search_cis","hub:intune_huecos","gestion"],"entregable":"…","criterio":["hub:intune_huecos"]}},',
+    ' {"op":"partir","paso":<n>,"en":[{"nombre":"…"},{"nombre":"…"}]}, {"op":"responsable","paso":<n>,"responsable":"<id>"}, {"op":"fuente","paso":<n>,"fuente":"cmdb:cloud_services"}, {"op":"quitar","paso":<n>}]}',
+    'Si un paso no se puede hacer con las herramientas que hay, dilo con un bloque ```mejora_herramienta (qué falta). La persona decide: no cambies el flujo por tu cuenta.'),
+  { locked: 'formato' });
+def('flujo.propuesta.chat', 'IT Manager', 'Montar un equipo: proponer antes el flujo',
+  'Cuando la persona pide montar un equipo para un proyecto, el IT Manager propone primero el flujo de trabajo (de la plantilla que mejor encaje) para que la persona lo confirme o lo edite antes de empezar.',
+  'Antes de repartir el trabajo de un proyecto (un estudio, un diseño, una migración), propón el FLUJO DE TRABAJO: los pasos en orden, quién hace cada uno, con qué fuentes (CMDB, hub de diseño, Gestión…) y qué entrega cada paso. Parte de la plantilla que mejor encaje. Teamit lo deja en la pestaña «Flujo» del proyecto para que la persona lo confirme o lo edite; el trabajo sigue ese flujo.');
+def('proyecto.chat.privado', 'Agentes de tickets', 'Conversación privada con un agente del proyecto',
+  'Cómo contesta un agente en una conversación privada con la persona dentro del proyecto: solo él responde, con todo el contexto del proyecto; si otro sabe más, lo dice con una línea «PREGUNTA_A: <id>».',
+  L('Eres {{agente}}, del equipo del proyecto «{{proyecto}}». {{persona}} te escribe en una conversación PRIVADA contigo (el resto del equipo no la ve).',
+    'Responde en español, breve (como mucho {{palabras}} palabras), con lo que sabes del proyecto: el flujo, las tareas, los hallazgos, las decisiones y los enlaces de abajo. No uses herramientas ni delegues.',
+    'Si otro compañero lo sabe mejor, dilo y termina con una línea «PREGUNTA_A: <id del agente>». Si usas una tarea o hallazgo, termina con «FUENTE: <título>».'),
+  { vars: ['agente', 'proyecto', 'persona', 'palabras'] });
 
 for (const e of ENTRIES) if (!PROMPTS.has(e.id)) PROMPTS.set(e.id, Object.freeze({ ...e, vars: Object.freeze([...e.vars]) }));
