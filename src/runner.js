@@ -50,7 +50,7 @@ import { applyAction as applyChange, proposableCatalog, proposalPromptLines, rec
 import { AUTONOMY_ACCESS, AUTONOMY_USER, autoApproves, autoAppliesChanges, autonomyOf } from './autonomy.js';
 import { approve as approvePlan, reject as rejectPlan } from './approvals.js';
 import { decide as decidePermission, noteUse as noteRuleUse } from './permissions.js';
-import { DENIED_TEXT, enforceChanges, planRequest, secretRequest, tellDenied } from './permission_requests.js';
+import { DENIED_TEXT, changeRequest, enforceChanges, planRequest, secretRequest, tellDenied } from './permission_requests.js';
 import { claudeCommand } from './claudebin.js';
 import { mockPendienteReply } from './pendientes_mock.js';
 import {
@@ -614,7 +614,7 @@ export { RunError };
 const MAX_SUBTICKETS = 10;
 const MAX_DEPTH = 2;
 const MAX_HISTORY = 10; // comentarios que se envian al modelo (ahorra tokens)
-const BLOCK_RE = /```(?:delegar|mejora_herramienta|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios|recordatorios|proyecto)[ \t]*\r?\n[\s\S]*?```/gi;
+const BLOCK_RE = /```(?:delegar|mejora_herramienta|mejora|memoria|mensaje|subagente|habilidades|hallazgo|inventario|acceso|cambios|recordatorios|proyecto|shell_local)[ \t]*\r?\n[\s\S]*?```/gi;
 
 /** Quita los bloques del protocolo del texto que se guarda como comentario. */
 export const stripBlocks = (text) => String(text ?? '').replace(BLOCK_RE, '').trim();
@@ -842,7 +842,14 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
     ? db.prepare("SELECT * FROM connector_actions WHERE id = ? AND source_type = 'ticket' AND source_id = ? AND status = 'redirected'").get(opts.redirectFrom, ticketId) ?? null
     : null;
   const proposeOnly = !!redirect;
-  const approval = wantsApproval && !proposeOnly ? findUsableApproval(db, ticket) : null;
+  // ¿Puede este equipo ejecutar órdenes locales con un plan aprobado? En Windows (sin aislamiento) no: entonces el trabajo
+  // aprobado se hace con los conectores y la fase «acción» solo se usa para lo que de verdad necesita la consola de una máquina.
+  const localOk = wantsApproval ? await canAct(runtime) : true;
+  let approval = wantsApproval && !proposeOnly ? findUsableApproval(db, ticket) : null;
+  // Plan aprobado cuyos pasos se hacen con conectores: no se queda atascado en la fase «acción». Esta ejecución sigue en modo
+  // plan (consultas directas; los cambios, en el bloque ```cambios, se hacen como aprobados con el plan) y gasta la aprobación.
+  let viaConnectors = null;
+  if (approval && !localOk && !needsLocalShell(approval.plan_text)) { viaConnectors = approval; approval = null; }
   const mode = approval ? actionMode() : 'plan';
   let sbx;
   try {
@@ -865,10 +872,19 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
           getPrompt(db, 'tickets.modo_accion'),
           '',
         ]
-      : [
-          ...promptLines(db, 'tickets.modo_plan'),
-          '',
-        ])];
+      : viaConnectors
+        ? [
+            `PLAN APROBADO por ${String(viaConnectors.decided_by ?? 'una persona').replace(/^user:/, '')}:`,
+            viaConnectors.plan_text,
+            getPrompt(db, 'tickets.plan_por_conectores'),
+            '',
+          ]
+        : !localOk
+          ? [getPrompt(db, 'tickets.modo_conectores'), '']
+          : [
+              ...promptLines(db, 'tickets.modo_plan'),
+              '',
+            ])];
   const notices = takeNotices(db, agent.id);
   const runId = randomUUID();
   // Credenciales: el vault decide cuales recibe esta ejecucion (ambito, conector, agente y nivel segun el modo). El agente solo ve sus NOMBRES.
@@ -971,6 +987,11 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   if (approval) {
     consumeApproval(db, approval, runId); // de un solo uso: se gasta al empezar a actuar
     logEvent(db, { actor: `agent:${agent.id}`, type: 'run_acting', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { approval: approval.id, approved_by: approval.decided_by, mode } });
+  }
+  if (viaConnectors) {
+    consumeApproval(db, viaConnectors, runId); // también de un solo uso: lo que no se haga ahora necesita otro plan
+    db.prepare('UPDATE runs SET approval_id = ? WHERE id = ?').run(viaConnectors.id, runId);
+    logEvent(db, { actor: `agent:${agent.id}`, type: 'run_acting_connectors', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { approval: viaConnectors.id, approved_by: viaConnectors.decided_by } });
   }
   activeRuns.add(runId);
   controllers.set(runId, { controller, ticketId });
@@ -1157,7 +1178,16 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   // Mientras espera respuestas de otros agentes o de la persona, su plan aún no es el definitivo: se pide aprobación al continuar.
   const waiting = made.messages.some((m) => (m.kind === 'consulta' || m.kind === 'pregunta') && m.wait);
   const bounced = !!made.bounced?.length; // pidió acceso sin usar las herramientas: vuelve a trabajar, sin plan ni revisión
-  if (ok && wantsApproval && !approval && !waiting && !bounced) {
+  // Sin consola local (Windows, sin aislamiento) no se pide aprobar un plan para la fase «acción»: aquí no se podría ejecutar.
+  // Lo que toca sistemas va por los conectores (cambios propuestos, con sus reglas y la autonomía del proyecto). Si el agente
+  // dice que necesita ejecutar órdenes en una máquina, se explica UNA vez con las alternativas y queda para revisar.
+  if (ok && wantsApproval && !approval && !viaConnectors && !localOk && !waiting && !bounced && needsLocalShell(output)) {
+    made.shellNeeded = true;
+    if (sayOnce(db, ticketId, getPrompt(db, 'tickets.shell_local'), now + 1)) {
+      logEvent(db, { actor: 'system', type: 'act_unavailable', entity_type: 'ticket', entity_id: ticketId, project_id: projectId, detail: { reason: 'shell_local' } });
+    }
+  }
+  if (ok && wantsApproval && !approval && !viaConnectors && localOk && !waiting && !bounced) {
     made.approval = requestApproval(db, { ticket: { ...ticket, assignee_id: agent.id }, runId, plan: stripBlocks(output) });
     // Con más autonomía, el plan se aprueba solo (queda en el registro como decidido por «autonomía»).
     // Tras «Pedir otra cosa», lo nuevo lo vuelve a ver una persona: no se aprueba solo.
@@ -1204,8 +1234,20 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   }
   if (ok && made.changes.length && autoAppliesChanges(level) && opts.vault && !proposeOnly) {
     for (const cid of made.changes.filter((c) => !ruled.handled.has(c))) {
-      try { await applyChange(db, opts.vault, cid, AUTONOMY_USER, AUTONOMY_ACCESS); made.autoApplied = (made.autoApplied ?? 0) + 1; } catch { /* queda propuesto */ }
+      try { await applyChange(db, opts.vault, cid, AUTONOMY_USER, AUTONOMY_ACCESS); made.autoApplied = (made.autoApplied ?? 0) + 1; ruled.handled.add(cid); } catch { /* queda propuesto */ }
     }
+  }
+  // Plan aprobado que sigue por los conectores: sus cambios ordinarios se hacen como aprobados con el plan (quien lo aprobó
+  // queda como quien decidió). Lo crítico (borrar, dinero, credenciales, permisos…) o lo bloqueado sigue esperando a una persona.
+  if (ok && viaConnectors && made.changes.length && opts.vault && !proposeOnly) {
+    made.planApplied = await applyPlanChanges(db, opts.vault, made.changes.filter((c) => !ruled.handled.has(c)), viaConnectors);
+  }
+  // Cambios hechos en esta vuelta (por una regla, por la autonomía o con el plan): el agente sigue con sus resultados
+  // (cada cambio deja su resultado en la conversación). Con tope de vueltas seguidas sin que intervenga una persona.
+  const appliedNow = ruled.allowed + (made.autoApplied ?? 0) + (made.planApplied ?? 0);
+  if (ok && appliedNow > 0 && !waiting && !openKids && !proposeOnly && !made.autoApproved && !pendingChangesOf(db, ticketId) && continuationsLeft(db, ticketId) > 0) {
+    made.continueWithResults = true;
+    db.prepare("UPDATE tickets SET status = 'todo', updated_at = ? WHERE id = ? AND status <> 'done'").run(Date.now(), ticketId);
   }
   logEvent(db, {
     actor, type: ok ? 'run_succeeded' : 'run_failed', entity_type: 'ticket', entity_id: ticketId, project_id: projectId,
@@ -1242,6 +1284,10 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
     approval_requested: made.approval,
     auto_approved: !!made.autoApproved && !made.actBlocked,
     act_blocked: !!made.actBlocked,
+    // Hizo cambios con conectores y sigue con sus resultados (la cola lo vuelve a lanzar).
+    continue_with_results: !!made.continueWithResults,
+    shell_needed: !!made.shellNeeded,
+    plan_applied: made.planApplied ?? 0,
     // Tickets que esperaban esta respuesta y ya pueden continuar (la cola los vuelve a lanzar).
     resumed: [...(resolved?.resumedIds ?? []), ...(bounced && !waiting ? [ticketId] : []), ...flowNext],
     bounced: made.bounced?.length ?? 0,
@@ -1266,13 +1312,65 @@ export async function canAct(runtime) {
   }
 }
 
-/** Un plan aprobado que no se puede ejecutar aquí: con resultado, a revisión; sin él, bloqueada. Con una nota. */
+/**
+ * ¿Necesita el texto (un plan o una respuesta) ejecutar órdenes en la consola de una máquina? Lo dice el agente con un
+ * bloque ```shell_local, o se ve porque el plan trae órdenes en un bloque de código de consola (bash, powershell, cmd…).
+ */
+const SHELL_FENCE = /```(?:shell_local|bash|sh|zsh|shell|console|powershell|pwsh|ps1|ps|cmd|bat|batch)[ \t]*\r?\n/i;
+export const needsLocalShell = (text) => SHELL_FENCE.test(String(text ?? ''));
+
+/** Cuándo habló por última vez una persona en la tarea (o se creó): desde ahí se cuentan las vueltas automáticas. */
+function lastHumanAt(db, ticketId) {
+  const t = db.prepare('SELECT created_at FROM tickets WHERE id = ?').get(ticketId);
+  // Una persona: «humano» o el nombre de una cuenta. No cuentan los agentes, Teamit, las reglas ni la autonomía.
+  const c = db.prepare("SELECT MAX(created_at) AS at FROM ticket_comments WHERE ticket_id = ? AND (author = 'humano' OR author IN (SELECT username FROM users))").get(ticketId);
+  return Math.max(Number(t?.created_at ?? 0), Number(c?.at ?? 0));
+}
+
+/**
+ * Una nota de Teamit en la conversación de una tarea, pero solo una vez: si ya está dicha desde la última vez que habló una
+ * persona, no se repite (así un plan que aquí no se puede ejecutar no llena la tarea de fallos iguales). Devuelve si la puso.
+ */
+export function sayOnce(db, ticketId, body, at = Date.now(), author = 'Teamit') {
+  const since = lastHumanAt(db, ticketId);
+  if (db.prepare('SELECT 1 AS x FROM ticket_comments WHERE ticket_id = ? AND body = ? AND created_at >= ?').get(ticketId, body, since)) return false;
+  db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticketId, author, body, at);
+  return true;
+}
+
+/** Vueltas automáticas seguidas («sigue con los resultados») que aún se permiten sin que intervenga una persona. */
+export const MAX_CONTINUATIONS = 4;
+export function continuationsLeft(db, ticketId) {
+  const n = Number(db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE ticket_id = ? AND enqueued_by = 'resultados' AND enqueued_at >= ?").get(ticketId, lastHumanAt(db, ticketId)).n);
+  return Math.max(0, MAX_CONTINUATIONS - n);
+}
+const pendingChangesOf = (db, ticketId) => !!db.prepare("SELECT 1 AS x FROM connector_actions WHERE source_type = 'ticket' AND source_id = ? AND status = 'proposed'").get(ticketId);
+
+/**
+ * Los cambios de una ejecución que sigue un plan aprobado sin consola local: se hacen como aprobados con el plan los que no son
+ * críticos ni están bloqueados por quien administra (y que ninguna regla prohíbe). Devuelve cuántos se hicieron.
+ */
+async function applyPlanChanges(db, vault, ids, approval) {
+  const who = String(approval.decided_by ?? 'una persona').replace(/^user:/, '');
+  const user = { id: `plan-${approval.id}`, username: `${who} (plan aprobado)`, role: 'admin' };
+  let n = 0;
+  for (const id of ids) {
+    const a = db.prepare("SELECT * FROM connector_actions WHERE id = ? AND status = 'proposed'").get(id);
+    if (!a) continue;
+    const req = changeRequest(db, a);
+    if (req.blocked || req.critical.length || decidePermission(db, req).decision === 'deny') continue;
+    try { await applyChange(db, vault, id, user, AUTONOMY_ACCESS); n += 1; } catch { /* queda propuesto: lo verá una persona */ }
+  }
+  return n;
+}
+
+/** Un plan aprobado que no se puede ejecutar aquí: con resultado, a revisión; sin él, bloqueada. Con una nota (una sola vez). */
 function actBlocked(db, ticket, agent) {
   if (!['todo', 'in_progress'].includes(ticket.status)) return;
   const done = db.prepare("SELECT 1 AS x FROM runs WHERE ticket_id = ? AND status = 'succeeded'").get(ticket.id);
   const now = Date.now();
   db.prepare('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?').run(done ? 'review' : 'blocked', now, ticket.id);
-  db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticket.id, agent.id, getPrompt(db, 'tickets.accion_sin_aislamiento'), now);
+  sayOnce(db, ticket.id, getPrompt(db, 'tickets.accion_sin_aislamiento'), now, agent.id);
   logEvent(db, { actor: 'system', type: 'act_unavailable', entity_type: 'ticket', entity_id: ticket.id, project_id: ticket.project_id, detail: { status: done ? 'review' : 'blocked' } });
   try { rollupParents(db, ticket.id, { canAct: false }); } catch { /* el padre se pondrá al día en otra vuelta */ }
 }

@@ -164,20 +164,27 @@ test('aprobada sola: la tarea se encola y se ejecuta (plan → aprobación → a
   assert.equal(db.prepare("SELECT status FROM approvals WHERE ticket_id = ?").get(t).status, 'consumed');
 });
 
-test('aprobada sola sin aislamiento: queda en revisión con su resultado, sin reintentos ni «Por hacer» eterno', async () => {
+test('sin aislamiento: no se pide un plan para una fase «acción» que aquí no puede correr; queda en revisión, sin reintentos', async () => {
   db.prepare("UPDATE projects SET allow_actions = 1, autonomy = 'autonomo' WHERE id = 'general'").run();
   const t = ticket({ title: 'Recopilar inventario AD', assignee: 'sysadmin' });
   script = async () => 'Inventario listo. PLAN DE ACCIONES: 1. nada.';
   const strict = Object.assign(async (...a) => runtime(...a), { preflight: async ({ permissionMode }) => { if (permissionMode !== 'plan') throw new Error('Las acciones aprobadas solo se ejecutan aisladas'); } });
   const r = await runTicket(db, strict, t);
   assert.equal(r.auto_approved, false, 'la cola no la relanza');
-  assert.equal(r.act_blocked, true);
+  assert.equal(r.approval_requested, null, 'no hay fase «acción» que aprobar');
   assert.equal(get(t).status, 'review');
-  assert.match(comments(t).join('\n'), /no puede ejecutar acciones sin aislamiento/);
-  // y si alguien la relanza con el plan aprobado, tampoco vuelve a «Por hacer»
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM approvals WHERE ticket_id = ?').get(t).n, 0);
+  assert.doesNotMatch(comments(t).join('\n'), /no puede ejecutar acciones sin aislamiento/);
+  // Si de verdad necesita la consola de una máquina, se explica UNA vez con alternativas (aunque se relance).
+  script = async () => 'Hay que reiniciar el servicio.\n\n```shell_local\n[{"motivo":"reiniciar el servicio","ordenes":"Restart-Service spooler"}]\n```';
   db.prepare("UPDATE tickets SET status = 'todo' WHERE id = ?").run(t);
-  await assert.rejects(runTicket(db, strict, t), /aisladas/);
+  const r2 = await runTicket(db, strict, t);
+  assert.equal(r2.shell_needed, true);
+  db.prepare("UPDATE tickets SET status = 'todo' WHERE id = ?").run(t);
+  await runTicket(db, strict, t);
   assert.equal(get(t).status, 'review');
+  assert.equal(comments(t).filter((c) => /laboratorio/.test(c)).length, 1, 'una sola explicación, con alternativas');
+  assert.ok(!comments(t).some((c) => /```shell_local/.test(c)), 'el bloque no se enseña tal cual');
 });
 
 test('esperando consultas no se aprueba un plan a medias; al llegar la respuesta, la cola relanza a quien preguntó', async () => {

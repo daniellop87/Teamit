@@ -886,6 +886,7 @@ export function createApp({
       if (id && sub === 'run' && req.method === 'POST') {
         const result = await runTicket(db, runtime, id, { fetch: fetchImpl, vault, vms });
         if (result.auto_approved) { try { jobs.enqueue(id, 'autonomia'); } catch { /* queda en «Por hacer» */ } }
+        if (result.continue_with_results) { try { jobs.enqueue(id, 'resultados'); } catch { /* queda en «Por hacer» */ } }
         return send(res, 200, { ...result, ticket: ticketWithDetail(id) });
       }
     }

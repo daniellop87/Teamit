@@ -77,12 +77,14 @@ export function createWorker(db, runtime, { concurrency = Number(process.env.TEA
       let error = null;
       let runId = null;
       let followUp = false;
+      let more = false; // hizo cambios con conectores: sigue con sus resultados
       let resumed = []; // tickets que esperaban la respuesta de este (una consulta) y ya pueden continuar
       try {
         const redirectFrom = getJob(job.id)?.redirect_from ?? null; // se lee al empezar: puede haberse añadido o quitado en la cola
         const r = await runTicket(db, runtime, job.ticket_id, { fetch: fetchImpl, vault, vms, redirectFrom });
         runId = r.runId;
         if (r.auto_approved) followUp = true;
+        if (r.continue_with_results) more = true;
         resumed = Array.isArray(r.resumed) ? r.resumed : [];
       } catch (err) {
         status = 'failed';
@@ -95,6 +97,8 @@ export function createWorker(db, runtime, { concurrency = Number(process.env.TEA
       emit(`job_${status}`, job);
       // Plan aprobado solo por la autonomía del proyecto: ahora actúa.
       if (followUp && status === 'done') { try { enqueue(job.ticket_id, 'autonomia'); } catch { /* queda en «Por hacer» */ } }
+      // Cambios hechos (por una regla, la autonomía o un plan aprobado): el agente sigue con lo que devolvieron.
+      if (more && status === 'done') { try { enqueue(job.ticket_id, 'resultados'); } catch { /* queda en «Por hacer» */ } }
       // Quien preguntó ya tiene su respuesta: sigue enseguida, sin esperar al latido.
       for (const id of resumed) { try { enqueue(id, 'consulta'); } catch { /* queda en «Por hacer» */ } }
       pump();

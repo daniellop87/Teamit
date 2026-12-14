@@ -348,6 +348,21 @@ def('agentes.consulta.escalado', 'Agentes de tickets', 'Consulta frenada: aviso 
 def('tickets.accion_sin_aislamiento', 'Agentes de tickets', 'Plan aprobado sin aislamiento: queda en revisión',
   'Comentario en el ticket cuando el plan está aprobado pero este equipo no puede ejecutar acciones (no hay aislamiento con Docker/Podman). El resultado ya está en el ticket y queda para revisar en vez de reintentarse sin parar.',
   'El plan está aprobado, pero este equipo no puede ejecutar acciones sin aislamiento (Docker o Podman). El resultado del estudio ya está en el ticket: lo dejo para revisar. Si hace falta ejecutar las acciones, activa el aislamiento y vuelve a lanzarlo.');
+def('tickets.modo_conectores', 'Agentes de tickets', 'Sin consola local: el trabajo se hace con los conectores',
+  'Proyectos que pueden actuar, en un equipo donde los agentes no pueden ejecutar órdenes (Windows, sin aislamiento): lo que toca sistemas se hace con los conectores y lo que necesita una consola se dice con un bloque ```shell_local.',
+  L('ACTUAR AQUI: en este equipo no se ejecutan ordenes en la consola (no hay aislamiento). Lo que haya que hacer en un sistema se hace con los conectores:',
+    '- Las consultas, hazlas directamente.',
+    '- Los cambios, proponlos en el bloque ```cambios: se hacen segun los permisos del proyecto (reglas recordadas, autonomia o la aprobacion de una persona) y su resultado vuelve a esta conversacion para que sigas.',
+    'Si algo SOLO se puede hacer ejecutando ordenes en una maquina, no lo intentes: explicalo y anade al final un bloque ```shell_local con [{"motivo":"por que hace falta","ordenes":"lo que habria que ejecutar"}]. Si hay un conector o una maquina del laboratorio que sirva, proponlo como alternativa.'),
+  { locked: 'aprobacion' });
+def('tickets.plan_por_conectores', 'Agentes de tickets', 'Plan aprobado que se hace con los conectores',
+  'Cuando una persona aprobó un plan y este equipo no puede ejecutar órdenes locales: el plan se sigue con los conectores en vez de quedarse atascado.',
+  L('En este equipo no se ejecutan ordenes en la consola, asi que el plan se hace con los conectores: consulta directamente y pon los cambios del plan en el bloque ```cambios (se hacen como aprobados con el plan, salvo lo critico, que vuelve a preguntar). Haz SOLO lo aprobado, en ese orden.',
+    'Si algun paso necesita ejecutar ordenes en una maquina, no lo intentes: dilo con un bloque ```shell_local [{"motivo":"...","ordenes":"..."}] y sigue con el resto. Al terminar, informa de lo que se hizo y verifica el resultado.'),
+  { locked: 'aprobacion' });
+def('tickets.shell_local', 'Agentes de tickets', 'Necesita la consola de una máquina: alternativas',
+  'Nota (una sola vez) en una tarea que necesita ejecutar órdenes en una máquina cuando este equipo no puede (Windows, sin aislamiento).',
+  'Esto necesita ejecutar órdenes en una máquina y aquí no se puede: Teamit corre en Windows sin aislamiento, así que los agentes no usan la consola de este PC. Alternativas: hacerlo con un conector que lo cubra, en una máquina del laboratorio del proyecto (Proyecto › Laboratorio), o que una persona ejecute las órdenes del plan. Lo dejo para revisar.');
 def('agentes.reconocimientos', 'Agentes de tickets', 'Lo que valoran de su trabajo y los ajustes que le piden',
   'Lo que las personas han reconocido de este agente («Dar las gracias», «Esto me gusta, sigue así») y los ajustes que le han pedido («Ajustar») desde Proyecto o su ficha en Equipo. Solo aparece si le han dicho algo. {{persona}} es quién lo dijo; {{gusta}} y {{ajustes}} son las listas (lo más reciente primero).',
   L('Lo que {{persona}} valora de tu trabajo (sigue haciéndolo así):',
