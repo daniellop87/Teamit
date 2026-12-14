@@ -3,9 +3,9 @@
 // que el servidor deja en <data>/mcp/preparar-equipo.token; lo lee, lo manda en la cabecera y borra el fichero. El código
 // nunca se imprime. Con Teamit parado, lo hace directamente sobre la base.
 import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { readSettingsFile } from './appmode.js';
-import { PREP_HEADER } from './api_equipo.js';
+import { PREP_HEADER, prepTokenFile } from './api_equipo.js';
 import { formatReport, prepareTeam } from './preparar_equipo.js';
 
 /** Dónde están los datos: TEAMIT_DB; si no, data/teamit.db; y en Windows, la carpeta de Teamit instalado. */
@@ -40,9 +40,19 @@ export async function runPrepareCli({ args = [], env = process.env, fetchImpl = 
     const mint = await fetchImpl(`${base}/api/equipo/preparar/codigo`, { method: 'POST' });
     const m = await mint.json().catch(() => ({}));
     if (!mint.ok) return { code: 1, via: 'servidor', text: `Teamit no ha dado el código: ${m.error ?? mint.status}` };
+    // El fichero se busca primero en la carpeta de datos que encuentra la propia orden (no depende de la carpeta actual) y,
+    // si no está ahí, en la ruta que da el servidor (las versiones antiguas la daban relativa a SU carpeta actual).
+    const own = resolve(prepTokenFile(dataDir));
+    const given = typeof m.file === 'string' && m.file ? [isAbsolute(m.file) ? m.file : resolve(m.file)] : [];
+    const candidates = [...new Set([own, ...given])];
     let token = '';
-    try { token = readFileSync(m.file, 'utf8').trim(); } catch (e) {
-      return { code: 1, via: 'servidor', text: `No se puede leer el código (${m.file}): ejecuta esta orden con el mismo usuario de Windows que Teamit. ${e.code ?? ''}`.trim() };
+    let file = '';
+    let lastErr = null;
+    for (const f of candidates) {
+      try { token = readFileSync(f, 'utf8').trim(); file = f; break; } catch (e) { lastErr = e; }
+    }
+    if (!file) {
+      return { code: 1, via: 'servidor', text: `No se puede leer el código (${candidates.join(' ni ')}): ejecuta esta orden con el mismo usuario de Windows que Teamit, o di dónde está la base con TEAMIT_DB. ${lastErr?.code ?? ''}`.trim() };
     }
     try {
       const r = await fetchImpl(`${base}/api/equipo/preparar`, {
@@ -53,7 +63,7 @@ export async function runPrepareCli({ args = [], env = process.env, fetchImpl = 
       return { code: 0, via: 'servidor', text: formatReport(report), report };
     } finally {
       token = '';
-      try { rmSync(m.file, { force: true }); } catch { /* el servidor ya lo borró */ }
+      try { rmSync(file, { force: true }); } catch { /* el servidor ya lo borró */ }
     }
   }
 
