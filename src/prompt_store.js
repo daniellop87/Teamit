@@ -7,6 +7,7 @@
 // MCP («Claude (MCP)», en nombre del administrador dueño del código).
 import { randomUUID } from 'node:crypto';
 import { logEvent } from './events.js';
+import { LEGACY_DEFAULTS } from './prompt_legacy.js';
 import { AREAS, PROMPTS, PromptError, activeText, promptEntry, validatePromptText, varsIn } from './prompts.js';
 
 export const MCP_AUTHOR = 'Claude (MCP)';
@@ -150,4 +151,22 @@ export function renderPrompt(db, id, { text = null, vars = {} } = {}) {
   const values = sampleVars(e, vars);
   const rendered = base.replace(/\{\{(\w+)\}\}/g, (m, k) => (Object.hasOwn(values, k) ? values[k] : m));
   return { id, rendered, vars: values, unknown: varsIn(base).filter((v) => !e.vars.includes(v)), problems, chars: rendered.length };
+}
+
+/**
+ * Al arrancar: las versiones guardadas y activas que son EXACTAMENTE un texto de fábrica anterior (nadie las editó) dejan
+ * de estar activas, para que rija el texto de fábrica nuevo. Lo que una persona cambió de verdad se respeta. Devuelve los
+ * prompt_id que se han puesto al día.
+ */
+export function refreshStaleDefaults(db, legacy = LEGACY_DEFAULTS, { now = Date.now() } = {}) {
+  const done = [];
+  for (const [id, olds] of Object.entries(legacy)) {
+    let row;
+    try { row = db.prepare('SELECT id, text FROM prompt_versions WHERE prompt_id = ? AND active = 1 AND draft = 0 ORDER BY created_at DESC LIMIT 1').get(id); } catch { return done; }
+    if (!row || !olds.some((t) => t.trim() === String(row.text ?? '').trim())) continue;
+    db.prepare('UPDATE prompt_versions SET active = 0 WHERE id = ?').run(row.id);
+    logEvent(db, { actor: 'system', type: 'cerebro_default_refreshed', entity_type: 'prompt', entity_id: id, detail: { version: row.id, at: now } });
+    done.push(id);
+  }
+  return done;
 }
