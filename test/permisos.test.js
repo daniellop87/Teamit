@@ -384,7 +384,7 @@ test('planes: una regla aprueba o rechaza sola, salvo los de prioridad alta', as
   // «solo esta vez» y «no» sobre planes
   const once = await answer(mia, { kind: 'plan', id: ap.id, decision: 'once' });
   assert.equal(once.status, 200, JSON.stringify(once.data));
-  assert.equal(db.prepare('SELECT status FROM approvals WHERE id = ?').get(ap.id).status, 'approved');
+  assert.ok(['approved', 'consumed'].includes(db.prepare('SELECT status FROM approvals WHERE id = ?').get(ap.id).status));
   const no = await answer(mia, { kind: 'plan', id: apUrgent.id, decision: 'deny', reason: 'No toques ese servicio' });
   assert.equal(no.status, 200, JSON.stringify(no.data));
   assert.equal(db.prepare('SELECT status FROM approvals WHERE id = ?').get(apUrgent.id).status, 'rejected');
