@@ -28,7 +28,7 @@ import { FeedbackError, agentFeedback, deleteFeedback, giveFeedback, updateFeedb
  *   POST   /api/work/:id/needs/:need/fix       arreglar lo que le falta (activar un conector, dejar las consultas del hub como consulta).
  * Un miembro solo llega a los encargos de sus proyectos (lo demás responde 404, como el resto de Teamit).
  */
-export async function workApi({ db, req, res, url, user, parts, h, access, runtime = null }) {
+export async function workApi({ db, req, res, url, user, parts, h, access, runtime = null, vault = null }) {
   const [resource, id, sub, sub2] = parts;
   if (resource !== 'work' && resource !== 'feedback') return false;
   const m = req.method;
@@ -38,7 +38,7 @@ export async function workApi({ db, req, res, url, user, parts, h, access, runti
     const work = db.prepare('SELECT * FROM work_projects WHERE id = ?').get(id);
     if (!work || !access.can(work.project_id)) throw new WorkError('Proyecto no encontrado', 404);
     const act = () => { if (!canAct(user, work)) throw new WorkError('Solo quien pidió el proyecto o un administrador lo cambia', 403); };
-    const ctx = { db, runtime, worker: h.jobs };
+    const ctx = { db, runtime, worker: h.jobs, vault };
     const [, , , , sub3] = parts;
     if (sub === 'links' && m === 'GET') {
       const links = workLinks(db, id, { channelLabel: Object.fromEntries(Object.entries(CHANNEL_INFO).map(([k, v]) => [k, v.label])) });

@@ -10,7 +10,7 @@ import { runTicket } from '../src/runner.js';
 import { createWork, extractNotes, importanceOf, ingestRun, workDetail } from '../src/work.js';
 import { summaryState, boardColumn, workCockpit, workPromptLines } from '../src/work_cockpit.js';
 import { restrictMcpToWork, restrictProposableToWork, setWorkConnectors, workConnectorsView, workConnectorIds } from '../src/work_connectors.js';
-import { chatTeam, parseMentions, routeMessage, MAX_RESPONDERS, settled } from '../src/work_chat.js';
+import { chatTeam, parseMentions, routeMessage, MAX_RESPONDERS, MAX_REPLIES, settled } from '../src/work_chat.js';
 import { linksFromRuns, linksText, syncLinks, workLinks } from '../src/work_links.js';
 import { AuthExpiredError, resetRuntimeAuth } from '../src/claude_auth.js';
 import { applyDefaults, setMcpEnabled, setWebLinks, syncNative, toolsOf } from '../src/mcp/registry.js';
@@ -521,7 +521,7 @@ test('conversación: menciones y reparto (sin modelo)', () => {
   assert.deepEqual(none.responders, ['it-manager'], 'si nadie encaja, contesta el coordinador');
 });
 
-test('conversación: sin mención, el equipo contesta (hasta 3, los más relevantes) con la fuente; cada uno cita su tarea', async () => {
+test('conversación: sin mención contesta el que mejor encaja (como mucho 2) con la fuente; cada uno cita su tarea', async () => {
   const w = chatWork();
   spy.prompts.length = 0;
   spy.chat = (id) => `Esto es lo que sé yo (${id}).\nFUENTE: Recopilar inventario de Directorio Activo de AGORA`;
@@ -542,15 +542,18 @@ test('conversación: sin mención, el equipo contesta (hasta 3, los más relevan
   assert.match(p, /Proyecto: Agora · conversación/);
   assert.match(p, /Evaluar Entra ID/);
   assert.match(p, /<mensaje>/);
-  assert.match(p, /no uses herramientas|No uses herramientas/);
+  // Hace lo que se le pide (con sus herramientas o quedándose la tarea) y escribe en un español natural.
+  assert.match(p, /HAZLO ahora/);
+  assert.match(p, /español natural/);
+  assert.doesNotMatch(p, /No uses herramientas/);
 });
 
-test('conversación: @agente contesta ese agente; los demás solo complementan si tienen algo concreto, dentro del tope', async () => {
+test('conversación: @agente contesta SOLO ese agente; nadie complementa', async () => {
   const w = chatWork();
   spy.chat = (id) => (id === 'm365' ? 'Tenemos E3 para todos.\nFUENTE: Evaluar Entra ID y requisitos de MFA' : id === 'sysadmin' ? 'NADA' : 'Complemento de ' + id);
   const r = await chat(w, '@m365 ¿qué licencias hay para el MFA de Entra ID?');
   assert.equal(r.data.route.responders.join(), 'm365');
-  assert.ok(r.data.route.complements.length <= MAX_RESPONDERS - 1);
+  assert.deepEqual(r.data.route.complements, [], 'con @ nadie más complementa');
   const agents = msgs(w).filter((m) => m.author_kind === 'agent');
   assert.equal(agents[0].author, 'm365');
   assert.equal(JSON.parse(agents[0].meta).mode, 'responder');
@@ -562,30 +565,30 @@ test('conversación: @agente contesta ese agente; los demás solo complementan s
   const a2 = msgs(w2).filter((m) => m.author_kind === 'agent');
   assert.ok(a2.some((m) => m.author === 'seguridad'));
   assert.ok(a2.every((m) => !/^NADA/.test(m.body)));
-  // @equipo: todos lo oyen, contestan como mucho 3.
+  // @equipo: todos lo oyen, contestan como mucho MAX_REPLIES.
   const w3 = chatWork();
   spy.chat = (id) => `Hola desde ${id}`;
   const r3 = await chat(w3, '@equipo ¿cómo vais?');
-  assert.ok(r3.data.replies.length <= MAX_RESPONDERS && r3.data.replies.length >= 1);
+  assert.ok(r3.data.replies.length <= MAX_REPLIES && r3.data.replies.length >= 1);
 });
 
-test('conversación: los agentes no hablan entre sí (sus menciones no llaman a nadie) y no se crean consultas', async () => {
+test('conversación: un relevo (@nombre) llama a ese compañero una vez; no hay cadenas, ni consultas, ni tickets sueltos', async () => {
   const w = chatWork();
   const before = db.prepare("SELECT COUNT(*) AS n FROM messages").get().n;
   const tickets = db.prepare('SELECT COUNT(*) AS n FROM tickets').get().n;
   spy.chat = (id) => `@m365 @seguridad @sysadmin confirmad esto, por favor (${id})\n\`\`\`mensaje\n[{"to":"m365","body":"hola","kind":"consulta","wait":true}]\n\`\`\``;
   const r = await chat(w, '@sysadmin ¿qué tal el inventario de Directorio Activo?');
   const agent = msgs(w).filter((m) => m.author_kind === 'agent');
-  assert.ok(agent.length <= MAX_RESPONDERS, 'una respuesta no provoca otras');
+  assert.ok(agent.length <= MAX_REPLIES, 'un relevo como mucho, sin cadenas');
   assert.equal(r.data.route.responders.join(), 'sysadmin');
   assert.ok(agent.every((m) => !m.body.includes('```')), 'los bloques del protocolo se quitan');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM messages').get().n, before, 'ninguna consulta entre agentes');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM tickets').get().n, tickets, 'ni tickets nuevos');
-  // El tope es por mensaje de la persona: tres mensajes, como mucho tres respuestas cada uno.
+  // El tope es por mensaje de la persona: como mucho MAX_REPLIES respuestas cada uno.
   await chat(w, '@equipo uno'); await chat(w, '@equipo dos');
   const byThread = {};
   for (const m of msgs(w).filter((x) => x.author_kind === 'agent')) byThread[m.reply_to] = (byThread[m.reply_to] ?? 0) + 1;
-  assert.ok(Object.values(byThread).every((n) => n <= MAX_RESPONDERS));
+  assert.ok(Object.values(byThread).every((n) => n <= MAX_REPLIES));
 });
 
 test('conversación: responde al hilo; un mensaje que aporta lo que faltaba se guarda también como aporte y llega a los agentes', async () => {
