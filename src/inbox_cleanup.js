@@ -28,7 +28,7 @@ const openItems = (db, user) => db.prepare(`SELECT i.*, w.name AS watch_name, w.
  * Revisa y limpia. Devuelve { dry, closed: [{ kind, id, title, reason }], rescoped: [{ id, title, owner }], remaining: [{ … }] }.
  * Con dry = true no cambia nada (para enseñarlo antes).
  */
-export function cleanupInbox(db, user, { dry = false, now = Date.now(), by = 'limpieza', admin = user.role === 'admin' } = {}) {
+export function cleanupInbox(db, user, { dry = false, now = Date.now(), by = 'limpieza', admin = user.role === 'admin', manager = false } = {}) {
   const closed = [];
   const rescoped = [];
   const items = openItems(db, user);
@@ -91,9 +91,12 @@ export function cleanupInbox(db, user, { dry = false, now = Date.now(), by = 'li
     .sort((a, b) => (SEV[a.severity] ?? 1) - (SEV[b.severity] ?? 1) || String(a.due ?? '9999').localeCompare(String(b.due ?? '9999')));
   // 5. «El Manager digiere»: lo que queda sin pensar, el Manager lo piensa (qué haría con cada uno). En «Modo aprendizaje» no
   //    ejecuta nada: todo pasa al «Parte del día» como propuesta. Con dry, solo cuenta qué haría.
-  let manager = null;
-  try { manager = dry ? retriagePlan(db, user, { now }) : { ...retriageApply(db, user, { now }), training: true }; } catch (err) { manager = { error: err.message }; }
-  return { dry, closed, rescoped, remaining, selves, manager };
+  //    Solo desde «Revisar y limpiar» (manager: true), nunca en la limpieza al actualizar: primero se ve qué haría.
+  let plan = null;
+  if (manager) {
+    try { plan = dry ? retriagePlan(db, user, { now }) : retriageApply(db, user, { now }); } catch (err) { plan = { error: err.message }; }
+  }
+  return { dry, closed, rescoped, remaining, selves, manager: plan };
 }
 
 /** Una vez al actualizar: la limpieza para cada persona con vigilancias (se apunta en app_settings para no repetirla). */

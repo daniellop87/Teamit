@@ -286,7 +286,10 @@ export function listLog(db, user, { kind = null, limit = 200 } = {}) {
     .all(uid, kind, kind, Math.min(Math.max(Number(limit) || 200, 1), 500)).map((l) => {
       const ids = json(l.ticket_ids, []);
       const tickets = ids.map((t) => db.prepare('SELECT id, title, status, assignee_id FROM tickets WHERE id = ?').get(t)).filter(Boolean);
-      return { ...l, ticket_ids: ids, tickets, kind_label: LOG_KINDS[l.kind] ?? l.kind, undo: !!l.undo && !l.undone_at, good: !!l.good };
+      // Un encargo que el agente ya ha empezado no se deshace desde aquí (se cancela desde el Tablero).
+      const started = ids.some((t) => db.prepare('SELECT 1 AS x FROM runs WHERE ticket_id = ?').get(t) || db.prepare("SELECT 1 AS x FROM jobs WHERE ticket_id = ? AND status = 'running'").get(t));
+      return { ...l, ticket_ids: ids, tickets, kind_label: LOG_KINDS[l.kind] ?? l.kind, undo: !!l.undo && !l.undone_at && !started, started: !!started, good: !!l.good,
+        can_good: ['delegated', 'handled', 'informed', 'gestion'].includes(l.kind) && !l.undone_at };
     });
 }
 
@@ -654,7 +657,8 @@ export function briefing(db, user, { now = Date.now(), force = false } = {}) {
   const row = dueBriefing(db, user, now) ?? (force ? db.prepare('SELECT * FROM manager_briefings WHERE user_id = ? ORDER BY created_at DESC LIMIT 1').get(uidOf(db, user)) : null);
   if (!row && !force) return null;
   const s = managerSettings(db, user);
-  const proposals = openProposals(db, user, { now });
+  // Lo que ya te ha interrumpido como tarjeta no se repite en el parte.
+  const proposals = openProposals(db, user, { now }).filter((p) => !p.interrupt);
   const since = row?.since_at ?? now - DAY;
   const done = listLog(db, user, { limit: 100 }).filter((l) => l.created_at >= since && ['delegated', 'handled', 'informed', 'gestion'].includes(l.kind));
   const offers = listRules(db, user).filter((r) => r.state === 'offered');
@@ -709,8 +713,9 @@ export function retriageApply(db, user, { now = Date.now() } = {}) {
 }
 function retriagePlanAfter(db, user, n) {
   const counts = { total: n };
+  const training = managerSettings(db, user).training;
   for (const c of CLASSES) counts[c] = Number(db.prepare(`SELECT COUNT(*) AS n FROM watch_items i JOIN watches w ON w.id = i.watch_id WHERE w.created_by = ? AND i.status = 'new' AND i.triage = ?`).get(user.username, c).n);
-  return { counts };
+  return { counts, training };
 }
 
 /** Lo de serie y las etiquetas, para la pantalla. */

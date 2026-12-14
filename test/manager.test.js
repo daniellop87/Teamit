@@ -271,12 +271,14 @@ test('lo de antes: «Revisar y limpiar» enseña antes qué haría y, al aplicar
   aviso({ title: 'Excel bloqueado', decide: '¿Lo paso a Admin M365?', triage: false });
   aviso({ title: 'Daniel Díez: 11 tickets IMB urgentes', triage: false });
   aviso({ title: 'AGORA: Plan de red parado 1 año', decide: '¿Plan de red es aún necesario?', owner: 'Daniel López', triage: false });
-  const plan = cleanupInbox(db, user, { dry: true });
+  const plan = cleanupInbox(db, user, { dry: true, manager: true });
   assert.equal(plan.manager.counts.total, 3);
   assert.equal(plan.manager.counts.delegate, 1);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM watch_items WHERE triage IS NOT NULL').get().n, 0);
   assert.ok(buildInbox(db, user, access, Date.now()).retriage);
-  cleanupInbox(db, user, {});
+  assert.equal(cleanupInbox(db, user, {}).manager, null, 'la limpieza al actualizar no repasa nada');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM watch_items WHERE triage IS NOT NULL').get().n, 0);
+  cleanupInbox(db, user, { manager: true });
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM watch_items WHERE triage IS NOT NULL').get().n, 3);
   assert.equal(tickets(), 0);
   const box = buildInbox(db, user, access, Date.now());

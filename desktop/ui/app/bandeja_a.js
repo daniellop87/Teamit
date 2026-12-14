@@ -382,6 +382,7 @@
         h('div', { class: 'ba-hd' }, h('h1', null, title), h('div', { class: 'ba-tools' },
           TM.bandejaEquipo ? TM.bandejaEquipo.levelButton(env.box(), { reload: () => env.reload(300) }) : null,
           ui.btn('Vigilancias', { ghost: true, icon: 'eye', onclick: () => env.openVigilancias(), title: 'Qué se vigila y cada cuánto' }),
+          ui.btn('IT Manager', { ghost: true, icon: 'spark', onclick: () => TM.go('manager'), title: 'Lo que haría, lo que ha hecho, qué vigila y lo que ha aprendido' }),
           ui.btn('Revisar y limpiar', { ghost: true, icon: 'check', onclick: () => cleanup(), title: 'Junta los repetidos, pasa al equipo lo que es de otra persona y cierra lo que ya no tiene sentido. Nunca aprueba nada.' }),
           check, focus)),
         h('div', { class: 'ba-sub' }, sub),
@@ -391,20 +392,27 @@
     async function cleanup() {
       let plan;
       try { plan = await TM.api('/api/inbox/cleanup?dry=1', { method: 'POST', body: {} }); } catch (e) { TM.toast(e.message, { kind: 'bad' }); return; }
-      const n = plan.closed.length + plan.rescoped.length;
+      const mg = plan.manager && plan.manager.counts ? plan.manager.counts : null;
+      const n = plan.closed.length + plan.rescoped.length + (mg ? mg.total : 0);
       if (!n) { TM.toast('Está limpia: no hay repetidos ni avisos de otras personas', { kind: 'ok' }); return; }
+      // Lo que el IT Manager haría con lo que queda sin repasar (no ejecuta nada: queda como propuesta en el parte).
+      const mgLine = mg && mg.total ? h('p', null, h('b', null, 'El IT Manager repasa ' + mg.total), ': ' + [
+        mg.decide && mg.decide + ' los decides tú', mg.delegate && mg.delegate + ' los encargaría a un agente', mg.batch && mg.batch + ' son cambios en Gestión',
+        mg.act && mg.act + ' los seguiría él', mg.inform && mg.inform + ' solo para que lo sepas'].filter(Boolean).join(', ') + '. ' +
+        (plan.manager.training ? 'No hace nada: quedan como propuestas en el parte del día.' : 'Lo que no escribe fuera lo hará y te lo contará.')) : null;
       const list = (rows, fmt) => h('ul', { class: 'ba-clean' }, rows.slice(0, 40).map((r) => h('li', null, fmt(r))));
       const body = h('div', null,
         plan.closed.length ? h('p', null, h('b', null, plan.closed.length + ' se cierran'), ' (repetidos u obsoletos):') : null,
         plan.closed.length ? list(plan.closed, (r) => r.title + ' — ' + r.reason) : null,
         plan.rescoped.length ? h('p', null, h('b', null, plan.rescoped.length + ' pasan al equipo'), ' (son de otra persona):') : null,
         plan.rescoped.length ? list(plan.rescoped, (r) => r.title + ' — de ' + r.owner) : null,
+        mgLine,
         h('p', null, 'Quedan ' + plan.remaining.length + ' tuyos. No se aprueba nada y lo cerrado se puede recuperar en «Retirados».'));
       const ok = await TM.modal({ title: 'Revisar y limpiar la Bandeja', wide: true, body, actions: [{ label: 'Cancelar', run: () => null }, { label: 'Limpiar', primary: true, run: () => true }] });
       if (!ok) return;
       try {
         const r = await TM.api('/api/inbox/cleanup', { method: 'POST', body: {} });
-        TM.toast('Hecho: ' + r.closed.length + ' cerrados y ' + r.rescoped.length + ' pasados al equipo', { kind: 'ok' });
+        TM.toast('Hecho: ' + r.closed.length + ' cerrados y ' + r.rescoped.length + ' pasados al equipo' + (r.manager && r.manager.counts ? ' · ' + r.manager.counts.total + ' repasados por el IT Manager' : ''), { kind: 'ok' });
         TM.emit('change'); env.reload(300);
       } catch (e) { TM.toast(e.message, { kind: 'bad' }); }
     }

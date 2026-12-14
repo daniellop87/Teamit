@@ -455,7 +455,7 @@ export async function inboxApi({ db, req, res, url = null, user, parts, h, acces
   // aprueba nada. ?dry=1 enseña lo que haría sin tocar nada.
   if (resource === 'inbox' && id === 'cleanup' && req.method === 'POST') {
     const dry = url?.searchParams?.get('dry') === '1';
-    h.send(res, 200, cleanupInbox(db, user, { dry, admin: !!access?.admin, by: 'Revisar y limpiar' }));
+    h.send(res, 200, cleanupInbox(db, user, { dry, admin: !!access?.admin, by: 'Revisar y limpiar', manager: true }));
     return true;
   }
   if (resource === 'questions' && id && sub === 'answer' && req.method === 'POST') {

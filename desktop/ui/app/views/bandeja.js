@@ -301,6 +301,8 @@ TM.view('bandeja', {
       watchItem, reload: (ms) => reload(ms), checkAll, checking: () => S.checking || !!((S.watch && S.watch.recheck) || {}).running,
       recheckOne, restore, snoozeMenu, snoozeTo: (i, until) => snooze(i, until), openWhy: (id) => openAviso(id), talk, extraFor,
       notes: () => [...(S.error ? [ui.notice(S.error, 'bad', { icon: 'plug', action: ui.btn('Reintentar', { small: true, onclick: () => reload() }) })] : []), ...banners(),
+        // El «Parte del día» del IT Manager: lo que haría con lo pendiente, en un solo bloque (app/manager.js).
+        ...(TM.manager ? TM.manager.parte(S.inbox, { reload: () => reload() }) : []),
         ...(TM.bandejaEquipo ? TM.bandejaEquipo.offer(S.inbox, { reload: () => reload() }) : [])],
       emptyAll, watchState, openVigilancias: () => setTab('vigilancias'),
     });
