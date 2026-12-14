@@ -202,7 +202,7 @@ TM.view('integraciones', {
           tile('Activas', String(on), on === 1 ? 'la usa el equipo' : 'las usa el equipo', 'on', on ? 'var(--ok)' : null),
           tile('Necesitan atención', String(attn), attn ? 'Pulsa para verlas' : 'Todo en orden', 'attn', attn ? 'var(--warn)' : null),
           tile('Herramientas en uso', used + ' / ' + tools, tools ? Math.round((used / tools) * 100) + '% del total' : 'Ninguna todavía')),
-        TM.equipoListo ? TM.equipoListo.card(() => reload()) : null, write, webCard, TM.infraFuentes ? TM.infraFuentes.card() : null);
+        TM.equipoListo ? TM.equipoListo.card(() => reload()) : null, write, webCard, TM.infraFuentes ? TM.infraFuentes.card({ onAddAudit: () => addAudit().catch((err) => TM.toast(err.message, { kind: 'bad' })) }) : null);
     }
     function paintFilter() {
       parts.filter.replaceChildren(ui.chips([{ id: 'all', label: 'Todas' }, { id: 'on', label: 'Activas' }, { id: 'attn', label: 'Requieren atención' }, { id: 'off', label: 'Inactivas' }],
@@ -263,7 +263,7 @@ TM.view('integraciones', {
         h('span', { class: 'mcp-ico' }, TM.initials(c.name)),
         h('div', { class: 'grow' },
           h('div', { class: 'row', style: 'gap:8px' }, h('b', { class: 'ellipsis' }, c.name), ui.badge(st.label, st.kind, { dot: true }),
-            c.native ? ui.badge('Cuenta de Claude', 'vio') : null, c.scope !== 'shared' ? ui.badge('Solo un proyecto') : null),
+            c.native ? ui.badge('Cuenta de Claude', 'vio') : null, c.remote ? ui.badge('Remota') : null, c.scope !== 'shared' ? ui.badge('Solo un proyecto') : null),
           h('div', { class: 'muted small ellipsis' }, c.native ? 'La usa Claude Code con tu cuenta' : c.description || c.slug),
           c.enabled ? h('div', { class: 'small ellipsis mcp-who ' + who.kind, title: who.text, style: 'margin-top:3px;color:' + (who.kind === 'none' ? 'var(--warn)' : who.kind === 'some' ? 'var(--tx2)' : 'var(--ok)') }, icon(who.kind === 'none' ? 'x' : 'users', 13), ' ', who.text) : null,
           next),
@@ -391,6 +391,58 @@ TM.view('integraciones', {
       if (v.id) openIntegration(v.id, 'details');
     }
 
+    // «Auditorías M365 (Bandit)»: ya preparada. Si está, se abren sus credenciales; si no, se da de alta con las tres.
+    const AUDIT_KEYS = ['MCP_BEARER', 'MCP_HEADER_CF_ACCESS_CLIENT_ID', 'MCP_HEADER_CF_ACCESS_CLIENT_SECRET'];
+    async function addAudit() {
+      const pr = await api('mcp/presets');
+      const pre = (pr.presets || []).find((x) => x.id === 'auditoria-m365');
+      if (!pre) throw new Error('Este servidor no conoce el panel de auditorías');
+      if (pre.connector_id) { openIntegration(pre.connector_id, 'secrets'); return; }
+      const label = (k) => (pre.needs.find((n) => n.env === k) || {}).label || k;
+      const v = await TM.form({ title: 'Auditorías M365 (Bandit)', ok: 'Conectar', wide: true,
+        sub: 'El panel de auditorías de Microsoft 365. Lo usará todo el equipo: las consultas, solas; lanzar una auditoría, con tu aprobación; lo que escribe en el tenant de un cliente, siempre con tu aprobación.',
+        fields: [
+          { name: 'MCP_BEARER', label: label('MCP_BEARER'), type: 'password', placeholder: 'bmcp_…' },
+          { name: 'MCP_HEADER_CF_ACCESS_CLIENT_ID', label: label('MCP_HEADER_CF_ACCESS_CLIENT_ID'), type: 'password' },
+          { name: 'MCP_HEADER_CF_ACCESS_CLIENT_SECRET', label: label('MCP_HEADER_CF_ACCESS_CLIENT_SECRET'), type: 'password',
+            hint: 'Se guardan cifradas en el almacén y Teamit nunca las muestra. Puedes dejarlas en blanco y pegarlas después en Credenciales. Dirección: ' + pre.url },
+        ],
+        submit: (b) => {
+          const values = {};
+          for (const k of AUDIT_KEYS) if (b[k]) { if (b[k].length < 6) throw new Error(label(k) + ': tiene que tener al menos 6 caracteres'); values[k] = b[k]; }
+          return api('mcp/presets/auditoria-m365', { method: 'POST', body: { values } });
+        } });
+      if (!v || !v.connector) return;
+      const d = v.discovery;
+      TM.toast(d && d.ok ? 'Auditorías M365 conectada: ' + plural(d.allow, 'consulta', 'consultas') + ' que usan solos y ' + plural(d.approve, 'herramienta', 'herramientas') + ' con tu aprobación'
+        : d && !d.ok ? 'Credenciales guardadas, pero no arranca: ' + d.error
+          : v.missing && v.missing.length ? 'Añadida. Falta ' + v.missing.map((m) => m.label).join(', ') + ': pégalas en Credenciales.' : 'Añadida.', { kind: d && !d.ok ? 'bad' : 'ok', ms: 9000 });
+      await reload();
+      openIntegration(v.connector.id, d && d.ok ? 'tools' : 'secrets');
+    }
+
+    // Una remota cualquiera: dirección https y los nombres de sus cabeceras; los valores se pegan después, cifrados.
+    async function remote() {
+      const v = await TM.form({ title: 'Añadir una integración remota', sub: 'Un servidor MCP por HTTP (Streamable HTTP). Teamit lo abre con su propio puente: no hay que instalar nada.', ok: 'Añadir', wide: true, fields: [
+        { name: 'name', label: 'Nombre', required: true, placeholder: 'Panel de…' },
+        { name: 'url', label: 'Dirección', required: true, placeholder: 'https://servidor.ejemplo/mcp', hint: 'Solo https.' },
+        { name: 'headers', label: 'Cabeceras que pide', type: 'textarea', rows: 3, placeholder: 'Authorization: Bearer\nCF-Access-Client-Id\nCF-Access-Client-Secret', hint: 'Una por línea, solo el nombre. Sus valores se pegan después en Credenciales y se guardan cifrados.' },
+        { name: 'scope', label: 'Disponible en', type: 'select', options: [['shared', 'Todos los proyectos'], ...(p ? [['project', 'Solo ' + p.name]] : [])], value: 'shared' },
+      ], submit: (b) => {
+        const headers = b.headers.split('\n').map((x) => x.trim()).filter(Boolean).map((line) => {
+          const m = /^([^:\s]+)\s*(?::\s*(.*))?$/.exec(line);
+          if (!m) throw new Error('Cabecera no válida: ' + line);
+          if (m[2] && !/^bearer$/i.test(m[2].trim())) throw new Error('Escribe solo el nombre de la cabecera (' + m[1] + '): su valor va en Credenciales');
+          return { name: m[1], bearer: /^authorization$/i.test(m[1]) };
+        });
+        return api('mcp/remote', { method: 'POST', body: { name: b.name, url: b.url, headers, scope: b.scope, ...(b.scope === 'project' ? { project_id: p.id } : {}) } });
+      } });
+      if (!v || !v.id) return;
+      TM.toast(v.name + ' añadida. ' + (v.needs.length ? 'Pega sus credenciales y lista sus herramientas.' : 'Lista sus herramientas para revisarla.'), { kind: 'ok' });
+      await reload();
+      openIntegration(v.id, v.needs.length ? 'secrets' : 'details');
+    }
+
     /* ---------- panel de una integración ---------- */
     function openIntegration(id, tab) {
       const c = find(id);
@@ -489,6 +541,8 @@ TM.view('integraciones', {
         ? [looksRead(t) ? ui.badge('parece consulta', 'ok') : ui.badge('se trata como cambio')]
         : [t.read_only ? ui.badge('solo lectura', 'ok') : ui.badge('puede cambiar cosas', 'warn')];
       if (t.destructive) tags.push(ui.badge('destructiva', 'bad'));
+      // Escribe en el tenant de un cliente: siempre con aprobación (no se puede poner como consulta).
+      if (t.always_ask) { tags.push(ui.badge('siempre con aprobación', 'bad')); seg.children[1].disabled = true; seg.children[1].title = 'Escribe en el tenant de un cliente: siempre la aprueba una persona'; }
       return h('div', { class: 'mcp-tool' },
         h('div', { class: 'grow' }, h('div', { class: 'row wrap', style: 'gap:6px' }, h('code', { class: 'mcp-tname' }, t.name), tags),
           !c.native && t.description ? h('div', { class: 'muted small mcp-tdesc', title: t.description }, t.description) : null),
@@ -543,14 +597,15 @@ TM.view('integraciones', {
 
     function paintDetails(c, box) {
       const ld = c.last_discovery;
-      const SRC = { 'desktop-extension': 'Extensión de Claude Desktop', desktop: 'Claude Desktop', 'claude-code': 'Claude Code', manual: 'Añadida a mano' };
+      const SRC = { 'desktop-extension': 'Extensión de Claude Desktop', desktop: 'Claude Desktop', 'claude-code': 'Claude Code', manual: 'Añadida a mano', remote: 'Remota, añadida a mano', preset: 'Preparada por Teamit' };
       const envKeys = Object.keys(c.env || {});
       const nodes = [ui.card({ body: ui.kv([
         ['Identificador', h('code', { class: 'mono' }, c.slug)],
         ['Disponible en', c.scope === 'shared' ? 'Todos los proyectos' : 'Solo ' + TM.projectName(c.project_id)],
         ['Origen', c.native ? 'La usa Claude Code con tu cuenta' : SRC[c.source] || c.source || '—'],
         ['Última revisión', ld ? (ld.ok ? plural(ld.tools, 'herramienta', 'herramientas') + ' · ' + TM.datetime(ld.at) : h('span', { style: 'color:var(--bad)' }, 'Falló: ' + ld.error)) : 'Nunca'],
-        c.native ? null : ['Ejecuta', h('div', { class: 'mcp-cmd' }, [c.command, ...(c.args || [])].join(' '))],
+        c.native ? null : c.remote ? ['Dirección', h('div', { class: 'mcp-cmd' }, c.remote.url)] : ['Ejecuta', h('div', { class: 'mcp-cmd' }, [c.command, ...(c.args || [])].join(' '))],
+        c.remote ? ['Cómo se conecta', 'Remota (Streamable HTTP), con el puente de Teamit. Las cabeceras salen cifradas del almacén.'] : null,
         !c.native && envKeys.length ? ['Variables', h('div', { class: 'mcp-cmd' }, envKeys.map((k) => k + '=' + c.env[k]).join('\n'))] : null,
       ]) })];
       nodes.push(linksEditor(c));
@@ -716,7 +771,9 @@ TM.view('integraciones', {
     if (admin) tools.push(ui.btn('Añadir integración', { primary: true, icon: 'plus', onclick: (e) => ui.menu(e.currentTarget, [
       { label: 'Desde Claude Desktop o Claude Code', icon: 'search', hint: 'lo que ya usas', run: () => scan().catch((err) => TM.toast(err.message, { kind: 'bad' })) },
       { label: 'Conectores de tu cuenta de Claude', icon: 'spark', hint: 'Gmail, Drive…', run: account },
+      { label: 'Auditorías M365 (Bandit)', icon: 'shield', hint: 'panel de auditorías', run: () => addAudit().catch((err) => TM.toast(err.message, { kind: 'bad' })) },
       '-',
+      { label: 'Remota (dirección https)', icon: 'globe', hint: 'MCP por HTTP', run: () => remote().catch((err) => TM.toast(err.message, { kind: 'bad' })) },
       { label: 'Añadir a mano', icon: 'edit', hint: 'servidor MCP', run: manual },
     ]) }));
     root.replaceChildren(

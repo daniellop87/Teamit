@@ -1,19 +1,22 @@
 // Las fuentes de infraestructura en la aplicación: la tarjeta de Integraciones (qué fuentes para observar la
-// infraestructura de los clientes están conectadas: CMDB, Zabbix, NinjaOne, UniFi, phpIPAM y Plenit) y la sección
+// infraestructura de los clientes están conectadas: CMDB, Zabbix, NinjaOne, UniFi, phpIPAM, Plenit y las auditorías M365) y la sección
 // «Fuentes de infraestructura» del mapa de Cerebro («Qué le afecta»).
 (function () {
   const { h, ui, api, icon } = TM;
   const dot = (ok) => h('span', { style: 'width:8px;height:8px;border-radius:50%;flex:none;background:' + (ok ? 'var(--ok)' : 'var(--tx4)') });
 
   /** La tarjeta de Integraciones. Devuelve un contenedor que se rellena solo. */
-  function card() {
+  function card(opts = {}) {
     const box = h('div', { class: 'infra-card-box' });
     (async () => {
       let d;
       try { d = await api('infra-sources'); } catch { box.replaceChildren(); return; }
+      // El panel de auditorías M365 está preparado en Teamit: si falta, se conecta desde aquí (pide sus tres credenciales).
+      const addAudit = (s) => (s.id === 'auditoria' && !s.present && opts.onAddAudit
+        ? ui.btn('Conectar', { small: true, ghost: true, icon: 'plus', title: 'Pide sus tres credenciales', onclick: (e) => { e.stopPropagation(); opts.onAddAudit(); } }) : null);
       const chips = h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px' }, d.sources.map((s) => h('div', { class: 'card', style: 'padding:8px 10px;display:flex;flex-direction:column;gap:2px', title: s.role },
         h('div', { class: 'row', style: 'gap:6px' }, dot(s.connected), h('b', { class: 'grow ellipsis small' }, s.label), s.main ? ui.badge('Principal', 'blue') : null),
-        h('div', { class: 'muted small ellipsis' }, s.connected ? 'Conectada · «' + s.connector.name + '»' : s.present ? 'No se puede usar: ' + String(s.connector.reason || '').toLowerCase() : 'Sin conectar'))));
+        h('div', { class: 'row', style: 'gap:6px;min-height:18px' }, h('span', { class: 'muted small ellipsis grow' }, s.connected ? 'Conectada · «' + s.connector.name + '»' : s.present ? 'No se puede usar: ' + String(s.connector.reason || '').toLowerCase() : 'Sin conectar'), addAudit(s)))));
       box.replaceChildren(ui.card({ class: 'infra-card', title: 'Fuentes de infraestructura', icon: 'vm',
         right: ui.badge(d.connected + ' de ' + d.sources.length + ' conectadas', d.cmdb ? 'ok' : 'warn', { dot: true }),
         sub: 'Con estas fuentes los agentes observan la infraestructura de los clientes antes de responder (solo consultan; lo que escriben sigue pidiendo aprobación). Teamit las reconoce por sus herramientas. Esprinet y Holded no cuentan: no son infraestructura.',
