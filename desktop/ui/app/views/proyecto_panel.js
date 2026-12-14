@@ -121,7 +121,8 @@
       if (act) {
         const why = keep(ui.input({ placeholder: 'Por qué la das por buena (queda anotado)' }), 'why-' + x.id);
         body.append(h('div', { class: 'row wrap', style: 'gap:6px' },
-          x.type === 'comprobar' ? ui.btn('Relanzar', { small: true, primary: true, icon: 'repeat', onclick: () => done(() => api('work/' + d.id + '/tasks/' + x.id + '/move', { method: 'POST', body: { column: 'en_curso', comment: 'Relanzada: se cerró sin evidencia. Usa las herramientas y deja constancia de lo hecho.' } }), 'Relanzada: vuelve a ' + (x.agent || 'el agente')) }) : null,
+          x.type === 'revision' ? ui.btn('Devolver con comentario', { small: true, ghost: true, icon: 'back', onclick: () => { c.ui.open.delete(k + 'f'); c.ui.open.add(k + 'r'); c.repaint(); } }) : null,
+          x.type === 'comprobar' ? ui.btn('Relanzar',{ small: true, primary: true, icon: 'repeat', onclick: () => done(() => api('work/' + d.id + '/tasks/' + x.id + '/move', { method: 'POST', body: { column: 'en_curso', comment: 'Relanzada: se cerró sin evidencia. Usa las herramientas y deja constancia de lo hecho.' } }), 'Relanzada: vuelve a ' + (x.agent || 'el agente')) }) : null,
           ui.btn('Ver la tarea', { small: true, ghost: true, onclick: () => c.openTask(x.id) })),
           h('div', { class: 'row', style: 'gap:6px' }, why, ui.btn('Darla por buena', { small: true, ghost: true, icon: 'check', onclick: () => {
             if (!why.value.trim()) { T().toast('Di por qué la das por buena sin evidencia', { kind: 'bad' }); return; }
@@ -150,7 +151,7 @@
         h('span', { class: 'wp-dtype' }, icon(meta.icon, 13), meta.label),
         h('div', { class: 'grow wp-dtitle selectable' }, x.title),
         x.agent ? who(x.agent_id, x.agent) : null,
-        x.ticket_id && x.type !== 'revision' ? h('a', { class: 'small', title: 'Ver la tarea de origen', onclick: () => c.openTask(x.ticket_id) }, 'Tarea') : null),
+        x.ticket_id && x.type !== 'revision' && x.type !== 'comprobar' ? h('a', { class: 'small', title: 'Ver la tarea de origen', onclick: () => c.openTask(x.ticket_id) }, 'Tarea') : null),
       body);
   }
 
@@ -444,7 +445,7 @@
     const others = c.chat.team.filter((a) => !threads.some((t) => t.agent_id === a.id));
     const pick = others.length && c.canAct ? ui.select([['', 'Privado con…'], ...others.map((a) => [a.id, a.name + (a.title ? ' · ' + a.title : '')])], '', { onchange: (v) => { if (v) go(v); } }) : null;
     if (pick) { pick.classList.add('wp-thrpick'); pick.title = 'Hablar a solas con un agente del equipo: solo tú ves esa conversación'; }
-    const bar = h('div', { class: 'wp-thrs' }, tabBtn('', 'Equipo'), threads.map((t) => tabBtn(t.agent_id, 'Privado con ' + (t.name || t.agent_id).split(/\s+/)[0], t.agent_id)), pick);
+    const bar = h('div', { class: 'wp-thrs' }, tabBtn('', 'Equipo'), threads.map((t) => tabBtn(t.agent_id, 'Privado con ' + (t.name || t.agent_id), t.agent_id)), pick);
     return h('div', { class: 'wp-chatwrap' }, bar, thread(c, S, { compact: false }));
   }
 
@@ -463,8 +464,15 @@
     const pill = h('button', { class: 'wp-newpill', type: 'button', hidden: true, onclick: () => { toBottom(); } }, 'Nuevos mensajes', icon('down', 13));
     const atBottom = () => list.scrollHeight - list.scrollTop - list.clientHeight < 40;
     const toBottom = () => { list.scrollTop = list.scrollHeight; pos.bottom = true; pill.hidden = true; };
-    list.addEventListener('scroll', () => { if (!list.isConnected) return; pos.top = list.scrollTop; pos.bottom = atBottom(); if (pos.bottom) pill.hidden = true; });
-    const reattach = () => requestAnimationFrame(() => { if (!list.isConnected) return; if (pos.bottom) toBottom(); else list.scrollTop = pos.top; });
+    // Al quitar y volver a poner la lista (cada repintado) el navegador la deja arriba y avisa con un «scroll»: ese no cuenta.
+    let restoring = false;
+    list.addEventListener('scroll', () => { if (!list.isConnected || restoring) return; pos.top = list.scrollTop; pos.bottom = atBottom(); if (pos.bottom) pill.hidden = true; });
+    const place = () => { if (pos.bottom) toBottom(); else list.scrollTop = pos.top; };
+    const reattach = () => {
+      restoring = true;
+      if (list.isConnected) place();
+      requestAnimationFrame(() => { if (list.isConnected) place(); requestAnimationFrame(() => { restoring = false; }); });
+    };
 
     const msgNode = (m, byId) => {
       const mine = m.author_kind === 'user';
@@ -497,7 +505,7 @@
     // Solo cambia lo que ha cambiado: los mensajes nuevos se añaden, los que cambian («escribiendo» → respuesta) se sustituyen
     // en su sitio, y el resto ni se toca. Así el scroll y la selección de texto no saltan.
     const draw = () => {
-      const wasBottom = list.isConnected ? atBottom() : pos.bottom;
+      const wasBottom = list.isConnected && !restoring ? atBottom() : pos.bottom;
       const msgs = compact ? S.messages.slice(-8) : S.messages;
       const byId = new Map(S.messages.map((m) => [m.id, m]));
       let added = 0;
@@ -506,8 +514,8 @@
         keep.add(m.id);
         const sig = sigOf(m);
         let e = nodes.get(m.id);
-        if (!e) { e = { node: msgNode(m, byId), sig }; nodes.set(m.id, e); added += 1; }
-        else if (e.sig !== sig) { const n = msgNode(m, byId); e.node.replaceWith(n); e.node = n; e.sig = sig; if (m.author_kind !== 'user') added += 1; }
+        if (!e) { e = { node: msgNode(m, byId), sig, status: m.status }; nodes.set(m.id, e); added += 1; }
+        else if (e.sig !== sig) { const n = msgNode(m, byId); e.node.replaceWith(n); e.node = n; e.sig = sig; if (e.status === 'working' && m.status !== 'working') added += 1; e.status = m.status; }
         if (list.children[i] !== e.node) list.insertBefore(e.node, list.children[i] || null);
       });
       for (const [id, e] of nodes) if (!keep.has(id)) { e.node.remove(); nodes.delete(id); }
@@ -516,6 +524,7 @@
           priv ? 'Pregúntale lo que quieras sobre el proyecto: tiene todo su contexto. Solo lo ves tú.' : 'Escribe al equipo o a un agente con @. Contesta quien tenga algo que aportar.', { icon: priv ? 'lock' : 'chat' }));
         if (!empty.isConnected) list.append(empty);
       } else if (empty && empty.isConnected) empty.remove();
+      if (restoring && list.isConnected && !S.sent) place();
       if (S.sent) { S.sent = false; toBottom(); }
       else if (added && list.isConnected) { if (wasBottom) toBottom(); else pill.hidden = false; }
       else if (!list.isConnected && added && pos.bottom) { /* se coloca al volver a pintarse */ }

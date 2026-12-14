@@ -2,8 +2,8 @@
    sin barras de color a la izquierda, brillos ni degradados. Cabe a 1366×768. */
 .wf { display: flex; flex-direction: column; gap: 14px; }
 .wf-head { display: flex; flex-direction: column; gap: 10px; }
-.wf-head .select { max-width: 280px; }
-.wf-title { font: 650 18px var(--display); margin: 0; }
+.wf-head .select { max-width: 220px; }
+.wf-title { font: 650 18px var(--display); margin: 0; white-space: normal; }
 
 .wf-props { display: flex; flex-direction: column; gap: 10px; }
 .wf-prop { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
@@ -19,6 +19,7 @@
 .wf-diag > summary::-webkit-details-marker { display: none; }
 .wf-diag[open] > summary svg { transform: rotate(90deg); }
 .wf-diag .vs-host { margin-top: 10px; overflow-x: auto; }
+.wf-title { overflow-wrap: anywhere; }
 
 .wf-steps { display: flex; flex-direction: column; gap: 8px; }
 .wf-step { background: var(--s1); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }

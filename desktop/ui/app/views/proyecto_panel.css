@@ -155,3 +155,4 @@
 .wp-stepdot { width: 10px; height: 10px; border-radius: 3px; background: var(--s3); border: 1px solid var(--line2); }
 .wp-stepdot.on { background: var(--bluebg); border-color: var(--blue); }
 .wp-stepdot.ok { background: var(--ok); border-color: var(--ok); }
+.wp-chatwrap .wp-msgs { max-height: max(220px, calc(100vh - 330px)); }

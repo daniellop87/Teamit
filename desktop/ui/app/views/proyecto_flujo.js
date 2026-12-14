@@ -8,7 +8,7 @@
   };
   const TONE = { hecho: 'ok', revision: 'warn', en_curso: 'info', bloqueado: 'danger', pendiente: undefined };
   const CRIT = { persona: 'Lo confirma una persona', tarea: 'Tarea hecha con evidencia', diseno_hub: 'Diseño escrito en el hub', huecos: 'Huecos del diseño revisados' };
-  const critLabel = (c) => CRIT[c] || (String(c).startsWith('src:') ? 'Ha usado ' + String(c).slice(4) : c);
+  const critLabel = (c) => { const t = String(c); if (CRIT[t]) return CRIT[t]; const m = /^([a-z]+):(.+)$/i.exec(t); return m ? 'Ha usado ' + m[2] + (m[1] === 'src' ? '' : ' (' + ({ cmdb: 'CMDB', hub: 'hub', gestion: 'Gestión', docs: 'Docs' }[m[1]] || m[1]) + ')') : t; };
   const DIFF_ICON = { add: 'plus', change: 'edit', del: 'trash' };
 
   function view(c) {
@@ -76,7 +76,7 @@
       return h('div', { class: 'card wf-head' },
         h('div', { class: 'row wrap', style: 'gap:10px' },
           h('div', { class: 'grow', style: 'min-width:0' },
-            h('h2', { class: 'wf-title ellipsis' }, v.flow?.name || 'Flujo de trabajo'),
+            h('h2', { class: 'wf-title' }, v.flow?.name || 'Flujo de trabajo'),
             h('div', { class: 'muted small' }, n ? done + ' de ' + n + ' pasos comprobados' + (v.flow?.launched_at ? ' · en marcha desde ' + T().ago(v.flow.launched_at) : ' · sin lanzar') : 'Todavía sin pasos')),
           c.canAct ? tplSel : null,
           c.canAct ? ui.btn('Del texto a pasos', { ghost: true, icon: 'list', onclick: () => fromText(v) }) : null,
@@ -103,8 +103,10 @@
         nodes: v.steps.map((s) => ({ id: 'p' + s.n, label: s.n + '. ' + s.name, sub: s.owner_name || '', tone: TONE[s.status] })),
         edges: v.steps.flatMap((s) => s.depends_on.map((id) => v.steps.find((x) => x.id === id)).filter(Boolean).map((x) => ({ from: 'p' + x.n, to: 'p' + s.n }))) } }] };
       const open = c.ui.open.has('wf-diagram');
-      return h('details', { class: 'card wf-diag', open, ontoggle: (e) => { e.target.open ? c.ui.open.add('wf-diagram') : c.ui.open.delete('wf-diagram'); } },
-        h('summary', null, icon('chev', 13), 'Ver como diagrama'), open ? T().vista.render(spec, { showTitle: false }) : h('div'));
+      const slot = h('div', null, open ? T().vista.render(spec, { showTitle: false }) : null);
+      return h('details', { class: 'card wf-diag', open, ontoggle: (e) => {
+        if (e.target.open) { c.ui.open.add('wf-diagram'); if (!slot.firstChild) slot.append(T().vista.render(spec, { showTitle: false })); } else c.ui.open.delete('wf-diagram');
+      } }, h('summary', null, icon('chev', 13), 'Ver como diagrama'), slot);
     }
 
     function stepRow(s, v, i) {
