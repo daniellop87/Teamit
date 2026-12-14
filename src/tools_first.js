@@ -11,8 +11,11 @@ import { findDesignHub } from './design_hub.js';
 import { bareTool, findInfraSources, routeTopic } from './infra_sources.js';
 import { toolsOf } from './mcp/registry.js';
 import { addWorkNote, workOfTicket } from './work.js';
+import { matchRoute, noteRouteUse, routeSentence, routeUsed } from './rutas.js';
 
 export const MAX_BOUNCES = 2;
+/** Como mucho tantas devoluciones por una ruta recordada en una misma tarea (después pasa: nunca un bucle). */
+export const MAX_REROUTES = 3;
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t; };
 const parse = (t, fb) => { try { return JSON.parse(t); } catch { return fb; } };
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
@@ -92,9 +95,13 @@ const bouncesOf = (db, ticketId) => Number(db.prepare("SELECT COUNT(*) AS n FROM
  * Antes de pasar a la persona una petición de acceso de un agente: ¿hay que devolvérsela? Si sí, deja la nota en el ticket
  * (el agente la lee al volver), el registro y la actividad del proyecto. Devuelve { bounced, suggest, text }.
  */
-export function checkAccessAsk(db, { ticket, agent, text, toolCalls = [], projectId = null, now = Date.now() }) {
+export function checkAccessAsk(db, { ticket, agent, text, wanted = '', toolCalls = [], projectId = null, now = Date.now() }) {
+  const used = usedInTask(db, ticket.id, toolCalls);
+  // Lo primero: ¿la persona ya dijo cómo conseguir esto («Indicar cómo hacerlo»)? Entonces vuelve con su ruta.
+  const rerouted = checkRoute(db, { ticket, agent, text, wanted, used, projectId, now });
+  if (rerouted) return rerouted;
   const reads = relevantReads(db, text, { projectId });
-  const verdict = shouldBounce({ reads, used: usedInTask(db, ticket.id, toolCalls), bounces: bouncesOf(db, ticket.id) });
+  const verdict = shouldBounce({ reads, used, bounces: bouncesOf(db, ticket.id) });
   if (!verdict.bounce) return { bounced: false, suggest: [] };
   const list = verdict.suggest.map((s) => `${s.connector} › ${s.tool}`).join(', ');
   const body = getPrompt(db, 'acceso.rebotado', { herramientas: list, pedido: `«${clip(text, 160)}»` });
@@ -109,4 +116,35 @@ export function checkAccessAsk(db, { ticket, agent, text, toolCalls = [], projec
     });
   } catch { /* la nota es un extra */ }
   return { bounced: true, suggest: verdict.suggest, text: body };
+}
+
+const reroutesOf = (db, ticketId) => Number(db.prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'access_rerouted' AND entity_id = ?").get(ticketId).n);
+
+/**
+ * Una petición de acceso para algo que ya tiene ruta recordada: si no ha usado la herramienta indicada, vuelve con la ruta
+ * («acceso.ruta_recordada»); si ya la usó y la ruta pide avisar cuando falte algo, vuelve diciendo que lo pida para
+ * añadirlo («acceso.ruta_falta»). En los dos casos no llega a la persona y queda en la actividad del proyecto.
+ * Como mucho MAX_REROUTES veces por tarea. Devuelve el resultado de checkAccessAsk o null si no hay ruta que aplicar.
+ */
+function checkRoute(db, { ticket, agent, text, wanted, used, projectId, now }) {
+  let route = null;
+  try { route = matchRoute(db, { agentId: agent.id, text, wanted }); } catch { route = null; }
+  if (!route || reroutesOf(db, ticket.id) >= MAX_REROUTES) return null;
+  const done = routeUsed(db, route, used);
+  if (done && !route.ask_missing) return null;
+  const regla = routeSentence(db, route);
+  const pedido = `«${clip(wanted || text, 160)}»`;
+  const body = getPrompt(db, done ? 'acceso.ruta_falta' : 'acceso.ruta_recordada', { regla, pedido });
+  db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticket.id, 'Teamit', body, now);
+  noteRouteUse(db, route, now);
+  logEvent(db, { actor: 'system', type: 'access_rerouted', entity_type: 'ticket', entity_id: ticket.id, project_id: projectId, detail: { agent: agent.id, route: route.id, asked: clip(wanted || text, 200), used_route: done } });
+  try {
+    addWorkNote(db, {
+      workId: workOfTicket(db, ticket.id), ticketId: ticket.id, agentId: agent.id, kind: 'coordinacion', level: 'bajo',
+      title: `Petición de acceso devuelta a ${agent.name} con la ruta indicada`,
+      body: `Pedía ${clip(wanted || text, 160)}. ${regla}`,
+      key: `ruta:${ticket.id}:${route.id}:${now}`, at: now, meta: { type: 'acceso_ruta', route: route.id },
+    });
+  } catch { /* la nota es un extra */ }
+  return { bounced: true, rerouted: true, route: route.id, suggest: [], text: body };
 }

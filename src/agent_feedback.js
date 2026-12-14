@@ -3,6 +3,7 @@ import { logEvent } from './events.js';
 import { feedbackMemories } from './memory.js';
 import { getPrompt } from './prompts.js';
 import { localDay } from './team_digest.js';
+import { listRoutes, routeLines } from './rutas.js';
 
 /**
  * Reconocer y ajustar a un agente, como a un compañero:
@@ -126,6 +127,8 @@ export function agentFeedback(db, agentId, user = null) {
     reconocimientos: rows.filter((f) => f.kind === 'gracias').map(out),
     gusta: rows.filter((f) => f.kind === 'sigue_asi').map(out),
     ajustes: rows.filter((f) => f.kind === 'ajuste').map(out),
+    // «Cómo conseguir los datos»: las rutas de «Indicar cómo hacerlo» que valen para él (las suyas y las de todos).
+    rutas: (() => { try { return listRoutes(db, user, { agentId }); } catch { return []; } })(),
     can_give: !!user && user.role === 'admin',
   };
 }
@@ -163,11 +166,14 @@ export function deleteFeedback(db, user, id, { now = Date.now() } = {}) {
  * le piden cambiar. Lo más reciente primero, como mucho 12 de cada.
  */
 export function feedbackPromptLines(db, agentId) {
+  // Las rutas que la persona dejó dichas con «Indicar cómo hacerlo» (suyas o de todos los agentes) van en el mismo sitio.
+  let routes = [];
+  try { routes = routeLines(db, agentId); } catch { routes = []; }
   let rows = [];
   try {
     rows = db.prepare("SELECT kind, note, target_title, username FROM agent_feedback WHERE agent_id = ? AND status = 'active' ORDER BY created_at DESC LIMIT 200").all(agentId);
-  } catch { return []; }
-  if (!rows.length) return [];
+  } catch { return routes; }
+  if (!rows.length) return routes;
   const users = [...new Set(rows.map((r) => r.username).filter(Boolean))];
   const who = (r) => (users.length > 1 ? ` (${r.username})` : '');
   const good = rows.filter((r) => r.kind !== 'ajuste').filter((r) => r.note || r.target_title).slice(0, MAX_IN_PROMPT)
@@ -176,5 +182,5 @@ export function feedbackPromptLines(db, agentId) {
   if (thanks && !good.length) good.push(`- Te ha dado las gracias ${thanks === 1 ? 'una vez' : `${thanks} veces`} por tu trabajo.`);
   const adj = rows.filter((r) => r.kind === 'ajuste').slice(0, MAX_IN_PROMPT).map((r) => `- ${r.note}${who(r)}`);
   const persona = users.length === 1 ? users[0] : users.length ? users.join(', ') : 'tu responsable';
-  return [...getPrompt(db, 'agentes.reconocimientos', { persona, gusta: good.join('\n') || '- (nada todavía)', ajustes: adj.join('\n') || '- (ninguno)' }).split('\n'), ''];
+  return [...getPrompt(db, 'agentes.reconocimientos', { persona, gusta: good.join('\n') || '- (nada todavía)', ajustes: adj.join('\n') || '- (ninguno)' }).split('\n'), '', ...routes];
 }
