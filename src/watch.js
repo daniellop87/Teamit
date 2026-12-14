@@ -601,7 +601,7 @@ export async function runWatch(db, runtime, vault, watchId, { env = process.env 
       // «Tuyo» solo si el responsable es la persona: si el modelo lo marcó suyo y es de otra persona, es del equipo.
       const brief = correctOwner(withSelf(it.brief ?? {}, selves), me);
       // Lo mismo que un aviso abierto (de esta u otra vigilancia): se actualiza ese en vez de crear otro.
-      const same = exists.get(watchId, it.source_key) ? null : findSameOpen(db, watch.created_by, { title: it.title, client: brief.client, ask: brief.ask });
+      const same = exists.get(watchId, it.source_key) ? null : findSameOpen(db, watch.created_by, { title: it.title, client: brief.client, ask: brief.ask }, { exceptRun: runId });
       if (same) {
         const sev = (SEV[it.severity] ?? 1) < (SEV[same.severity] ?? 1) ? it.severity : same.severity;
         refresh.run(sev, it.title, it.summary, it.research, it.proposal, JSON.stringify(it.tickets), JSON.stringify(brief), runId, same.id);

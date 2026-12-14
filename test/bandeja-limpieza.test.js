@@ -71,6 +71,10 @@ test('al llegar: un aviso igual a uno abierto (de cualquier vigilancia) se encue
   aviso({ watch: 'wp', title: 'Bautermic: 5 servidores caídos, sin asignar', client: 'Bautermic' });
   assert.ok(findSameOpen(db, 'dani', { title: '11 servidores caídos sin asignar en BAUTERMIC', client: 'Bautermic' }));
   assert.equal(findSameOpen(db, 'dani', { title: 'CROXY: respuesta pendiente de deadlines', client: 'CROXY' }), null);
+  // Dos parecidos de la misma revisión son dos avisos (uno por persona…): no se juntan entre sí.
+  db.prepare("INSERT INTO watch_runs (id, watch_id, agent_id, status, started_at) VALUES ('r1', 'wp', 'it-manager', 'ok', 1)").run();
+  db.prepare("UPDATE watch_items SET run_id = 'r1'").run();
+  assert.equal(findSameOpen(db, 'dani', { title: '11 servidores caídos sin asignar en BAUTERMIC', client: 'Bautermic' }, { exceptRun: 'r1' }), null);
 });
 
 test('Revisar y limpiar: junta repetidos, pasa al equipo lo de otros, respeta lo recuperado y se puede ver antes', () => {

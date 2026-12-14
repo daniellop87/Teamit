@@ -90,9 +90,10 @@ export function duplicateGroups(items) {
 }
 
 /** Un aviso abierto que ya habla de lo mismo (para no crear otro al llegar). */
-export function findSameOpen(db, username, cand) {
+export function findSameOpen(db, username, cand, { exceptRun = null } = {}) {
+  // Los de la misma revisión no cuentan: si el modelo da dos avisos parecidos en una vuelta, son dos cosas (uno por persona…).
   const rows = db.prepare(`SELECT i.id, i.title, i.brief, i.severity FROM watch_items i JOIN watches w ON w.id = i.watch_id
-    WHERE w.created_by = ? AND i.status = 'new' ORDER BY i.created_at DESC LIMIT 300`).all(username);
+    WHERE w.created_by = ? AND i.status = 'new' AND (? IS NULL OR i.run_id IS NOT ?) ORDER BY i.created_at DESC LIMIT 300`).all(username, exceptRun, exceptRun);
   return rows.find((r) => { const b = json(r.brief, {}); return sameSubject({ title: r.title, client: b.client, ask: b.ask }, cand); }) ?? null;
 }
 
