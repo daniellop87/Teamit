@@ -21,9 +21,11 @@ import { classifyTool, createRule, decide, toolForClassify } from '../src/permis
 import { applyAction, recordProposals } from '../src/connector_actions.js';
 import { AUTONOMY_ACCESS, AUTONOMY_USER } from '../src/autonomy.js';
 import { findPlaceholders } from '../src/gestion_guard.js';
+import { workCockpit } from '../src/work_cockpit.js';
+import { recordToolRequests } from '../src/hub_requests.js';
 import { pauseWatchesOnce, watchPauseState, WATCH_PAUSE_KEY } from '../src/watch_pause.js';
 import {
-  applyGestionPlan, guessApps, pipelineView, relaunchUndeliveredOnce, startDelivery, validatePlan,
+  applyGestionPlan, guessApps, pipelineView, proposeGestionPlan, relaunchUndeliveredOnce, startDelivery, validatePlan,
 } from '../src/work_pipeline.js';
 import { addNative, CMDB_TOOLS, HUB_TOOLS } from './helpers/native-connectors.mjs';
 
@@ -341,7 +343,7 @@ test('al actualizar: un estudio dado por terminado sin diseño en el hub vuelve 
   const { db, w } = await setup();
   const other = createWork(db, { projectId: 'clientes', name: 'Cambiar tóner', client: 'Agora', goal: 'Cambiar el tóner de la impresora', createdBy: 'ana' });
   for (const work of [w, other]) {
-    db.prepare("INSERT INTO tickets (id, title, description, status, priority, assignee_id, project_id, created_at, updated_at, work_id) VALUES (?, 'Análisis', '', 'done', 'medium', 'sysadmin', 'clientes', ?, ?, ?)").run(randomUUID(), Date.now(), Date.now(), work.id);
+    db.prepare("INSERT INTO tickets (id, title, description, status, priority, assignee_id, project_id, created_at, updated_at, work_id) VALUES (?, 'Análisis', '', 'done', 'medium', 'sysadmin', 'clientes', ?, ?, ?)").run(randomUUID(), Date.now() - 86_400_000, Date.now() - 86_400_000, work.id);
   }
   const worker = { q: [], enqueue(id) { this.q.push(id); return { existing: false }; } };
   const r = relaunchUndeliveredOnce(db, worker);
@@ -351,4 +353,27 @@ test('al actualizar: un estudio dado por terminado sin diseño en el hub vuelve 
   assert.equal(pipelineView(db, w.id).stage, 1);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM tickets WHERE work_id = ? AND status = 'done'").get(w.id).n, 1, 'lo de antes queda como historia');
   assert.equal(relaunchUndeliveredOnce(db, worker), null, 'solo una vez');
+});
+
+test('Resumen › «Qué depende de ti» tras relanzar: lo de antes es historia; el plan en Gestión y los datos que faltan, sí', async () => {
+  const { db, w } = await setup();
+  const old = randomUUID();
+  db.prepare("INSERT INTO tickets (id, title, description, status, priority, assignee_id, project_id, created_at, updated_at, work_id) VALUES (?, 'Inventario AD (intento anterior)', '', 'done', 'medium', 'sysadmin', 'clientes', ?, ?, ?)").run(old, Date.now() - 86_400_000, Date.now() - 86_400_000, w.id);
+  const before = workCockpit(db, workDetail(db, w.id)).summary.depends;
+  assert.ok(before.some((x) => x.type === 'comprobar' && x.id === old), 'sin flujo de entrega, sí se pide comprobar');
+  relaunchUndeliveredOnce(db, null);
+  let deps = workCockpit(db, workDetail(db, w.id)).summary.depends;
+  assert.ok(!deps.some((x) => x.type === 'comprobar'), 'la tarea de antes del relanzamiento cuenta como historia');
+  // El plan en Gestión por confirmar y un dato que falta (bloqueante) aparecen, con el camino a Flujo.
+  const t1 = stepTicket(db, w.id, 1);
+  recordToolRequests(db, [{ hub: 'infra', channel: 'cmdb', kind: 'campo', missing: 'TPM y versión de Windows de cada equipo', why: 'Autopilot', suggestion: {}, example: '', blocking: true, subject: 'Agora', tried: [] }], { agent_id: 'it-manager', ticket_id: t1, project_id: 'clientes' });
+  assert.ok(proposeGestionPlan(db, { workId: w.id, ticketId: t1, agentId: 'it-manager', plan: PLAN }).id);
+  const s = workCockpit(db, workDetail(db, w.id)).summary;
+  const plan = s.depends.find((x) => x.type === 'plan_gestion');
+  assert.ok(plan, 'el plan está en «Qué depende de ti»');
+  assert.deepEqual(plan.actions, ['ver_flujo']);
+  assert.match(plan.detail, /6 cambios/);
+  const gap = s.depends.find((x) => x.type === 'mejora');
+  assert.match(gap.title, /TPM/);
+  assert.match(s.reason, /plan en Gestión por confirmar/);
 });

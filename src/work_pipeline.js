@@ -485,13 +485,15 @@ export function pipelineView(db, workId, { detail = null } = {}) {
   let gaps = [];
   try {
     // Las de sus tareas y las de las consultas que colgaban de ellas (las consultas no llevan work_id).
-    gaps = db.prepare(`SELECT DISTINCT r.id, r.missing, r.status, r.channel FROM tool_requests r JOIN tool_request_sightings s ON s.request_id = r.id
+    gaps = db.prepare(`SELECT DISTINCT r.id, r.missing, r.status, r.channel, r.blocking FROM tool_requests r JOIN tool_request_sightings s ON s.request_id = r.id
       WHERE s.ticket_id IN (SELECT id FROM tickets WHERE work_id = ? UNION SELECT c.id FROM tickets c JOIN tickets p ON p.id = c.parent_id WHERE p.work_id = ?) ORDER BY r.last_at DESC LIMIT 20`)
       .all(workId, workId);
   } catch { gaps = []; }
   return {
     status: p.status, stage, total: 7, label, apps: parse(p.apps, []).map((a) => ({ id: a, label: appLabel(a) })), scope_decided: !!p.scope_at, scope_note: p.scope_note,
     hub: { client: p.hub_client, projects: parse(p.hub_projects, {}) }, pending_data: parse(p.gaps, {}), gaps, plan, stages, relaunched_at: p.relaunched_at,
+    // Desde cuándo cuenta el flujo: lo de antes (tareas de un intento anterior) es historia, no «sin evidencia».
+    since: p.relaunched_at ?? p.created_at,
   };
 }
 

@@ -10,6 +10,7 @@
     faltante: { label: 'No lo encuentran', icon: 'search' }, aprobacion: { label: 'Plan por aprobar', icon: 'check' }, revision: { label: 'Por revisar', icon: 'eye' },
     cambio: { label: 'Permiso para un cambio', icon: 'shield' }, conector: { label: 'Falta un conector', icon: 'plug' },
     comprobar: { label: 'Falta comprobar', icon: 'search' }, paso: { label: 'Paso del flujo', icon: 'list' },
+    plan_gestion: { label: 'Plan en Gestión', icon: 'ticket' }, mejora: { label: 'Dato que falta', icon: 'bulb' },
   };
   const COL_TONE = { pendiente: '', en_curso: 'blue', esperando: 'warn', revision: 'vio', hecha: 'ok' };
   const KIND_LABEL = { hallazgo: 'Hallazgo', riesgo: 'Riesgo', decision: 'Decisión tomada' };
@@ -109,6 +110,10 @@
           : admin ? ui.btn(x.label || 'Arreglarlo', { small: true, primary: true, icon: 'check', onclick: () => done(() => api('work/' + d.id + '/needs/' + encodeURIComponent(x.id) + '/fix', { method: 'POST', body: {} }), 'Arreglado: el equipo ya puede usarlo') })
           : h('span', { class: 'muted small' }, 'Pídeselo a un administrador: «' + (x.label || 'arreglarlo') + '».'),
         x.blocking ? ui.badge('Sin esto van a ciegas', 'warn') : null));
+    } else if (x.type === 'plan_gestion' || x.type === 'mejora') {
+      // Flujo de entrega: el plan se revisa entero y se confirma en Flujo; el dato que falta ya está pedido como mejora.
+      if (x.detail) body.append(h('div', { class: 'muted small selectable' }, x.detail));
+      body.append(h('div', { class: 'row', style: 'gap:6px' }, ui.btn(x.type === 'plan_gestion' ? 'Revisar y confirmar en Flujo' : 'Ver el flujo', { small: true, primary: x.type === 'plan_gestion', ghost: x.type !== 'plan_gestion', icon: 'list', onclick: () => c.setTab('flujo') })));
     } else if (x.type === 'paso') {
       body.append(h('div', { class: 'muted small' }, 'Este paso del flujo lo hace una persona. Cuando esté hecho, dalo por hecho y el equipo sigue.'),
         h('div', { class: 'row', style: 'gap:6px' }, ui.btn('Ver el flujo', { small: true, ghost: true, icon: 'list', onclick: () => c.setTab('flujo') }),
