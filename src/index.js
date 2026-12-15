@@ -7,6 +7,8 @@ import { refreshStaleDefaults } from './prompt_store.js';
 import { cleanupOnUpgrade } from './inbox_cleanup.js';
 import { canAct, getRuntime, recoverOrphans, startHeartbeat, startWatchdog } from './runner.js';
 import { repairStuckWork } from './rollup.js';
+import { pauseWatchesOnce } from './watch_pause.js';
+import { relaunchUndeliveredOnce } from './work_pipeline.js';
 import { startTickets } from './dispatch.js';
 import { guardRuntime, noteRuntimeAuthExpired } from './claude_auth.js';
 import { createApp } from './server.js';
@@ -53,6 +55,8 @@ try { backfillWork(db); } catch (err) { console.error('No se pudieron preparar l
 // Bloques de «Cerebro» guardados tal cual el texto de fábrica anterior: vuelve a regir el de fábrica nuevo (lo editado se respeta).
 try { const fresh = refreshStaleDefaults(db); if (fresh.length) console.log(`Cerebro: textos de fábrica puestos al día: ${fresh.join(', ')}.`); } catch (err) { console.warn(`Cerebro: ${err.message}`); }
 // Una vez al actualizar: la Bandeja sin repetidos ni avisos de otras personas (se puede deshacer en «Retirados»).
+// Una vez: todas las vigilancias se apagan mientras se ajustan (se pueden volver a encender en «Qué vigilo»).
+try { const paused = pauseWatchesOnce(db); if (paused) console.log(`Vigilancias apagadas al actualizar: ${paused.paused.length}.`); } catch (err) { console.warn(`Vigilancias: ${err.message}`); }
 try { const done = cleanupOnUpgrade(db); if (done) console.log(`Bandeja revisada al actualizar: ${JSON.stringify(done)}`); } catch (err) { console.warn(`Bandeja: ${err.message}`); }
 const created = seedDefaultTeam(db);
 if (created) console.log(`Equipo IT creado: ${created} agentes.`);
@@ -160,6 +164,13 @@ try {
   const recomputed = recomputeWorkProgress(db);
   if (recomputed.length) console.log(`Proyectos de trabajo: progreso recalculado con la evidencia en ${recomputed.length} (${recomputed.map((w) => `${w.name} ${w.progress} %`).join(', ')}).`);
 } catch (err) { console.error('No se pudo recalcular el progreso de los proyectos de trabajo:', err.message); }
+
+// Una vez: los estudios y diseños que se dieron por terminados sin diseño en el hub vuelven a «en curso» con el flujo de
+// entrega (etapa 1, con lo que ya encontraron). Las tareas de antes se quedan como historia.
+try {
+  const relaunched = relaunchUndeliveredOnce(db, worker);
+  if (relaunched?.length) console.log(`Relanzados con el flujo de entrega: ${relaunched.map((w) => w.name).join(', ')}.`);
+} catch (err) { console.error('No se pudieron relanzar los proyectos sin entregar:', err.message); }
 
 // Copias de seguridad automaticas (cada 24 h, se conservan 7). TEAMIT_BACKUP_EVERY_HOURS=0 las desactiva.
 const backups = startBackups(db, {

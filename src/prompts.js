@@ -1040,4 +1040,58 @@ def('proyecto.chat.privado', 'Agentes de tickets', 'Conversación privada con un
     'Si otro compañero lo sabe mejor, dilo en positivo y termina con una línea «PREGUNTA_A: <id del agente>». Si usas una tarea o hallazgo, termina con «FUENTE: <título>».'),
   { vars: ['agente', 'proyecto', 'persona', 'palabras'] });
 
+/* ================================================================ Proyectos que entregan (flujo de entrega en el hub) */
+
+def('tickets.cambios.marcadores', 'Agentes de tickets', 'Cambio con marcadores sin resolver',
+  'Lo que se le dice al agente cuando propone un cambio con un marcador en vez de un id («<tecnico_id Victor Alonso>»). {{cambio}} es el conector y la herramienta; {{marcadores}}, lo que no resolvió.',
+  'No he propuesto «{{cambio}}»: lleva marcadores sin resolver ({{marcadores}}). Busca cada id con las herramientas de lectura (empezar_aqui, listar_asignables, listar_organizaciones…) y vuelve a proponerlo con los valores reales. Nunca inventes un id.',
+  { vars: ['cambio', 'marcadores'], locked: 'gestion' });
+def('entrega.contexto', 'Agentes de tickets', 'Flujo de entrega: qué se espera de cada etapa',
+  'Lo que lee cada agente de un proyecto con flujo de entrega: el proyecto se termina en el Diseñador de Migración (hub) y con un plan en Gestión confirmado por la persona. {{etapa}} es la etapa de esta tarea, {{miniapps}} las miniaplicaciones elegidas y {{hub}} lo que ya se sabe del cliente y sus proyectos en el hub.',
+  L('Este proyecto se ENTREGA en el Diseñador de Migración IT (el hub) y termina con un plan de tareas en Gestión que confirma la persona. Etapa de esta tarea: {{etapa}}.',
+    'Miniaplicaciones del hub que entran en el alcance: {{miniapps}}.',
+    'Lo que ya hay en el hub: {{hub}}.',
+    'Cómo trabajas en este flujo:',
+    '- Los datos salen de la CMDB (customer_overview, search_cis, servers, server_roles, cloud_services, cmdb_api_endpoints y cmdb_api_request), de BookStack y del conector de auditoría de Microsoft 365 (estado_tenant, ver_hallazgos) si existe, y de las importaciones y análisis del propio hub.',
+    '- Nunca pidas a una persona que ejecute órdenes ni que te pase datos que deberían estar en la CMDB o en BookStack. Si falta un dato, pide UNA mejora con un bloque ```mejora_herramienta (con "conector": "cmdb" o "canal" del hub, "bloquea": true) por cada hueco y sigue con el resto.',
+    '- Escribe en el hub con sus herramientas (crear_cliente, crear_proyecto, set_*): eso es la entrega. Un análisis sin escribir en el hub no termina tu etapa.',
+    '- En Gestión no escribes nunca directamente: el plan se propone entero y lo confirma la persona.'),
+  { vars: ['etapa', 'miniapps', 'hub'] });
+def('entrega.alcance', 'Agentes de tickets', 'Etapa 1 · Alcance (IT Manager)',
+  'Qué hace el IT Manager en la primera etapa: lee el objetivo y decide qué miniaplicaciones del hub aplican. Responde con el bloque ```alcance. {{objetivo}} es el objetivo del proyecto y {{hallazgos}} lo que ya se sabe.',
+  L('Objetivo del proyecto: {{objetivo}}',
+    'Lo que ya se sabe (hallazgos anteriores): {{hallazgos}}',
+    'Decide qué miniaplicaciones del Diseñador de Migración aplican (intune, tenants, grupos, infra, redes, ficheros, correo, cloud, backup, mapas) y por qué cada una. Para mover equipos a Entra ID suelen entrar intune (migración de dispositivos, Autopilot, cogestión), tenants (identidad y Entra) y grupos; infra si los controladores de dominio cambian.',
+    'Responde con un resumen corto y termina con UN bloque ```alcance (JSON): {"miniapps": ["intune", "tenants"], "por_que": {"intune": "…"}, "cliente": "nombre del cliente en Gestión"}.'),
+  { vars: ['objetivo', 'hallazgos'] });
+def('entrega.cliente', 'Agentes de tickets', 'Etapa 2 · Cliente en el hub',
+  'Qué hace el IT Manager en la segunda etapa: encontrar o crear el cliente en el hub, enlazado con su organización de Gestión. {{cliente}} es el nombre del cliente.',
+  L('Busca a «{{cliente}}» en el hub (listar_clientes; si hace falta, cargar_organizaciones_gestion). Si no existe, créalo con <miniapp>_crear_cliente y enlázalo con su organización de Gestión (vincular_cliente). Si ya existe, léelo con <miniapp>_info_cliente.',
+    'Escribir en el hub de diseño no necesita aprobación. Al terminar, di el id del cliente en el hub con un bloque ```entrega {"cliente_hub": "<id real que devolvió el hub>"}.'),
+  { vars: ['cliente'] });
+def('entrega.proyecto', 'Agentes de tickets', 'Etapa 3 · Proyecto de diseño por miniaplicación',
+  'Crear (o reutilizar) el proyecto de diseño de una miniaplicación, enlazado al cliente. {{miniapp}} es la miniaplicación y {{cliente}} el cliente del hub.',
+  L('Mira si ya hay un proyecto de {{miniapp}} para {{cliente}} ({{miniapp}}_listar_proyectos). Si lo hay, reutilízalo ({{miniapp}}_leer_proyecto); si no, créalo con {{miniapp}}_crear_proyecto y asígnalo al cliente ({{miniapp}}_asignar_cliente).',
+    'Termina con un bloque ```entrega {"miniapp": "{{miniapp}}", "proyecto_hub": "<id real del proyecto>"}.'),
+  { vars: ['miniapp', 'cliente'] });
+def('entrega.rellenar', 'Agentes de tickets', 'Etapa 4 · Rellenar el diseño con datos reales',
+  'El especialista rellena las secciones de su miniaplicación con datos reales. {{miniapp}} es la miniaplicación y {{proyecto}} el proyecto del hub.',
+  L('Rellena el diseño de {{miniapp}} (proyecto {{proyecto}}) sección a sección con las herramientas {{miniapp}}_set_*, usando datos reales de la CMDB, BookStack, la auditoría de Microsoft 365 y las importaciones y análisis del hub (por ejemplo intune_importar_inventario_ad o intune_analizar_migracion_entra).',
+    'Cada sección que no puedas rellenar por falta de un dato: un bloque ```mejora_herramienta con lo que falta (y "bloquea": true), y sigue con las demás. No consultes a otro agente lo que debería estar en la CMDB o en BookStack.'),
+  { vars: ['miniapp', 'proyecto'] });
+def('entrega.revision', 'Agentes de tickets', 'Etapa 5 · Revisión del diseño (Arquitecto)',
+  'El arquitecto revisa el diseño de una miniaplicación: huecos y resumen, y decide qué se arregla, qué se justifica y qué queda «pendiente de dato». {{miniapp}} es la miniaplicación.',
+  L('Revisa el diseño de {{miniapp}}: {{miniapp}}_huecos y {{miniapp}}_resumen_diseno. Cada hueco: arréglalo (con {{miniapp}}_set_*), justifícalo o déjalo como «pendiente de dato» enlazando la petición de mejora que lo explica.',
+    'Termina con un bloque ```entrega {"miniapp": "{{miniapp}}", "huecos_pendientes": ["…"], "justificados": ["…"]}.'),
+  { vars: ['miniapp'] });
+def('entrega.plan', 'Agentes de tickets', 'Etapa 6 · Plan en Gestión (una sola propuesta)',
+  'El IT Manager prepara, a partir del diseño, el plan en Gestión (proyecto, fases y tareas) como UNA propuesta que confirma la persona. Nada se escribe en Gestión sin su clic. {{cliente}} es el cliente.',
+  L('Con el diseño del hub (fases, olas, tareas), prepara el plan en Gestión para {{cliente}}. Antes, resuelve TODOS los ids con las herramientas de lectura de Gestión (empezar_aqui, listar_organizaciones, listar_asignables, listar_proyectos): nunca escribas un marcador como «<id>».',
+    'No llames a ninguna herramienta de Gestión que escriba. Termina con UN bloque ```plan_gestion (JSON): {"proyecto": {argumentos de crear_proyecto}, "fases": [{"nombre": "…", "tareas": [{argumentos de crear_tarea, sin project_id}]}]}. La persona lo ve entero y lo confirma con un clic; entonces Teamit lo crea en Gestión.'),
+  { vars: ['cliente'], locked: 'gestion' });
+def('entrega.consulta_sin_dato', 'Agentes de tickets', 'Consulta que no se abre: es un dato que falta',
+  'Lo que se le dice a un agente cuando intenta consultar a otro desde una consulta (máximo un nivel) o cuando la respuesta fue «no puedo»: el dato debe estar en la CMDB o en BookStack y se pide como mejora. {{pregunta}} es lo que quería saber.',
+  'No se abre otra consulta: una consulta no puede abrir otra. Lo que necesitas («{{pregunta}}») debería estar en la CMDB o en BookStack; he dejado una petición de mejora para que lo añadan. Sigue con el resto de tu tarea con lo que hay y di en tu informe qué queda «pendiente de dato».',
+  { vars: ['pregunta'] });
+
 for (const e of ENTRIES) if (!PROMPTS.has(e.id)) PROMPTS.set(e.id, Object.freeze({ ...e, vars: Object.freeze([...e.vars]) }));

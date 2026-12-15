@@ -155,7 +155,8 @@
               d.counts.in_progress ? d.counts.in_progress + ' en marcha' : '', d.counts.review ? d.counts.review + ' en revisión' : '',
               d.counts.blocked ? d.counts.blocked + ' bloqueadas' : '', d.counts.todo ? d.counts.todo + ' por hacer' : '',
             ].filter(Boolean).join(' · ')),
-            h('div', { class: 'wk-next' }, icon('send', 14), h('span', null, h('b', null, 'Siguiente paso: '), d.next_step))),
+            d.delivery && TM.workDelivery ? TM.workDelivery.strip(d)
+              : h('div', { class: 'wk-next' }, icon('send', 14), h('span', null, h('b', null, 'Siguiente paso: '), d.next_step))),
           h('dl', { class: 'wk-meta' }, meta.map(([k, v]) => [h('dt', null, k), h('dd', { class: 'ellipsis' }, v)]))),
         waiting);
     }

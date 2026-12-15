@@ -3,7 +3,7 @@ import { extractPanel, stripPanel } from './panel.js';
 import { logEvent } from './events.js';
 import { syncLinks } from './work_links.js';
 import { describeChangeRow, describePlanRow } from './permission_requests.js';
-import { deliverableOf, evidenceOf, stepCheck, ticketVerified } from './work_evidence.js';
+import { deliverableOf, evidenceOf, pipelineFacts, stepCheck, ticketVerified } from './work_evidence.js';
 
 /**
  * Proyectos de trabajo: el encargo entero que sale cuando el IT Manager monta un equipo en el chat y reparte tareas.
@@ -424,6 +424,7 @@ export function flowOf(db, workId) {
  */
 export function progressInputs(db, w, s) {
   const ev = evidenceOf(db, s.tickets);
+  ev.pipeline = pipelineFacts(db, w.id);
   const verified = new Set(s.tickets.filter((t) => ticketVerified(t, s.tickets, ev)).map((t) => t.id));
   const deliverable = deliverableOf(w, ev);
   const flow = flowOf(db, w.id);
@@ -439,6 +440,18 @@ export function progressInputs(db, w, s) {
 const lastActivity = (w, tickets, runs, notes = []) => Math.max(w.updated_at ?? 0, w.created_at ?? 0, ...tickets.map((t) => t.updated_at ?? 0), ...runs.map((r) => r.finished_at ?? r.started_at ?? 0), ...notes.map((n) => n.created_at ?? 0));
 
 /** Proyectos de trabajo visibles, del proyecto indicado (o de todos los que puede ver), con estado y progreso. */
+// El flujo de entrega (work_pipeline.js) se engancha aquí sin importarlo (evita un ciclo): (db, workId, detail) => { state, label, progress, view } | null.
+let deliveryHook = null;
+export const setDeliveryHook = (fn) => { deliveryHook = fn; };
+function withDelivery(db, workId, st, detail) {
+  if (!deliveryHook) return { st, view: null };
+  try {
+    const r = deliveryHook(db, workId, detail);
+    if (!r) return { st, view: null };
+    return { st: { ...st, state: r.state, label: r.label, progress: r.progress }, view: r.view };
+  } catch { return { st, view: null }; }
+}
+
 export function listWork(db, access, { projectId = null, archived = false } = {}) {
   const f = access.sql('w.project_id');
   const rows = db.prepare(`SELECT w.* FROM work_projects w WHERE ${f.clause} ${projectId ? 'AND w.project_id = ?' : ''} AND w.archived_at IS ${archived ? 'NOT ' : ''}NULL ORDER BY w.updated_at DESC LIMIT 100`)
@@ -448,13 +461,15 @@ export function listWork(db, access, { projectId = null, archived = false } = {}
     const base = ticketsOf(db, w.id);
     const s = stateInputs(db, base);
     const pi = progressInputs(db, w, s);
-    const st = workState({ tickets: s.tickets, approvals: s.approvals.length, questions: s.questions.length, verified: pi.verified, deliverable: pi.deliverable, steps: pi.steps });
+    const base0 = workState({ tickets: s.tickets, approvals: s.approvals.length, questions: s.questions.length, verified: pi.verified, deliverable: pi.deliverable, steps: pi.steps });
+    const { st, view } = withDelivery(db, w.id, base0, { evidence: { steps: pi.steps }, tasks: s.tickets });
     const team = [...new Set(s.tickets.map((t) => t.assignee_id).filter(Boolean))];
     return {
       id: w.id, project_id: w.project_id, name: w.name, client: w.client, goal: w.goal, origin: w.origin, created_by: w.created_by, created_at: w.created_at,
       ...st, last_activity: lastActivity(w, base, s.runs),
       team: team.map((id) => ({ id, name: names.get(id)?.name ?? id })),
-      waiting_you: s.approvals.length + s.questions.length,
+      waiting_you: s.approvals.length + s.questions.length + (view?.plan?.status === 'propuesto' ? 1 : 0),
+      ...(view ? { delivery: { stage: view.stage, total: view.total, label: view.label, status: view.status } } : {}),
     };
   });
 }
@@ -477,7 +492,9 @@ export function workDetail(db, workId, { user = null, access = null } = {}) {
   const base = ticketsOf(db, workId);
   const s = stateInputs(db, base);
   const pi = progressInputs(db, w, s);
-    const st = workState({ tickets: s.tickets, approvals: s.approvals.length, questions: s.questions.length, verified: pi.verified, deliverable: pi.deliverable, steps: pi.steps });
+  const st0 = workState({ tickets: s.tickets, approvals: s.approvals.length, questions: s.questions.length, verified: pi.verified, deliverable: pi.deliverable, steps: pi.steps });
+  // Con flujo de entrega, el estado y el progreso son los de sus etapas (con su evidencia y el plan en Gestión).
+  const { st, view: delivery } = withDelivery(db, workId, st0, { evidence: { steps: pi.steps }, tasks: s.tickets });
   const notes = db.prepare('SELECT * FROM work_notes WHERE work_id = ? ORDER BY created_at DESC LIMIT 300').all(workId);
   const byId = new Map(s.tickets.map((t) => [t.id, t]));
   const consultaOf = new Map(s.consultas.filter((m) => m.consulta_ticket_id).map((m) => [m.consulta_ticket_id, m]));
@@ -591,9 +608,9 @@ export function workDetail(db, workId, { user = null, access = null } = {}) {
   return {
     id: w.id, name: w.name, client: w.client, goal: w.goal, origin: w.origin, created_by: w.created_by, conversation_id: w.conversation_id,
     project: project ?? { id: w.project_id, name: w.project_id }, archived_at: w.archived_at,
-    ...st, evidence: { deliverable: pi.deliverable, design: pi.ev.design, steps: pi.steps, unverified: tasks.filter((t) => t.status === 'done' && !t.verified).map((t) => ({ id: t.id, title: t.title })) },
+    ...st, delivery, evidence: { deliverable: pi.deliverable, design: pi.ev.design, steps: pi.steps, unverified: tasks.filter((t) => t.status === 'done' && !t.verified).map((t) => ({ id: t.id, title: t.title })) },
     flow: pi.flow ? { id: pi.flow.id, name: pi.flow.name, launched_at: pi.flow.launched_at, steps: pi.flow.steps.map((x, i) => ({ id: x.id, n: i + 1, name: x.name, owner: x.owner, ticket_id: x.ticket_id, depends_on: x.depends_on, verified: !!pi.steps?.[i]?.verified })) } : null,
-    started_at: startedAt, created_at: w.created_at, last_activity: lastActivity(w, base, s.runs, notes), next_step: next,
+    started_at: startedAt, created_at: w.created_at, last_activity: lastActivity(w, base, s.runs, notes), next_step: delivery ? delivery.label : next,
     waiting, team, people, tasks, insights, deliverables, feed: feedOf(db, w, { tasks, s, notes, feedback, nameOf }),
     can_feedback: !!user && (user.role === 'admin' || user.username === w.created_by),
     can_edit: !!user && (user.role === 'admin' || user.username === w.created_by),

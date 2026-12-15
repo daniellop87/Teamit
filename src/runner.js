@@ -26,6 +26,7 @@ import { pickConnectors, rankConnectors, toolBudget, toolSearchEnv, toolSearchOn
 import { HUMAN, chainPromptLines, resolveConsulta, sendMessages, takeNotices, ticketDepth } from './messaging.js';
 import { checkAccessAsk, isAccessAsk, toolsFirstLines } from './tools_first.js';
 import { afterStepRun, flowPromptLines, ingestFlowBlocks } from './work_flow.js';
+import { deliveryPromptLines, ingestDeliveryBlocks, isDeliveryStep } from './work_pipeline.js';
 import { rollupParents } from './rollup.js';
 import {
   parseBlock, parseDelegation, parseImprovements, parseMemories, parseMessages, parseSkillsUsed, parseSubagents,
@@ -945,13 +946,13 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   let browser = null;
   if (!audit && mode === 'plan') {
     try {
-      if (runtime.nativeMcp?.()) mcp = await nativeMcp({ db, vault: opts.vault ?? null, projectId, runId, agentId: agent.id, write: !proposeOnly });
+      if (runtime.nativeMcp?.()) mcp = await nativeMcp({ db, vault: opts.vault ?? null, projectId, runId, agentId: agent.id, write: !proposeOnly, delivery: isDeliveryStep(db, ticketId) });
       // Sin búsqueda de herramientas (p. ej. con un proxy propio), Claude Code manda todas las definiciones: si no caben,
       // solo entran los conectores que encajan con la tarea (y Gestión).
       if (mcp && !toolSearchOn() && mcp.est_tokens > toolBudget()) {
         const only = pickConnectors(db, mcp.servers, { text: query, budget: toolBudget() });
         mcp.cleanup();
-        mcp = await nativeMcp({ db, vault: opts.vault ?? null, projectId, runId, agentId: agent.id, write: !proposeOnly, only });
+        mcp = await nativeMcp({ db, vault: opts.vault ?? null, projectId, runId, agentId: agent.id, write: !proposeOnly, delivery: isDeliveryStep(db, ticketId), only });
       }
       // Herramientas permitidas en «Cerebro»: solo quitan (los cambios se siguen proponiendo y aprobando como siempre).
       mcp = restrictMcp(mcp, settings);
@@ -989,7 +990,7 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   // Lo que pide la tarea y, si es de un proyecto de trabajo, su objetivo (una tarea de un estudio de diseño es de diseño).
   const taskText = `${ticket.title} ${ticket.description ?? ''} ${workGoalOf(db, ticketId)}`;
   const designTask = !audit && isDesignRequest(taskText) && hubConnected(db, { projectId });
-  const prompt = buildPrompt({ db, ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...(audit ? [] : toolsFirstLines(db, mcp)), ...(audit ? [] : designHubLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: taskText, settings })), ...(designTask ? ['', getPrompt(db, 'hub.entregable'), ''] : []), ...(audit ? [] : infraLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: taskText, settings, design: designTask })), ...workRules(db), ...workPromptLines(db, ticketId), ...flowPromptLines(db, ticketId), ...panelPromptLines('ticket', db), ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
+  const prompt = buildPrompt({ db, ticket, comments, reports, project, connectors, agent, memories, notices, peers, canSpawn, auditLines: auditDigest(db, ticket), actionLines, secretLines, vmLines, mcpLines: [...mcpLines, ...(audit ? [] : toolsFirstLines(db, mcp)), ...(audit ? [] : designHubLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: taskText, settings })), ...(designTask ? ['', getPrompt(db, 'hub.entregable'), ''] : []), ...(audit ? [] : infraLines(db, { kind: 'ticket', agentId: agent.id, projectId, text: taskText, settings, design: designTask })), ...workRules(db), ...workPromptLines(db, ticketId), ...flowPromptLines(db, ticketId), ...deliveryPromptLines(db, ticketId), ...panelPromptLines('ticket', db), ...toolMemoryLines(db, { query })], peopleLines: peopleContextLines(db, { query }) });
   const promptCalls = scope.calls.slice(); // los bloques con los que se ha montado este encargo
   db.prepare(
     `INSERT INTO runs (id, ticket_id, agent_id, status, started_at, model, effort, complexity, route_reason, skills, mode, approval_id)
@@ -1246,7 +1247,8 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   if (ok && made.changes.length && autoAppliesChanges(level) && opts.vault && !proposeOnly) {
     for (const cid of made.changes.filter((c) => !ruled.handled.has(c))) {
       // Ni con autonomía total: lo que escribe en el tenant de un cliente (panel de auditorías M365) lo aprueba una persona.
-      try { const row = db.prepare('SELECT * FROM connector_actions WHERE id = ?').get(cid); if (row && changeRequest(db, row).critical.includes('tenant')) continue; } catch { continue; }
+      // Ni lo que escribe en Gestión: eso lo confirma siempre una persona con su clic.
+      try { const row = db.prepare('SELECT * FROM connector_actions WHERE id = ?').get(cid); const crit = row ? changeRequest(db, row).critical : []; if (crit.includes('tenant') || crit.includes('gestion')) continue; } catch { continue; }
       try { await applyChange(db, opts.vault, cid, AUTONOMY_USER, AUTONOMY_ACCESS); made.autoApplied = (made.autoApplied ?? 0) + 1; ruled.handled.add(cid); } catch { /* queda propuesto */ }
     }
   }
@@ -1274,7 +1276,8 @@ async function runTicketIn(db, runtime, ticketId, opts, scope) {
   workAfterRun(db, { ticketId, runId, agentId: agent.id, output, ok });
   // Flujo de trabajo: las mejoras que propone (la persona decide) y las tareas de los pasos que ya están listos.
   let flowNext = [];
-  try { if (ok) ingestFlowBlocks(db, { ticketId, agentId: agent.id, output }); flowNext = ok ? afterStepRun(db, ticketId) : []; } catch { flowNext = []; }
+  // Flujo de entrega: el alcance, lo que se sabe del hub y el plan en Gestión (una propuesta); luego, la etapa siguiente.
+  try { if (ok) ingestFlowBlocks(db, { ticketId, agentId: agent.id, output }); if (ok) ingestDeliveryBlocks(db, { ticketId, agentId: agent.id, output }); flowNext = ok ? afterStepRun(db, ticketId) : []; } catch { flowNext = []; }
   // Sus padres se ponen al día (una tarea con su resultado y sin hijas abiertas pasa a revisión).
   let rolled = [];
   try { rolled = rollupParents(db, ticketId, { canAct: await canAct(runtime) }); } catch { rolled = []; }

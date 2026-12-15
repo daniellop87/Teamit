@@ -1,0 +1,45 @@
+/* Proyecto › Flujo de entrega (proyecto_entrega.js). Superficies planas y líneas finas: el estado lo dicen el punto y la
+   etiqueta, sin barras de color a la izquierda, brillos ni degradados. Cabe a 1366×768. */
+.wd { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.wd-head, .wd-empty { display: flex; align-items: center; gap: 12px; background: var(--bg2); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; min-width: 0; }
+.wd-title { display: block; font-size: 14px; }
+
+.wd-strip { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.wd-dots { display: flex; gap: 4px; flex: none; }
+.wd-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--s2); border: 1px solid var(--line); }
+.wd-dot.s-hecho { background: var(--ok); border-color: var(--ok); }
+.wd-dot.s-en_curso { background: var(--blue, var(--ac)); border-color: var(--blue, var(--ac)); }
+.wd-dot.s-esperando { background: var(--warn); border-color: var(--warn); }
+.wd-dot.s-bloqueada { background: var(--bad); border-color: var(--bad); }
+.wd-dot.cur { outline: 1px solid var(--tx2); outline-offset: 1px; }
+.wd-label { font-size: 12.5px; color: var(--tx2); }
+
+.wd-stages { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.wd-stage { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.wd-stage.cur { border-color: var(--tx3); }
+.wd-sh { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wd-num { flex: none; width: 20px; height: 20px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 650; background: var(--s2); color: var(--tx2); }
+.wd-items { display: flex; flex-direction: column; gap: 8px; }
+.wd-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 13px; }
+.wd-item svg { flex: none; color: var(--tx3); }
+.wd-who { max-width: 45%; }
+.wd-checks { display: flex; flex-direction: column; gap: 2px; padding-left: 21px; }
+.wd-check { display: flex; gap: 5px; align-items: flex-start; font-size: 12px; color: var(--tx3); }
+.wd-check svg { flex: none; margin-top: 2px; }
+.wd-check.ok { color: var(--tx2); }
+.wd-check.ok svg { color: var(--ok); }
+
+.wd-plan { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.wd-changes { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 3px; max-height: 320px; overflow: auto; font-size: 12.5px; }
+.wd-change { padding: 2px 0; }
+.wd-change.phase { margin-top: 4px; font-weight: 600; }
+.wd-change.ok { color: var(--tx3); }
+.wd-tool { display: inline-block; min-width: 132px; margin-right: 8px; font: 11px var(--mono, monospace); color: var(--tx3); }
+.wd-err { color: var(--bad); }
+.wd-gaps { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; }
+.wd-gaps ul { margin: 6px 0 0; padding-left: 20px; }
+
+@media (max-width: 1400px) {
+  .wd-stages { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+  .wd-tool { min-width: 0; display: block; }
+}
