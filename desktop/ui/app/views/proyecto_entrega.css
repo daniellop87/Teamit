@@ -17,7 +17,9 @@
 .wd-stages { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
 .wd-stage { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .wd-stage.cur { border-color: var(--tx3); }
-.wd-sh { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wd-sh { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
+.wd-stitle { min-width: 0; white-space: normal; }
+.wd-iname { min-width: 0; overflow-wrap: anywhere; }
 .wd-num { flex: none; width: 20px; height: 20px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 650; background: var(--s2); color: var(--tx2); }
 .wd-items { display: flex; flex-direction: column; gap: 8px; }
 .wd-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 13px; }

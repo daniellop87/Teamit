@@ -48,12 +48,12 @@
       const items = s.items.map((it) => h('div', { class: 'wd-item' },
         h('div', { class: 'row', style: 'gap:8px;min-width:0' },
           icon(it.verified ? 'check' : it.ticket && it.ticket.running ? 'activity' : 'clock', 13),
-          h('span', { class: 'grow ellipsis' }, it.app_label ? it.app_label : it.name.replace(/^Etapa \d · /, '')),
+          h('span', { class: 'grow wd-iname' }, it.app_label ? it.app_label : it.name.replace(/^Etapa \d · /, '')),
           h('span', { class: 'muted small ellipsis wd-who' }, it.owner_name),
           it.ticket ? h('a', { class: 'small', onclick: () => c.openTask(it.ticket.id) }, 'Tarea') : null),
-        it.checks.length ? h('div', { class: 'wd-checks' }, it.checks.map((k) => h('div', { class: 'wd-check' + (k.ok ? ' ok' : '') }, icon(k.ok ? 'check' : 'clock', 11), h('span', { class: 'selectable' }, k.why)))) : null));
+        it.checks.length ? h('div', { class: 'wd-checks' }, it.checks.map((k) => h('div', { class: 'wd-check' + (k.ok ? ' ok' : '') }, icon(k.ok ? 'check' : 'clock', 11), h('span', { class: 'selectable' }, String(k.why || '').replace(/^.*›\s*/, ''))))) : null));
       return h('div', { class: 'wd-stage' + (s.n === v.stage && v.status !== 'hecho' ? ' cur' : '') },
-        h('div', { class: 'wd-sh' }, h('span', { class: 'wd-num' }, String(s.n)), h('b', { class: 'grow ellipsis' }, s.label), ui.badge(label, tone, { dot: true })),
+        h('div', { class: 'wd-sh' }, h('span', { class: 'wd-num' }, String(s.n)), h('b', { class: 'grow wd-stitle' }, s.label), ui.badge(label, tone, { dot: true })),
         items.length ? h('div', { class: 'wd-items' }, items) : s.n === 7 ? h('div', { class: 'muted small' }, v.status === 'hecho' ? 'Diseño escrito en el hub y plan creado en Gestión.' : 'Cuando el diseño tenga su evidencia en el hub y confirmes el plan en Gestión.') : null);
     }
 
