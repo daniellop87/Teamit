@@ -2,13 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { logEvent } from './events.js';
 import { isHubDesignWrite, looksLikeDesignHub } from './design_hub.js';
 import { isAuditKnownSafe, isTenantWrite } from './mcp/audit_tools.js';
+import { isGestionConnector, isGestionReadTool } from './gestion_guard.js';
 
 /** La herramienta de un conector tal y como la clasifica classifyTool (sabiendo si el conector es el hub de diseño). */
 export function toolForClassify(db, connectorId, name) {
   const t = db.prepare('SELECT name, destructive FROM mcp_tools WHERE connector_id = ? AND name = ?').get(connectorId, name) ?? { name };
   let hub = false;
   try { hub = isHubDesignWrite(name) && looksLikeDesignHub(db.prepare('SELECT name FROM mcp_tools WHERE connector_id = ?').all(connectorId).map((r) => r.name)); } catch { hub = false; }
-  return { ...t, hub };
+  let gestion = false;
+  try { gestion = isGestionConnector(db.prepare('SELECT name FROM connectors WHERE id = ?').get(connectorId)); } catch { gestion = false; }
+  return { ...t, hub, gestion };
 }
 
 /**
@@ -56,6 +59,7 @@ export const CRITICAL_CLASSES = {
   priority: 'es de prioridad alta o urgente (esas las decide siempre una persona)',
   machine: 'da una sesión en una máquina o escritura en un sistema',
   tenant: 'escribe en el tenant de Microsoft 365 de un cliente (lo aprueba siempre una persona)',
+  gestion: 'escribe en Gestión (tickets, tareas, proyectos): lo confirma siempre una persona',
 };
 
 // Palabras (en el nombre de la herramienta, troceado) que ponen una acción en cada clase.
@@ -77,6 +81,8 @@ export function classifyTool(tool = {}, args = null) {
   if (tool.destructive) classes.add('destructive');
   // Escribir en el tenant de un cliente (panel de auditorías M365): límite duro, nunca se recuerda ni va solo.
   if (isTenantWrite(tool.name)) classes.add('tenant');
+  // Escribir en Gestión: límite duro. Ni una regla «siempre», ni la autonomía, ni un plan aprobado lo hacen solos.
+  if (tool.gestion && !isGestionReadTool(tool.name)) classes.add('gestion');
   // El hub de diseño solo guarda diseños (no toca tenants): sus escrituras de diseño no son críticas y se pueden recordar.
   // Borrar elementos de un diseño sí (no entra en isHubDesignWrite).
   if (tool.hub && isHubDesignWrite(tool.name)) return [...classes];
@@ -246,6 +252,11 @@ export function createRule(db, input, { actor, access, critical = [], now = Date
   if (effect === 'allow' && r.kind === 'tool' && r.tool) {
     const cls = classifyTool(toolForClassify(db, r.connector_id, r.tool));
     if (cls.length) throw new PermissionError(`Esto no se puede recordar como «siempre»: ${criticalReason(cls).why}. Solo se puede permitir esta vez.`, 409);
+  }
+  // Gestión entera (o una escritura suya): nunca «siempre». Las escrituras en Gestión las confirma una persona cada vez.
+  if (effect === 'allow' && r.kind === 'tool' && r.connector_id && (!r.tool || !isGestionReadTool(r.tool))) {
+    const conn = db.prepare('SELECT name FROM connectors WHERE id = ?').get(r.connector_id);
+    if (isGestionConnector(conn)) throw new PermissionError(`Esto no se puede recordar como «siempre»: ${CRITICAL_CLASSES.gestion}. Solo se puede permitir esta vez.`, 409);
   }
   const { expires_at, work_id } = expiresFor(db, input.expiry ?? 'forever', clean(input.work_id, 64), now);
   // La misma regla vigente no se duplica: se devuelve la que ya hay (con la duración nueva).

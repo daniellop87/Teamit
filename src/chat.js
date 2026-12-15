@@ -27,6 +27,7 @@ import { changeSentence, forWhom } from './change_glance.js';
 import { makeAccess } from './access.js';
 import { decide as decidePermission, noteUse as noteRuleUse } from './permissions.js';
 import { changeRequest, describeChangeRow } from './permission_requests.js';
+import { assertGestionConfirmed, findPlaceholders } from './gestion_guard.js';
 import { applyTimeAction, chatTimeTurn, discardTimeAction } from './timeassist.js';
 import { applyChatAssignment, parseAssignAction, peopleContextLines } from './people.js';
 import { connectorCaller } from './timetrack.js';
@@ -1221,6 +1222,9 @@ async function applyConnectorCall(db, vault, action, conv, payload, user, access
   const tool = db.prepare('SELECT input_schema FROM mcp_tools WHERE connector_id = ? AND name = ?').get(conn.id, payload.tool);
   const bad = checkArgs(JSON.parse(tool.input_schema), payload.arguments);
   if (bad) throw new ChatError(`Los argumentos ya no son válidos: ${bad}`, 409);
+  try { assertGestionConfirmed(conn, payload.tool, user); } catch (err) { throw new ChatError(err.message, err.status); }
+  const holes = findPlaceholders(payload.arguments);
+  if (holes.length) throw new ChatError(`Los argumentos llevan marcadores sin resolver (${holes.join(', ')}): el IT Manager tiene que resolver los ids antes`, 422);
   // Se reserva la acción antes de ejecutar: si dos personas pulsan a la vez, solo una la hace.
   const claim = db.prepare("UPDATE chat_actions SET status = 'running', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'proposed'").run(Date.now(), user.username, action.id);
   if (Number(claim.changes) !== 1) throw new ChatError('Esta acción ya se está haciendo o ya se hizo', 409);

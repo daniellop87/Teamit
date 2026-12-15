@@ -1,4 +1,7 @@
 import { availableConnectors } from '../connectors.js';
+import { isGestionWrite } from '../gestion_guard.js';
+import { isHubDesignWrite } from '../design_hub.js';
+import { classifyTool, decide, toolForClassify } from '../permissions.js';
 import { getPrompt } from '../prompts.js';
 import { resolveArgs } from './remote.js';
 import { isTenantWrite } from './audit_tools.js';
@@ -37,10 +40,27 @@ function winShim(command, args, platform) {
 }
 
 /**
+ * ¿Hay una regla «permitir» vigente (y no crítica) para esta escritura de diseño del hub, para este agente y proyecto?
+ * Solo escrituras de diseño (set_*, crear_proyecto, crear_cliente…): nunca borrar, ni Gestión, ni tenants.
+ */
+// Lo que escribe el flujo de entrega en el hub (etapas 2 a 4): el cliente, el proyecto y sus secciones. Solo documentos de diseño.
+export const DELIVERY_HUB_WRITE = /^[a-z]+_(set_[a-z0-9_]+|crear_proyecto|crear_cliente|nueva_version|asignar_cliente)$|^vincular_cliente$/;
+/** En una tarea del flujo de entrega, las escrituras de diseño del hub van sin aprobación (no tocan sistemas del cliente). */
+export const deliveryAllows = (row, t) => isHubDesignWrite(t.name) && DELIVERY_HUB_WRITE.test(t.name) && !t.destructive && !isGestionWrite(row, t.name);
+
+export function ruleAllowsDesignWrite(db, row, t, { projectId = null, agentId = null } = {}) {
+  if (!isHubDesignWrite(t.name) || t.destructive || isGestionWrite(row, t.name)) return false;
+  try {
+    const critical = classifyTool(toolForClassify(db, row.id, t.name));
+    return decide(db, { kind: 'tool', agentId, projectId, connectorId: row.id, tool: t.name, target: null, critical, blocked: null }).decision === 'allow';
+  } catch { return false; }
+}
+
+/**
  * Prepara lo que hay que pasarle a Claude Code para un proyecto. Devuelve null si no hay nada que usar.
  * { config, strict, allowedTools, env, redact, cleanup, servers, index, skipped }
  */
-export async function nativeMcp({ db, vault = null, projectId = 'general', runId = 'run', write = true, platform = process.platform, agentId = MCP_AGENT_ID, only = null, exclude = null }) {
+export async function nativeMcp({ db, vault = null, projectId = 'general', runId = 'run', write = true, platform = process.platform, agentId = MCP_AGENT_ID, only = null, exclude = null, delivery = false }) {
   if (!mcpEnabled()) return null;
   const canWrite = write && autoWrite(db);
   const servers = [];
@@ -64,7 +84,11 @@ export async function nativeMcp({ db, vault = null, projectId = 'general', runId
     if (!row?.enabled) continue;
     const m = mcpOf(row);
     // Lo que escribe en el tenant de un cliente nunca va directo: siempre lo propone el agente y lo aprueba una persona.
-    const tools = toolsOf(db, row.id).filter((t) => SAFE.test(t.name) && !isTenantWrite(t.name) && (t.policy === 'allow' || (canWrite && t.policy === 'approve' && !t.destructive && t.decided)));
+    // Lo que escribe en Gestión tampoco: lo propone el agente y lo confirma una persona, siempre.
+    // Las escrituras de diseño del hub con una regla «permitir» vigente (las deja «Preparar el equipo»: solo tocan documentos de
+    // diseño) se usan directamente: así un agente rellena el diseño sin cinco propuestas por vuelta.
+    const tools = toolsOf(db, row.id).filter((t) => SAFE.test(t.name) && !isTenantWrite(t.name) && !isGestionWrite(row, t.name)
+      && (t.policy === 'allow' || (canWrite && t.policy === 'approve' && !t.destructive && t.decided) || (t.policy === 'approve' && ((delivery && deliveryAllows(row, t)) || ruleAllowsDesignWrite(db, row, t, { projectId, agentId })))));
     if (!tools.length) continue;
 
     let server;

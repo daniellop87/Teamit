@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { isGestionWrite } from '../gestion_guard.js';
 import { RunError } from '../errors.js';
 import { availableConnectors } from '../connectors.js';
 import { logEvent } from '../events.js';
@@ -265,6 +266,8 @@ export async function discoverTools(db, vault, connectorId, { timeoutMs = 30_000
       }
       // Lo que escribe en el tenant de un cliente nunca se usa sin aprobación, lo declare como lo declare el servidor.
       if (policy === 'allow' && isTenantWrite(name)) { policy = 'approve'; decided = 1; }
+      // Y lo que escribe en Gestión, igual: lo confirma siempre una persona.
+      if (policy === 'allow' && isGestionWrite(connector, name)) { policy = 'approve'; decided = 1; }
       upsert.run(connectorId, name, description, readOnly, destructive, schema, policy, decided, now);
     }
     db.prepare(`DELETE FROM mcp_tools WHERE connector_id = ? AND name NOT IN (${[...names].map(() => '?').join(',') || "''"})`).run(connectorId, ...names);
@@ -289,6 +292,7 @@ export function setToolPolicy(db, connectorId, toolName, policy, { confirm = fal
   if (!tool) throw new McpConfigError('Herramienta no encontrada: lista las herramientas del conector primero', 404);
   if (policy === 'allow' && tool.destructive) throw new McpConfigError('Una herramienta que declara borrar o destruir no puede usarse sin aprobación', 409);
   if (policy === 'allow' && isTenantWrite(toolName)) throw new McpConfigError('Esta herramienta escribe en el tenant de un cliente: siempre la aprueba una persona', 409);
+  if (policy === 'allow' && isGestionWrite(connector, toolName)) throw new McpConfigError('Esta herramienta escribe en Gestión: siempre la confirma una persona', 409);
   if (policy === 'allow' && !tool.read_only && !confirm) {
     throw new McpConfigError('Esta herramienta no declara ser de solo lectura. Si estás seguro de que solo consulta, confírmalo (confirm: true).', 409);
   }
@@ -328,6 +332,7 @@ export function looksReadOnly(tool) {
 /** Política recomendada: lo que solo consulta lo usan solos; todo lo demás es un cambio (pide aprobación). */
 export function recommendedPolicy(tool, connector = null) {
   if (isTenantWrite(tool.name)) return 'approve';
+  if (connector && isGestionWrite(connector, tool.name)) return 'approve';
   if (connector && isAuditSpec(mcpOf(connector))) return auditPolicy(tool.name);
   return looksReadOnly(tool) ? 'allow' : 'approve';
 }
@@ -613,7 +618,7 @@ export function assertCallable(db, connector, toolName, kind) {
   if (!isPinned(connector)) throw new McpConfigError('El comando del conector cambió desde que se revisó: vuelve a listar sus herramientas', 409);
   const tool = toolsOf(db, connector.id).find((t) => t.name === toolName);
   if (!tool) throw new McpConfigError(`El conector no tiene la herramienta «${toolName}»`, 404);
-  const ok = kind === 'read' ? tool.policy === 'allow' && !isTenantWrite(toolName) : tool.policy === 'allow' || tool.policy === 'approve';
+  const ok = kind === 'read' ? tool.policy === 'allow' && !isTenantWrite(toolName) && !isGestionWrite(connector, toolName) : tool.policy === 'allow' || tool.policy === 'approve';
   if (!ok) throw new McpConfigError(kind === 'read' ? `«${toolName}» no se puede usar sin aprobación` : `«${toolName}» no está permitida`, 403);
   return tool;
 }

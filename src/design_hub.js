@@ -79,7 +79,7 @@ export const isHubReadTool = (name, description = '') => HUB_READ.test(String(na
  * vincular_cliente…)? Solo guardan diseños en el hub y no tocan tenants: no son críticas (se pueden recordar como «siempre»).
  * Borrar elementos (_eliminar_items) no entra: borrar sigue siendo crítico.
  */
-const HUB_DESIGN_WRITE = new RegExp(`^((${HUB_CHANNELS.join('|')})_(set_[a-z_]+|crear_proyecto|nueva_version|importar_[a-z_]+|asignar_cliente|enlace_info_cliente|proponer_[a-z_]+|aplicar_[a-z_]+|generar_[a-z_]+|construir_[a-z_]+|simular_[a-z_]+|analizar_[a-z_]+|recoger_[a-z_]+|mover_a_pagina|ordenar|enlazar_diseno|traer_disenos_cliente|sustituir_equipo|exportar_drawio|comprobar_antes_de_ejecutar|verificar_ejecucion|matriz_usuarios|impacto_estado_actual|usos_grupos|sugerencias_[a-z_]+|guia_faseado)|vincular_cliente|proponer_vinculos|cargar_organizaciones_gestion)$`);
+const HUB_DESIGN_WRITE = new RegExp(`^((${HUB_CHANNELS.join('|')})_(set_[a-z_]+|crear_proyecto|crear_cliente|nueva_version|importar_[a-z_]+|asignar_cliente|enlace_info_cliente|proponer_[a-z_]+|aplicar_[a-z_]+|generar_[a-z_]+|construir_[a-z_]+|simular_[a-z_]+|analizar_[a-z_]+|recoger_[a-z_]+|mover_a_pagina|ordenar|enlazar_diseno|traer_disenos_cliente|sustituir_equipo|exportar_drawio|comprobar_antes_de_ejecutar|verificar_ejecucion|matriz_usuarios|impacto_estado_actual|usos_grupos|sugerencias_[a-z_]+|guia_faseado)|vincular_cliente|proponer_vinculos|cargar_organizaciones_gestion)$`);
 export const isHubDesignWrite = (name) => HUB_DESIGN_WRITE.test(String(name)) && !/_eliminar_items$/.test(String(name));
 
 /**

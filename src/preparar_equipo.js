@@ -53,7 +53,7 @@ export function classifyByName(name) {
 /* ------------------------------------------------------------------ escrituras de diseño del hub */
 
 const CH = HUB_CHANNELS.join('|');
-const DESIGN_RULE = new RegExp(`^((${CH})_(set_[a-z0-9_]+|crear_proyecto|nueva_version|asignar_cliente|eliminar_items)|vincular_cliente|mapas_[a-z0-9_]+)$`);
+const DESIGN_RULE = new RegExp(`^((${CH})_(set_[a-z0-9_]+|crear_proyecto|crear_cliente|nueva_version|asignar_cliente|eliminar_items)|vincular_cliente|mapas_[a-z0-9_]+)$`);
 // Lo que toca sistemas reales o ejecuta scripts contra un tenant: nunca entra en una regla, sigue preguntando.
 export const DESIGN_EXCLUDE = [/recoger/, /ejecutar/, /^grupos_generar_script/, /^[a-z]+_importar_[a-z0-9_]*panel$/];
 
