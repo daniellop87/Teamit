@@ -74,10 +74,14 @@ export function flowView(db, workId, { detail = null } = {}) {
   };
 }
 
-/** ¿Están hechas (o al menos entregadas) las dependencias de un paso? */
+/**
+ * ¿Están hechas (o al menos entregadas) las dependencias de un paso? En el flujo de entrega (pasos con etapa), solo cuenta lo
+ * verificado con evidencia: una etapa no empieza porque la anterior se cerrara sin escribir lo que pedía.
+ */
 function readyStep(all, step, checks, tasks) {
   return (step.depends_on ?? []).every((id) => {
     if (checks.get(id)?.verified) return true;
+    if (step.stage != null) return false;
     const dep = all.find((x) => x.id === id);
     if (!dep) return true;
     const t = dep.ticket_id ? tasks.get(dep.ticket_id) : null;
@@ -414,6 +418,11 @@ export function criterionText(c) {
   if (c === 'tarea') return 'la tarea está hecha con evidencia';
   if (c === 'diseno_hub') return 'hay un diseño escrito en el hub de diseño';
   if (c === 'huecos') return 'se han revisado los huecos del diseño';
+  if (c === 'alcance') return 'el IT Manager ha decidido qué miniaplicaciones del hub aplican';
+  if (c === 'hub_cliente') return 'el cliente está en el hub (encontrado o creado, enlazado con Gestión)';
+  if (String(c).startsWith('hub_proyecto:')) return `hay un proyecto de ${String(c).slice(13)} en el hub para el cliente`;
+  if (String(c).startsWith('hub_set:')) return `se han escrito las secciones del diseño de ${String(c).slice(8)} en el hub`;
+  if (c === 'plan_gestion') return 'el plan en Gestión está propuesto para que lo confirme la persona';
   return `se ha usado ${c.replace(':', ' › ')}`;
 }
 
@@ -474,9 +483,14 @@ export function afterStepRun(db, ticketId) {
   try {
     const step = db.prepare('SELECT s.flow_id, f.work_id FROM work_flow_steps s JOIN work_flows f ON f.id = s.flow_id WHERE s.ticket_id = ?').get(ticketId);
     if (!step) return [];
+    // Flujo de entrega: la etapa siguiente se encola sola, y la que se cerró sin su evidencia se relanza (con tope).
+    if (afterStepHook) return afterStepHook(db, step.work_id, ticketId) ?? readySteps(db, step.work_id);
     return readySteps(db, step.work_id);
   } catch { return []; }
 }
+// work_pipeline.js se engancha aquí (sin importarlo, para no crear un ciclo): (db, workId, ticketId) => ids | null.
+let afterStepHook = null;
+export const setAfterStepHook = (fn) => { afterStepHook = fn; };
 
 /* ---------------------------------------------------------------- lo que sabe cada agente */
 

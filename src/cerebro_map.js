@@ -23,6 +23,15 @@ const WORKER = fileURLToPath(import.meta.url);
  * aparecer en el mapa o estar aquí con su motivo).
  */
 export const CONDITIONAL_BLOCKS = {
+  'entrega.contexto': 'Solo en las tareas de un proyecto con flujo de entrega (estudios y diseños que terminan en el hub y en un plan en Gestión).',
+  'entrega.alcance': 'Solo en la etapa 1 (alcance) del flujo de entrega, para el IT Manager.',
+  'entrega.cliente': 'Solo en la etapa 2 (cliente en el hub) del flujo de entrega.',
+  'entrega.proyecto': 'Solo en la etapa 3 (proyecto de diseño por miniaplicación) del flujo de entrega.',
+  'entrega.rellenar': 'Solo en la etapa 4 (rellenar el diseño con datos reales) del flujo de entrega.',
+  'entrega.revision': 'Solo en la etapa 5 (revisión de huecos y resumen) del flujo de entrega.',
+  'entrega.plan': 'Solo en la etapa 6 (plan en Gestión, una sola propuesta) del flujo de entrega.',
+  'entrega.consulta_sin_dato': 'Solo cuando un agente intenta consultar desde una consulta o la respuesta fue «no puedo»: se pide el dato como mejora.',
+  'tickets.cambios.marcadores': 'Solo cuando un agente propone un cambio o un plan en Gestión con marcadores sin resolver («<id>», «{{organizacion}}»): se le devuelve para que los resuelva.',
   'tickets.modo_plan': 'Solo en proyectos cuya autonomía pide aprobar el plan antes de actuar.',
   'manager.ensenado.intro': 'Solo cuando la persona le ha enseñado al IT Manager cómo actuar («Así no», «Hazlo siempre así»): encabeza esas reglas en las revisiones y en los encargos.',
   'manager.encargo.intro': 'Solo en las tareas que el IT Manager encarga a un agente desde un aviso.',

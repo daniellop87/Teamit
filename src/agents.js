@@ -85,7 +85,7 @@ export function createAgent(db, f) {
   db.prepare(
     `INSERT INTO agents (id, name, title, department, manager_id, system_prompt, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  ).run(id, f.name, f.title, f.department, f.manager_id, f.system_prompt, Date.now());
+  ).run(id, f.name, f.title, f.department, f.manager_id ?? null, f.system_prompt, Date.now());
   for (const k of ['model_mode', 'model', 'effort', 'budget_usd_month']) {
     if (k in f) db.prepare(`UPDATE agents SET ${k} = ? WHERE id = ?`).run(f[k], id);
   }

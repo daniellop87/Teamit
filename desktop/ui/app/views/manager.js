@@ -73,7 +73,9 @@ TM.view('manager', {
           h('div', { class: 'muted small' }, week(w.week)),
           h('div', { class: 'mg-wc' }, mode, train), clients);
       });
-      return [settings, h('h2', { class: 'mg-h2' }, 'Qué vigilo'), h('div', { class: 'mg-watches' }, watches)];
+      // Pausa de la actualización: todas apagadas mientras se ajustan (se encienden aquí, una a una, con su modo).
+      const paused = d.watch_pause ? h('div', { class: 'notice', role: 'status' }, icon('tune', 16), h('span', null, d.watch_pause.notice)) : null;
+      return [settings, h('h2', { class: 'mg-h2' }, 'Qué vigilo'), paused, h('div', { class: 'mg-watches' }, watches)];
     }
 
     async function aprendido() {

@@ -9,6 +9,7 @@ import { assertCallable, checkArgs, createMcpPool, mcpCatalog } from './mcp/regi
 import { BROWSER_ID, applyBrowserAction, browserCatalog } from './browser/index.js';
 import { describeChange } from './change_glance.js';
 import { describeChangeRow } from './permission_requests.js';
+import { assertGestionConfirmed, findPlaceholders } from './gestion_guard.js';
 
 /**
  * Cambios en sistemas externos que propone un agente mientras trabaja en un ticket (bloque ```cambios).
@@ -50,6 +51,15 @@ export function proposalPromptLines(catalog) {
   ];
 }
 
+/** Le dice al agente (en su tarea) que un cambio no se ha propuesto porque lleva marcadores sin resolver. */
+function rejectedPlaceholders(db, ticket, agent, conn, tool, holes, now) {
+  try {
+    db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), ticket.id, 'Teamit',
+      getPrompt(db, 'tickets.cambios.marcadores', { cambio: `${conn.name} › ${tool}`, marcadores: holes.join(', ') }), now);
+    logEvent(db, { actor: `agent:${agent.id}`, type: 'change_placeholder_rejected', entity_type: 'ticket', entity_id: ticket.id, project_id: ticket.project_id ?? null, detail: { connector: conn.id, tool, holes } });
+  } catch { /* el aviso es un extra */ }
+}
+
 /** Lee el bloque ```cambios de la respuesta de un agente y guarda las propuestas válidas. Devuelve sus ids. */
 export function recordProposals(db, { output, ticket, agent, projectId }) {
   const catalog = proposableCatalog(db, projectId);
@@ -63,6 +73,12 @@ export function recordProposals(db, { output, ticket, agent, projectId }) {
     const tool = conn?.tools.find((t) => t.name === raw.tool);
     const args = raw.arguments && typeof raw.arguments === 'object' && !Array.isArray(raw.arguments) ? raw.arguments : {};
     if (!conn || !tool || checkArgs(tool.raw_schema, args)) continue;
+    // Un marcador sin resolver («<tecnico_id Victor Alonso>») no llega a ser propuesta: el agente resuelve el id antes.
+    const holes = findPlaceholders(args);
+    if (holes.length) {
+      rejectedPlaceholders(db, ticket, agent, conn, tool.name, holes, now);
+      continue;
+    }
     // Lo mismo ya hecho en esta tarea (mismo conector, herramienta y argumentos, en las últimas 24 h) no se vuelve a hacer:
     // al seguir con los resultados, un agente que repite el paso crearía el elemento dos veces.
     const done = db.prepare("SELECT id FROM connector_actions WHERE status = 'applied' AND source_type = 'ticket' AND source_id = ? AND connector_id = ? AND tool = ? AND arguments = ? AND decided_at >= ?")
@@ -117,6 +133,10 @@ export async function applyAction(db, vault, id, user, access) {
   const conn = db.prepare('SELECT * FROM connectors WHERE id = ?').get(a.connector_id);
   if (!conn || !availableConnectors(db, projectId).some((c) => c.id === conn.id)) throw new ActionError('El conector ya no está disponible en este proyecto', 409);
   const args = JSON.parse(a.arguments);
+  // Barreras duras: en Gestión solo escribe una persona con su clic; y nada sale con un marcador sin resolver.
+  try { assertGestionConfirmed(conn, a.tool, user); } catch (err) { throw new ActionError(err.message, err.status); }
+  const holes = findPlaceholders(args);
+  if (holes.length) throw new ActionError(`Los argumentos llevan marcadores sin resolver (${holes.join(', ')}): descártalo o pide al agente que resuelva los ids`, 422);
   try {
     const tool = assertCallable(db, conn, a.tool, 'approved');
     const bad = checkArgs(tool.input_schema, args);

@@ -8,12 +8,27 @@ import { bareTool as bare } from './infra_sources.js';
 
 const parse = (t, fb) => { try { return JSON.parse(t) ?? fb; } catch { return fb; } };
 const HUB_CHANNEL = /^(intune|tenants|grupos|correo|ficheros|infra|cloud|backup|redes|mapas)_/;
-const HUB_WRITE = /^(intune|tenants|grupos|correo|ficheros|infra|cloud|backup|redes|mapas)_(crear_proyecto|nueva_version|set_[a-z_]+|importar_[a-z_]+|aplicar_[a-z_]+|asignar_cliente|generar_[a-z_]+|proponer_[a-z_]+)$|^vincular_cliente$/;
+const HUB_WRITE = /^(intune|tenants|grupos|correo|ficheros|infra|cloud|backup|redes|mapas)_(crear_proyecto|crear_cliente|nueva_version|set_[a-z_]+|importar_[a-z_]+|aplicar_[a-z_]+|asignar_cliente|enlace_info_cliente|generar_[a-z_]+|proponer_[a-z_]+)$|^vincular_cliente$/;
 const HUB_GAPS = /^(intune|tenants|grupos|correo|ficheros|infra|cloud|backup|redes|mapas)_huecos$/;
 const isHubName = (name) => /dise[ñn]ador|design|hub/i.test(String(name ?? ''));
 const ID_KEYS = ['proyecto_id', 'project_id', 'id_proyecto', 'proyecto', 'id'];
 const VERSION_KEYS = ['version', 'version_id', 'versión'];
 const pick = (o, keys) => { for (const k of keys) if (o && o[k] != null && o[k] !== '') return String(o[k]); return ''; };
+
+// Flujo de entrega (src/work_pipeline.js): lo que cuenta como evidencia de cada etapa.
+const HUB_CLIENT = /(^|_)(crear_cliente|asignar_cliente|info_cliente|enlace_info_cliente|set_info_cliente)$|^vincular_cliente$/;
+/** Secciones distintas (set_*) que tiene que escribir el especialista para dar por rellenado el diseño de una miniapp. */
+export const SET_MIN = 2;
+
+/** Lo que el flujo de entrega sabe de un proyecto (alcance, cliente y proyectos del hub, plan en Gestión), o null. */
+export function pipelineFacts(db, workId) {
+  try {
+    const p = db.prepare('SELECT * FROM work_pipelines WHERE work_id = ?').get(workId);
+    if (!p) return null;
+    const plan = db.prepare("SELECT status FROM work_gestion_plans WHERE work_id = ? AND status != 'descartado' ORDER BY created_at DESC LIMIT 1").get(workId);
+    return { apps: parse(p.apps, []), scope_at: p.scope_at, hub_client: p.hub_client, hub_projects: parse(p.hub_projects, {}), plan: plan?.status ?? null, status: p.status };
+  } catch { return null; }
+}
 
 /** Las llamadas que salieron bien de una ejecución, normalizadas. */
 export function callsOfRun(run) {
@@ -111,6 +126,33 @@ export function criterionMet(c, { ev, step, ticketOk }) {
   if (s === 'tarea') return { ok: !!ticketOk, why: ticketOk ? 'Tarea hecha con evidencia' : 'La tarea no está hecha con evidencia' };
   if (s === 'diseno_hub') return { ok: ev.design.written.length > 0, why: ev.design.written.length ? `Diseño en el hub${ev.design.ids[0] ? ` (${ev.design.ids[0]})` : ''}` : 'Falta el diseño en el hub' };
   if (s === 'huecos') return { ok: ev.design.gaps, why: ev.design.gaps ? 'Huecos revisados' : 'Faltan los huecos del diseño' };
+  // Flujo de entrega: alcance decidido, cliente en el hub, proyecto por miniapp, secciones escritas y plan en Gestión.
+  const p = ev.pipeline ?? null;
+  if (s === 'alcance') {
+    const ok = !!(p?.scope_at && p.apps?.length);
+    return { ok, why: ok ? `Alcance: ${p.apps.join(', ')}` : 'Falta decidir qué miniaplicaciones aplican (bloque «alcance»)' };
+  }
+  if (s === 'hub_cliente') {
+    const hit = ev.calls.find((c) => c.hub && HUB_CLIENT.test(c.tool));
+    const ok = !!hit || !!p?.hub_client;
+    return { ok, why: hit ? `Cliente en el hub (${hit.tool})` : p?.hub_client ? `Cliente en el hub: ${p.hub_client}` : 'Falta encontrar o crear el cliente en el hub' };
+  }
+  if (s.startsWith('hub_proyecto:')) {
+    const app = s.slice(13);
+    const hit = ev.calls.find((c) => [`${app}_crear_proyecto`, `${app}_leer_proyecto`, `${app}_asignar_cliente`].includes(c.tool));
+    const ok = !!hit || !!p?.hub_projects?.[app];
+    return { ok, why: hit ? `Proyecto de ${app} en el hub (${hit.tool})` : ok ? `Proyecto de ${app}: ${p.hub_projects[app]}` : `Falta el proyecto de ${app} en el hub` };
+  }
+  if (s.startsWith('hub_set:')) {
+    const app = s.slice(8);
+    const done = [...new Set(ev.calls.filter((c) => c.tool.startsWith(`${app}_set_`)).map((c) => c.tool))];
+    return { ok: done.length >= SET_MIN, why: done.length ? `${done.length} ${done.length === 1 ? 'sección escrita' : 'secciones escritas'} en ${app}: ${done.slice(0, 6).join(', ')}${done.length < SET_MIN ? ` (mínimo ${SET_MIN})` : ''}` : `Falta escribir las secciones de ${app} en el hub` };
+  }
+  if (s === 'plan_gestion') {
+    const st = p?.plan ?? null;
+    const ok = ['propuesto', 'aplicando', 'aplicado'].includes(st);
+    return { ok, why: st === 'aplicado' ? 'Plan creado en Gestión' : st === 'propuesto' ? 'Plan propuesto: espera tu confirmación' : st === 'fallido' ? 'El plan en Gestión no se pudo crear' : 'Falta el plan en Gestión' };
+  }
   const tool = s.includes(':') ? s.slice(s.indexOf(':') + 1) : s;
   const hit = ev.calls.find((c) => c.tool === tool);
   return { ok: !!hit, why: hit ? `${hit.connector || 'conector'} › ${tool}` : `Falta usar ${tool}` };
@@ -125,6 +167,7 @@ export function stepCheck(step, { ev, ticket, tickets }) {
   const criteria = (Array.isArray(step.criteria) ? step.criteria : parse(step.criteria, [])) || [];
   const list = criteria.length ? criteria : (ticket ? ['tarea'] : ['persona']);
   const checks = list.map((c) => ({ criterion: c, ...criterionMet(c, { ev, step, ticketOk }) }));
-  if (ticket && !list.includes('tarea')) checks.unshift({ criterion: 'tarea', ok: ticketOk || ticket.status === 'done' && !!step.confirmed, why: ticketOk ? 'Tarea hecha con evidencia' : ticket.status === 'done' ? 'La tarea se cerró sin evidencia' : 'La tarea no está hecha' });
+  // Flujo de entrega: la etapa la cierra su propia evidencia (lo escrito en el hub, el alcance, el plan), no el estado de la tarea.
+  if (ticket && step.stage == null && !list.includes('tarea')) checks.unshift({ criterion: 'tarea', ok: ticketOk || ticket.status === 'done' && !!step.confirmed, why: ticketOk ? 'Tarea hecha con evidencia' : ticket.status === 'done' ? 'La tarea se cerró sin evidencia' : 'La tarea no está hecha' });
   return { verified: checks.every((c) => c.ok), checks };
 }

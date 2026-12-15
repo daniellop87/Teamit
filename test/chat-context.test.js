@@ -255,7 +255,8 @@ test('si no cabe, se resume, se dejan solo los conectores necesarios y se reinte
   const many = (prefix, n) => Array.from({ length: n }, (_, i) => `${prefix}_${i}`);
   syncNative(db, { servers: [
     { name: 'claude_ai_Disenador', title: 'Diseñador de Migración IT', status: 'connected', tools: [...many('intune_leer_proyecto', 200), ...many('correo_set_buzones', 200)] },
-    { name: 'claude_ai_Gestion', title: 'Gestión BandIT', status: 'connected', tools: many('crear_ticket', 40) },
+    // Gestión: sus escrituras nunca llegan al agente (las confirma una persona); entra por sus lecturas.
+    { name: 'claude_ai_Gestion', title: 'Gestión BandIT', status: 'connected', tools: [...many('crear_ticket', 40), 'listar_proyectos', 'ver_ticket'] },
     { name: 'claude_ai_Holded', title: 'Holded', status: 'connected', tools: many('holded_list_documents', 40) },
   ] }, 'test');
   db.prepare("UPDATE connectors SET enabled = 1 WHERE type = 'mcp'").run();

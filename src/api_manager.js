@@ -4,6 +4,7 @@ import {
 } from './manager.js';
 import { connectorCaller } from './timetrack.js';
 import { WatchError } from './watch.js';
+import { watchPauseState } from './watch_pause.js';
 
 /**
  * «El Manager digiere» (/api/manager). Todo es de quien pregunta: nadie ve ni toca lo de otra persona.
@@ -38,7 +39,7 @@ export async function managerApi({ db, runtime, vault, worker = null, req, res, 
     if (!what && req.method === 'GET') {
       const watches = db.prepare('SELECT * FROM watches WHERE created_by = ? ORDER BY created_at').all(me.username).map((w) => watchView(db, w));
       const agents = db.prepare("SELECT id, name FROM agents WHERE retired_at IS NULL AND kind != 'sub' ORDER BY name").all();
-      send(200, { settings: managerSettings(db, me), watches, rules: listRules(db, me), labels: LABELS, agents });
+      send(200, { settings: managerSettings(db, me), watches, rules: listRules(db, me), labels: LABELS, agents, watch_pause: watchPauseState(db, me) });
       return true;
     }
     if (what === 'settings' && !id && req.method === 'PUT') { send(200, { settings: saveManagerSettings(db, me, await body()) }); return true; }

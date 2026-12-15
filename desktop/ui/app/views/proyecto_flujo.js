@@ -15,6 +15,8 @@
     const { h, ui, api, icon } = T();
     const d = c.d;
     const box = h('div', { class: 'wf' });
+    // El flujo de entrega (estudios y diseños): sus etapas, el plan en Gestión y «Relanzar con el flujo de entrega».
+    const delivery = T().workDelivery ? T().workDelivery.view(c) : '';
     const base = 'work/' + d.id + '/flow';
     const call = async (path, method, body, ok) => {
       try {
@@ -145,14 +147,14 @@
       if (!v) { box.replaceChildren(T().ui.loading()); return; }
       if (!v.steps.length) {
         const tpl = v.templates.find((t) => t.id === v.suggested) || v.templates[0];
-        box.replaceChildren(head(v), proposals(v) || '', T().ui.card({ body: T().ui.empty('Este proyecto todavía no tiene flujo',
+        box.replaceChildren(delivery, head(v), proposals(v) || '', T().ui.card({ body: T().ui.empty('Este proyecto todavía no tiene flujo',
           'Un flujo dice qué pasos hay, quién hace cada uno, con qué fuentes y cuándo está hecho. El equipo trabaja siguiéndolo y el progreso cuenta los pasos comprobados.',
           { icon: 'list', action: c.canAct ? h('div', { class: 'row wrap', style: 'gap:8px;justify-content:center' },
             tpl ? T().ui.btn('Usar «' + tpl.name + '»', { primary: true, icon: 'check', onclick: () => useTemplate(v, tpl.id) }) : null,
             T().ui.btn('Escribir los pasos', { ghost: true, icon: 'list', onclick: () => fromText(v) })) : null }) }));
         return;
       }
-      box.replaceChildren(head(v), proposals(v) || '', diagram(v) || '', h('div', { class: 'wf-steps' }, v.steps.map((s, i) => stepRow(s, v, i))),
+      box.replaceChildren(delivery, head(v), proposals(v) || '', diagram(v) || '', h('div', { class: 'wf-steps' }, v.steps.map((s, i) => stepRow(s, v, i))),
         h('div', { class: 'muted small' }, 'Si un agente ve que a un paso le falta algo, lo propone aquí arriba como mejora. Si no se puede hacer por falta de una herramienta, lo pide como mejora de herramienta.'));
     }
 

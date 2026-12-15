@@ -5,6 +5,7 @@ import { listMessages, postMessage, postPrivate, privateThreads, chatTeam } from
 import { linksText, workLinks } from './work_links.js';
 import { CHANNEL_INFO } from './design_hub.js';
 import { answerQuestion } from './messaging.js';
+import { applyGestionPlan, discardGestionPlan, pipelineView, startDelivery } from './work_pipeline.js';
 import { fixNeed } from './work_needs.js';
 import { addStep, applyTemplate, confirmStep, decideProposal, deleteStep, flowView, launchFlow, reorderSteps, stepsFromText, updateStep } from './work_flow.js';
 import { FeedbackError, agentFeedback, deleteFeedback, giveFeedback, updateFeedback } from './agent_feedback.js';
@@ -22,6 +23,9 @@ import { FeedbackError, agentFeedback, deleteFeedback, giveFeedback, updateFeedb
  *   POST   /api/feedback                       lo mismo fuera de un encargo (desde su ficha). Administradores.
  *   PATCH  /api/feedback/:id  · DELETE         cambiarlo u olvidarlo. Quien lo dijo o un administrador.
  *   GET    /api/work/:id/chat?with=<agente>    la conversación del equipo o, con «with», la privada de quien pregunta con ese agente.
+ *   GET    /api/work/:id/delivery              el flujo de entrega (etapas, evidencia y plan en Gestión);
+ *          POST .../delivery/start|relaunch     ponerlo en marcha o relanzarlo desde la etapa 1;
+ *          POST .../delivery/plan/:p/confirm|discard  crear en Gestión el plan (con la cuenta de quien confirma) o descartarlo.
  *   GET    /api/work/:id/flow                  el flujo de trabajo: pasos, su estado y comprobación, propuestas y plantillas.
  *   POST   /api/work/:id/flow/template|text|reorder|launch · /flow/steps (POST, PATCH/DELETE /:step, POST /:step/confirm)
  *          /flow/proposals/:p/accept|reject      cambiar el flujo, del texto a pasos, aceptar mejoras y «Relanzar según el flujo».
@@ -97,6 +101,21 @@ export async function workApi({ db, req, res, url, user, parts, h, access, runti
       if (sub3 === 'move') return send(200, moveTask(db, h.jobs, work, sub2, b.column, c));
     }
     // Flujo de trabajo: verlo cualquiera del proyecto; cambiarlo y lanzarlo, quien lo pidió o un administrador.
+    // El flujo de entrega: etapas con su evidencia, el plan en Gestión (se confirma o se descarta) y «Relanzar con el flujo de entrega».
+    if (sub === 'delivery') {
+      if (m === 'GET' && !sub2) return send(200, { pipeline: pipelineView(db, id), can_act: canAct(user, work) });
+      if (m === 'POST' && (sub2 === 'start' || sub2 === 'relaunch')) {
+        act();
+        const r = startDelivery(db, ctx.worker, id, { by: `user:${user.username}`, relaunch: sub2 === 'relaunch' || !!pipelineView(db, id) });
+        return send(200, r);
+      }
+      if (m === 'POST' && sub2 === 'plan') {
+        act();
+        const [, , , , planId, verb] = parts;
+        if (verb === 'confirm') return send(200, await applyGestionPlan(db, vault, id, planId, user));
+        if (verb === 'discard') return send(200, { pipeline: discardGestionPlan(db, id, planId, user) });
+      }
+    }
     if (sub === 'flow') {
       const [, , , , p4, p5] = parts;
       if (m === 'GET' && !sub2) return send(200, flowView(db, id));
@@ -131,7 +150,7 @@ export async function workApi({ db, req, res, url, user, parts, h, access, runti
         const d = workDetail(db, id, { user, access });
         return send(200, { ...d, ...workCockpit(db, d), channels: Object.fromEntries(Object.entries(CHANNEL_INFO).map(([k, v]) => [k, v.label])) });
       }
-      if (id && sub && ['connectors', 'chat', 'items', 'questions', 'tasks', 'links', 'needs', 'flow'].includes(sub)) return await cockpitRoutes({ id, sub, sub2, parts });
+      if (id && sub && ['connectors', 'chat', 'items', 'questions', 'tasks', 'links', 'needs', 'flow', 'delivery'].includes(sub)) return await cockpitRoutes({ id, sub, sub2, parts });
       if (id && !sub && m === 'PATCH') {
         updateWork(db, id, await h.readJson(req), { user, access });
         return send(200, workDetail(db, id, { user, access }));
