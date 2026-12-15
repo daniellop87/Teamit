@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { getPrompt } from './prompts.js';
 import { logEvent } from './events.js';
 import { addWorkNote, workOfTicket } from './work.js';
+import { recordToolRequests } from './hub_requests.js';
 
 const MAX_PER_RUN = 5;
 const MAX_ROUNDS = 3; // consultas por ticket: evita conversaciones infinitas entre agentes
@@ -17,6 +18,34 @@ const MAX_QUESTIONS = 3; // preguntas a la persona por ticket: que no se convier
 export const CONSULT_MAX_DEPTH = 3;
 export const CONSULT_MAX_PER_ROOT = 5;
 export const CONSULT_REUSE_MS = 24 * 3_600_000;
+
+/** ¿Es esta tarea una consulta de otro agente? (de ahí no sale otra: profundidad máxima de consultas, 1). */
+export function isConsultTicket(db, ticket) {
+  if (!ticket) return false;
+  if (ticket.parent_id && /^Consulta de /.test(ticket.title ?? '')) return true;
+  return !!db.prepare("SELECT 1 AS x FROM messages WHERE consulta_ticket_id = ? AND kind = 'consulta'").get(ticket.id);
+}
+
+// Una respuesta que en realidad dice «no puedo»: el dato no está a mano y «hace falta una persona» que lo mire o lo ejecute.
+const CANT = /\b(no puedo|no es posible (consultar|acceder|comprobar)|no tengo acceso|sin acceso a|hace falta (una )?persona|necesita(mos)? (a )?(una )?persona|que (alguien|una persona)( con acceso)? (lo )?(ejecute|lance|revise|compruebe|consulte|mire)|ejecut(e|ar) .{0,40}\b(netdom|powershell|cmd|get-ad|dcdiag)\b)/i;
+export const saysCannot = (text) => CANT.test(String(text ?? '').slice(0, 8000));
+
+/**
+ * Un dato que el equipo no tiene a mano: en vez de otra consulta (o de pedir a una persona que ejecute nada), una petición de
+ * mejora a la CMDB / BookStack («falta en la herramienta»). La tarea sigue con el resto. Devuelve el id de la petición o null.
+ */
+export function dataGapRequest(db, { ticket, agent, question, why }) {
+  const workId = workOfTicket(db, ticket.id);
+  const client = workId ? db.prepare('SELECT client FROM work_projects WHERE id = ?').get(workId)?.client ?? '' : '';
+  try {
+    const [r] = recordToolRequests(db, [{
+      hub: 'infra', channel: 'cmdb', kind: 'campo', missing: clip(question, 300), why: clip(why, 600), suggestion: {}, example: '',
+      blocking: true, subject: clip(client, 120), tried: [`consulta entre agentes (${agent?.name ?? agent?.id ?? 'agente'})`],
+    }], { agent_id: agent?.id ?? null, ticket_id: ticket.id, project_id: ticket.project_id ?? null });
+    if (workId) addWorkNote(db, { workId, ticketId: ticket.id, agentId: agent?.id ?? null, kind: 'coordinacion', level: 'bajo', title: 'Dato que falta: petición de mejora', body: `«${clip(question, 300)}» se pide a la CMDB / BookStack en vez de otra consulta.`, key: `gap:${r?.id}:${ticket.id}` });
+    return r?.id ?? null;
+  } catch { return null; }
+}
 
 /** Como aparece la persona en "esperando a ...": las preguntas para ella no tienen agente destinatario. */
 export const HUMAN = 'persona';
@@ -244,6 +273,14 @@ export function sendMessages(db, { ticket, agent, plan }) {
       out.push({ id: null, to: to.id, kind: 'consulta_frenada', wait: false, guard: guard.code, escalated: g.escalated });
       continue;
     }
+    // Una consulta no abre otra (profundidad 1): lo que no sabe quien responde es un dato que falta, no otra pregunta.
+    if (isConsultTicket(db, ticket)) {
+      dataGapRequest(db, { ticket, agent, question: body, why: `${agent.name} lo necesitaba para responder una consulta y no estaba en la CMDB ni en BookStack.` });
+      comment(db, ticket.id, 'Teamit', getPrompt(db, 'entrega.consulta_sin_dato', { pregunta: clip(body, 200) }), now);
+      logEvent(db, { actor: `agent:${agent.id}`, type: 'consulta_guard', entity_type: 'ticket', entity_id: ticket.id, project_id: ticket.project_id, detail: { code: 'consulta_de_consulta', to: to.id, root: root.id } });
+      out.push({ id: null, to: to.id, kind: 'consulta_frenada', wait: false, guard: 'consulta_de_consulta', escalated: false });
+      continue;
+    }
     rounds += 1;
     const cid = randomUUID();
     db.prepare(
@@ -297,6 +334,15 @@ export function resolveConsulta(db, consultaTicketId, ok, output) {
       ? `Respuesta a la consulta de ${msg.from_agent}:\n${String(output ?? '').slice(0, 6000)}`
       : `La consulta a ${msg.to_agent} fallo: ${String(output ?? '').slice(0, 500)}`;
     db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), msg.ticket_id, msg.to_agent, text, now);
+    // «No puedo, hace falta una persona»: no se vuelve a preguntar a nadie. Es un dato que falta en la CMDB o en BookStack.
+    if (ok && saysCannot(output)) {
+      const asker = db.prepare('SELECT * FROM tickets WHERE id = ?').get(msg.ticket_id);
+      const from = db.prepare('SELECT id, name FROM agents WHERE id = ?').get(msg.from_agent);
+      if (asker) {
+        dataGapRequest(db, { ticket: asker, agent: from, question: msg.body, why: `La consulta a ${msg.to_agent} terminó en «no puedo»: el dato debería estar en la CMDB o en BookStack.` });
+        db.prepare('INSERT INTO ticket_comments (id, ticket_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), msg.ticket_id, 'Teamit', getPrompt(db, 'entrega.consulta_sin_dato', { pregunta: clip(msg.body, 200) }), now + 1);
+      }
+    }
     if (!msg.wait) continue;
     const pending = Number(db.prepare("SELECT COUNT(*) AS n FROM messages WHERE ticket_id = ? AND wait = 1 AND status = 'pending'").get(msg.ticket_id).n);
     const failed = Number(db.prepare("SELECT COUNT(*) AS n FROM messages WHERE ticket_id = ? AND wait = 1 AND status = 'failed'").get(msg.ticket_id).n);
